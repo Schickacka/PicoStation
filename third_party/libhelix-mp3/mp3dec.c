@@ -359,6 +359,13 @@ int MP3Decode(HMP3Decoder hMP3Decoder, unsigned char **inbuf, int *bytesLeft, sh
 		*inbuf += mp3DecInfo->nSlots;
 		*bytesLeft -= (mp3DecInfo->nSlots);
 	} else {
+		/* Reject corrupt/false-sync frames with negative nSlots or mainBuf overflow */
+		if (mp3DecInfo->nSlots < 0 ||
+		    mp3DecInfo->mainDataBegin + mp3DecInfo->nSlots > MAINBUF_SIZE) {
+			MP3ClearBadFrame(mp3DecInfo, outbuf);
+			return ERR_MP3_INVALID_FRAMEHEADER;
+		}
+
 		/* out of data - assume last or truncated frame */
 		if (mp3DecInfo->nSlots > *bytesLeft) {
 			MP3ClearBadFrame(mp3DecInfo, outbuf);
@@ -380,6 +387,9 @@ int MP3Decode(HMP3Decoder hMP3Decoder, unsigned char **inbuf, int *bytesLeft, sh
 			mainPtr = mp3DecInfo->mainBuf;
 		} else {
 			/* not enough data in bit reservoir from previous frames (perhaps starting in middle of file) */
+			if (mp3DecInfo->mainDataBytes + mp3DecInfo->nSlots > MAINBUF_SIZE) {
+				mp3DecInfo->mainDataBytes = 0;
+			}
 			memcpy(mp3DecInfo->mainBuf + mp3DecInfo->mainDataBytes, *inbuf, mp3DecInfo->nSlots);
 			mp3DecInfo->mainDataBytes += mp3DecInfo->nSlots;
 			*inbuf += mp3DecInfo->nSlots;

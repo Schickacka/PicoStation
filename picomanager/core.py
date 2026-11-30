@@ -1075,12 +1075,13 @@ def _probe_mp3_for_index(path: Path) -> Optional[dict]:
 
     sync = -1
     for i in range(len(scan) - 3):
-        if scan[i] == 0xFF and (scan[i + 1] & 0xE0) == 0xE0:
+        # Match Helix 12-bit syncword (MPEG-1 & MPEG-2 only; reject MPEG-2.5 vb==0)
+        if scan[i] == 0xFF and (scan[i + 1] & 0xF0) == 0xF0:
             vb = (scan[i + 1] >> 3) & 0x03
             lb = (scan[i + 1] >> 1) & 0x03
             bi = (scan[i + 2] >> 4) & 0x0F
             si = (scan[i + 2] >> 2) & 0x03
-            if vb != 1 and lb == 1 and 0 < bi < 15 and si < 3:
+            if vb >= 2 and lb == 1 and 0 < bi < 15 and si < 3:
                 sync = i
                 break
     if sync < 0:

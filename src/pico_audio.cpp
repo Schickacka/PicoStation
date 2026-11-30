@@ -342,7 +342,8 @@ bool PicoAudio::probeMp3(const char *path, TrackEntry &entry) {
             const int padBit    = (h[2] >> 1) & 0x01;
             const int chMode    = (h[3] >> 6) & 0x03;
 
-            if (verBits != 1 && layerBits == 1 && brIdx > 0 && brIdx < 15 && srIdx < 3) {
+            // Helix is built with 12-bit sync (MPEG-1 & MPEG-2 only; reject MPEG-2.5 verBits==0)
+            if (verBits >= 2 && layerBits == 1 && brIdx > 0 && brIdx < 15 && srIdx < 3) {
                 uint16_t kbps = (verBits == 3) ? kBrMpeg1L3[brIdx] : kBrMpeg2L3[brIdx];
                 uint16_t sr   = (verBits == 3) ? kSrMpeg1[srIdx]
                               : (verBits == 2) ? kSrMpeg2[srIdx]
@@ -422,7 +423,7 @@ bool PicoAudio::probeMp3(const char *path, TrackEntry &entry) {
             const int lb = (h[1] >> 1) & 0x03;
             const int bi = (h[2] >> 4) & 0x0F;
             const int si = (h[2] >> 2) & 0x03;
-            if (vb != 1 && lb == 1 && bi > 0 && bi < 15 && si < 3) {
+            if (vb >= 2 && lb == 1 && bi > 0 && bi < 15 && si < 3) {
                 uint16_t kbps = (vb == 3) ? kBrMpeg1L3[bi] : kBrMpeg2L3[bi];
                 uint16_t sr   = (vb == 3) ? kSrMpeg1[si]
                               : (vb == 2) ? kSrMpeg2[si]
@@ -556,7 +557,7 @@ bool PicoAudio::tryLoadIndex() {
         if (tr.filename[0] == '\0' ||
             (tr.format != PICO_AUDIO_FMT_MP3 && tr.format != PICO_AUDIO_FMT_WAV) ||
             (tr.channels != 1u && tr.channels != 2u) ||
-            tr.sampleRateHz < 8000u || tr.sampleRateHz > 48000u ||
+            tr.sampleRateHz < 16000u || tr.sampleRateHz > 48000u ||
             (tr.format == PICO_AUDIO_FMT_WAV && tr.sampleRateHz != 44100u) ||
             tr.lengthSectors < 75u || tr.lengthSectors > kVirtualSingleTrackSectors ||
             tr.dataBytes < 128u) {

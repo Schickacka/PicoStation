@@ -424,8 +424,12 @@ int DecodeHuffman(MP3DecInfo *mp3DecInfo, unsigned char *buf, int *bitOffset, in
 		}
 		r2Start = MAX_NSAMP;	/* short blocks don't have region 2 */
 	} else {
-		r1Start = fh->sfBand->l[sis->region0Count + 1];
-		r2Start = fh->sfBand->l[sis->region0Count + 1 + sis->region1Count + 1];
+		int r1Idx = sis->region0Count + 1;
+		int r2Idx = r1Idx + sis->region1Count + 1;
+		if (r1Idx > 22) r1Idx = 22;
+		if (r2Idx > 22) r2Idx = 22;
+		r1Start = fh->sfBand->l[r1Idx];
+		r2Start = fh->sfBand->l[r2Idx];
 	}
 
 	/* offset rEnd index by 1 so first region = rEnd[1] - rEnd[0], etc. */
