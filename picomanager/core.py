@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PicoManager Core — Open-source SD Card Manager & Audio Encoder for PicoStation 2.1.
+PicoManager Core — Open-source SD Card Manager & Audio Encoder for PicoStation 2.2.
 
 Features:
 - PS1 ISO9660 GameID extraction from .cue/.bin (SYSTEM.CNF -> SLUS-00748)
@@ -888,8 +888,15 @@ def convert_audio_for_picoplayer(
 
     safe_stem = _sanitize_audio_stem(src_file.stem)
     is_wav = (profile == "wav_cd")
-    dst_file = out_dir / (f"{safe_stem}.wav" if is_wav else f"{safe_stem}.mp3")
+    ext = ".wav" if is_wav else ".mp3"
+    dst_file = out_dir / f"{safe_stem}{ext}"
+    if dst_file.exists():
+        suffix = 2
+        while (out_dir / f"{safe_stem}_{suffix}{ext}").exists():
+            suffix += 1
+        dst_file = out_dir / f"{safe_stem}_{suffix}{ext}"
 
+    tmp_file = out_dir / f".{dst_file.name}.tmp"
     cmd = [ffmpeg_bin, "-y", "-v", "error", "-i", str(src_file), "-vn", "-ac", "2"]
 
     # Preserve bit-exact 44.1 kHz PCM when source is already 44.1 kHz; otherwise use SoXR (precision=28)
@@ -901,7 +908,7 @@ def convert_audio_for_picoplayer(
             cmd += ["-ar", "44100"]
 
     if is_wav:
-        cmd += ["-c:a", "pcm_s16le"]
+        cmd += ["-c:a", "pcm_s16le", "-f", "wav"]
     else:
         if profile == "mp3_v0":
             cmd += ["-c:a", "libmp3lame", "-q:a", "0", "-compression_level", "0", "-id3v2_version", "3"]
@@ -913,11 +920,20 @@ def convert_audio_for_picoplayer(
             cmd += ["-metadata", f"artist={tags['artist']}"]
         if tags["album"]:
             cmd += ["-metadata", f"album={tags['album']}"]
-    cmd.append(str(dst_file))
+        cmd += ["-f", "mp3"]
+    cmd.append(str(tmp_file))
 
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False, **_subprocess_kwargs())
-    if res.returncode != 0:
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False, **_subprocess_kwargs())
+    except subprocess.TimeoutExpired as exc:
+        tmp_file.unlink(missing_ok=True)
+        raise RuntimeError(f"ffmpeg excedeu o tempo limite em {src_file.name}") from exc
+
+    if res.returncode != 0 or not tmp_file.is_file():
+        tmp_file.unlink(missing_ok=True)
         raise RuntimeError(f"ffmpeg falhou em {src_file.name}: {res.stderr.strip()}")
+
+    tmp_file.replace(dst_file)
 
     # Export <Track>.cov (128x128 8bpp PS1 album art) alongside the audio file
     query_hint = f"{tags['artist']} {tags['title']}".strip() if tags["artist"] else src_file.stem

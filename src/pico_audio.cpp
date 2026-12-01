@@ -198,7 +198,7 @@ void PicoAudio::readId3TagsFromOpenFile(uint32_t fileSize, char *title, size_t t
                 if (fhdr[0] == 0) break;
                 uint32_t fsize = (verMajor == 4) ? readSynchsafe32(fhdr + 4) : readBe32(fhdr + 4);
                 pos += 10;
-                if (fsize == 0 || pos + fsize > dataOffset) break;
+                if (fsize == 0 || fsize > dataOffset - pos) break;
 
                 if (fsize <= tagScratchSize &&
                     (memcmp(fhdr, "TIT2", 4) == 0 ||
@@ -238,6 +238,7 @@ bool PicoAudio::probeWav(const char *path, TrackEntry &entry) {
         return false;
     }
 
+    const uint32_t fileSize = static_cast<uint32_t>(f_size(&m_arena->fp));
     bool gotFmt = false, gotData = false;
     uint16_t audioFmt = 0, channels = 0, bits = 0;
     uint32_t sampleRate = 0, dataOff = 0, dataBytes = 0;
@@ -262,10 +263,10 @@ bool PicoAudio::probeWav(const char *path, TrackEntry &entry) {
             dataBytes = csize;
             gotData = true;
         }
-        uint32_t nextPos = cpos + csize + (csize & 1u);
-        if (f_lseek(&m_arena->fp, nextPos) != FR_OK) break;
+        uint64_t nextPos = static_cast<uint64_t>(cpos) + csize + (csize & 1u);
+        if (nextPos > fileSize || nextPos <= cpos) break;
+        if (f_lseek(&m_arena->fp, static_cast<FSIZE_t>(nextPos)) != FR_OK) break;
     }
-    const uint32_t fileSize = static_cast<uint32_t>(f_size(&m_arena->fp));
     f_close(&m_arena->fp);
 
     if (!gotFmt || !gotData || audioFmt != 1 || bits != 16 ||

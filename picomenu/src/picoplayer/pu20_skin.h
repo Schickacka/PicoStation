@@ -41,7 +41,7 @@ extern "C" {
 #define PU20_ATLAS_WIDTH  128
 #define PU20_ATLAS_HEIGHT 64
 #define PU20_ATLAS_CLUT_X 960
-#define PU20_ATLAS_CLUT_Y 384
+#define PU20_ATLAS_CLUT_Y 480
 
 #define PU20_ICON_SIZE    16
 #define PU20_ICON_COLUMNS 8

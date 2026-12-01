@@ -1759,7 +1759,16 @@ static void ppFormatSpecs(const PpTrackMeta *m, char *out, size_t size) {
     for (i = 0; kbps[i] && pos + 1 < (int) size; i++) out[pos++] = kbps[i];
 
     {
-        const char *sr = (m->sampleRateHz == 37800) ? "  37.8KHZ" : "  44.1KHZ";
+        const char *sr;
+        switch (m->sampleRateHz) {
+            case 48000: sr = "  48.0KHZ"; break;
+            case 37800: sr = "  37.8KHZ"; break;
+            case 32000: sr = "  32.0KHZ"; break;
+            case 24000: sr = "  24.0KHZ"; break;
+            case 22050: sr = "  22.0KHZ"; break;
+            case 16000: sr = "  16.0KHZ"; break;
+            default:    sr = "  44.1KHZ"; break;
+        }
         for (i = 0; sr[i] && pos + 1 < (int) size; i++) out[pos++] = sr[i];
     }
     out[pos] = '\0';
@@ -3192,6 +3201,7 @@ static uint16_t ppLoadSdCatalog(void) {
 
         const uint8_t *hdr = s_ppMetaSecBuf + 12;
         uint16_t count = (uint16_t)(hdr[8] | ((uint16_t)hdr[9] << 8));
+        if (count > 16u) count = 16u;
         const PpWireTrack *wt = (const PpWireTrack *)(hdr + 12);
         for (uint16_t i = 0; i < count && s_pp.catalogCount < PP_MAX_TRACKS; i++) {
             uint16_t catIdx = s_pp.catalogCount++;

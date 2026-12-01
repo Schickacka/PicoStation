@@ -57,8 +57,9 @@ struct PWMSettings {
     uint16_t level;
 };
 
-extern mutex_t g_mechaconMutex;
 extern pseudoatomic<bool> g_coreReady[2];
+extern volatile bool g_ioQuiesce;
+extern volatile bool g_ioIdleAck;
 
 extern unsigned int g_soctOffset;
 extern unsigned int g_subqOffset;

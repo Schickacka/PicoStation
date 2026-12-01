@@ -48,8 +48,10 @@ int parseDirRecord(uint8_t *dataSector, uint8_t *recordLength, DirectoryEntry *d
         directoryEntry->name[2] = '\0';
         return 0; // Parent Dir
     }
-    __builtin_memcpy(directoryEntry->name, &dataSector[33], dataSector[32]);
-    directoryEntry->name[dataSector[32]] = '\0';
+    uint8_t nameLen = dataSector[32];
+    if (nameLen > 254u) nameLen = 254u;
+    __builtin_memcpy(directoryEntry->name, &dataSector[33], nameLen);
+    directoryEntry->name[nameLen] = '\0';
     return 0;
 }
 

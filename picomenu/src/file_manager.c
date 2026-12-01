@@ -83,6 +83,9 @@ void file_manager_init()
 
 void file_manager_init_file_data(uint16_t index, uint8_t flag, char* filename, uint16_t filename_length)
 {
+	if (!fileDataBuffer || !fileIndexBuffer || index >= MAX_FILE_ITEMS) {
+		return;
+	}
 	fileData* file = &fileDataBuffer[index];
 	file->flag = flag;
 	memcpy(file->filename, filename, filename_length);

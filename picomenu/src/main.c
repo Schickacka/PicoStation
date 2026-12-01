@@ -35,9 +35,9 @@
 #define MAX_FILES     4096
 #define SFX_VOL       10922
 
-#define PICOSTATION_RELEASE_STR "Release 2.1"
-#define PICOMENU_RELEASE_STR    "Release 2.1"
-#define PICOPLAYER_RELEASE_STR  "Release 1.1"
+#define PICOSTATION_RELEASE_STR "Release 2.2"
+#define PICOMENU_RELEASE_STR    "Release 2.2"
+#define PICOPLAYER_RELEASE_STR  "Release 1.2"
 
 #define COVER_PART_BYTES 2114
 #define COVER_PARTS      8
@@ -111,15 +111,19 @@ static void resetSelectionEffects(void) {
 // Parse one sector of "LST1" directory listing (exact RC5 FUN_80012580 protocol)
 static bool parseListingPage(uint16_t *itemCount, const uint8_t *payload) {
     uint16_t offset = 0;
-    while (offset < LISTING_SIZE && *itemCount < MAX_FILES) {
+    while (offset + 2 <= LISTING_SIZE && *itemCount < MAX_FILES) {
         uint8_t len = payload[offset];
         if (len == 0) {
+            if (offset + 4 > LISTING_SIZE) return false;
             // Terminator: [0, hasNext, countHi, countLo]; 0xFE,0xFE = hard end
             if (payload[offset + 2] == 0xFE && payload[offset + 3] == 0xFE) {
                 return false;
             }
             return (payload[offset + 1] == 1) ||
                    (payload[offset + 2] == 0 && payload[offset + 3] == 0);
+        }
+        if ((uint32_t)offset + 2u + (uint32_t)len > LISTING_SIZE) {
+            return false;
         }
         file_manager_init_file_data(*itemCount, payload[offset + 1],
                                     (char *)&payload[offset + 2], len);

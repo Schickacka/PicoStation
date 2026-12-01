@@ -140,6 +140,15 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 
     while (true)
     {
+        if (picostation::g_ioQuiesce)
+        {
+            picostation::g_ioIdleAck = true;
+            __dmb();
+            tight_loop_contents();
+            continue;
+        }
+        picostation::g_ioIdleAck = false;
+
         // Sector could change during the loop, so we need to keep track of it
         currentSector = g_driveMechanics.getSector();
         
@@ -428,6 +437,20 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 						g_discImage.resetAudioPeak();
 						menu_active = false;
 						s_doorPending = false;
+						lastSector = -1;
+						g_driveMechanics.resetDrive();
+						mechCommand.resetBootSectorPattern();
+						modChip.reset();
+						continue;
+					}
+					else
+					{
+						g_picoAudio.deactivate();
+						g_discImage.makeDummyCue();
+						s_dataLocation = picostation::DiscImage::DataLocation::RAM;
+						menu_active = true;
+						s_doorPending = false;
+						reinitI2S();
 						lastSector = -1;
 						g_driveMechanics.resetDrive();
 						mechCommand.resetBootSectorPattern();

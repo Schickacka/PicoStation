@@ -44,8 +44,9 @@ volatile bool picostation::g_subqDelay = false;  // core0: r/w
 static int s_currentPlaybackSpeed = 1;
 volatile int picostation::g_targetPlaybackSpeed = 1;  // core0: r/w
 
-mutex_t picostation::g_mechaconMutex;
 pseudoatomic<bool> picostation::g_coreReady[2];
+volatile bool picostation::g_ioQuiesce = false;
+volatile bool picostation::g_ioIdleAck = false;
 
 volatile unsigned int picostation::g_audioCtrlMode = audioControlModes::NORMAL;
 volatile bool picostation::g_audioMuted = false;
@@ -215,6 +216,12 @@ static void __time_critical_func(mech_irq_hnd)()
 
 static void __time_critical_func(send_subq)(const int Sector)
 {
+	if (m_mechCommand.getSoct())
+	{
+		s_subqAlarm = -1;
+		picostation::g_subqDelay = false;
+		return;
+	}
 	picostation::SubQ subq(&picostation::g_discImage);
 	
 	subq.start_subq(Sector);
@@ -332,7 +339,6 @@ void __time_critical_func(picostation::initHW)()
 
     DEBUG_PRINT("Initializing...\n");
 
-    mutex_init(&g_mechaconMutex);
     m_mechCommand.initLock();
 
     for (const unsigned int pin : Pin::allPins)
@@ -567,8 +573,15 @@ void __time_critical_func(picostation::reset)(const uint8_t resetMode)
     
     if (resetMode == 2)
     {
-        // Stop Core 1 from starting any new SD sector read and wait for an
-        // in-flight readSectorSD() to finish before freeing open track FILs.
+        // Quiesce Core 1 before touching FatFS / PicoAudio arena (eliminates TOCTOU)
+        g_ioQuiesce = true;
+        __dmb();
+        const uint64_t qStart = time_us_64();
+        while (!g_ioIdleAck && (time_us_64() - qStart) < 150000U)
+        {
+            tight_loop_contents();
+        }
+
         s_dataLocation = picostation::DiscImage::DataLocation::RAM;
         m_i2s.menu_active = true;
         m_i2s.s_doorPending = false;
@@ -577,10 +590,6 @@ void __time_critical_func(picostation::reset)(const uint8_t resetMode)
         g_readyDataKind = picostation::MenuDataKind::NONE;
         g_fileCmdSeq = g_fileCmdSeq.Load() + 1u;
         __dmb();
-        while (m_i2s.isSdReadInProgress())
-        {
-            tight_loop_contents();
-        }
         g_picoAudio.deactivate();
         g_discImage.unload();
         g_discImage.makeDummyCue();
@@ -594,8 +603,11 @@ void __time_critical_func(picostation::reset)(const uint8_t resetMode)
     }
     else if (resetMode == 3)
     {
-        // Wait for any in-flight Core 1 SD read to finish before resetting I2S/drive
-        while (m_i2s.isSdReadInProgress())
+        // Quiesce Core 1 before resetting I2S/drive during hardware Full Boot pulse
+        g_ioQuiesce = true;
+        __dmb();
+        const uint64_t qStart = time_us_64();
+        while (!g_ioIdleAck && (time_us_64() - qStart) < 150000U)
         {
             tight_loop_contents();
         }
@@ -645,6 +657,8 @@ void __time_critical_func(picostation::reset)(const uint8_t resetMode)
 	}
 	
     pio_sm_set_enabled(PIOInstance::MECHACON, SM::MECHACON, true);
+    g_ioQuiesce = false;
+    __dmb();
     
 	gpio_set_irq_enabled(Pin::RESET, GPIO_IRQ_LEVEL_HIGH, false);
 	gpio_set_irq_enabled(Pin::RESET, GPIO_IRQ_LEVEL_LOW, true);

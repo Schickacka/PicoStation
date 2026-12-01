@@ -55,7 +55,8 @@ static bool __time_critical_func(matchesListingFilter)(const FILINFO &entry)
         }
         return true;
     }
-    return strcasestr(entry.fname, ".cue") != nullptr;
+    const size_t len = strlen(entry.fname);
+    return len >= 4u && strcasecmp(entry.fname + len - 4u, ".cue") == 0;
 }
 
 void __time_critical_func(DirectoryListing::init)()

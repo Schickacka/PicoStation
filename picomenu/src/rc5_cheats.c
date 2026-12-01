@@ -139,7 +139,9 @@ static void parseCheatFile(char *text) {
                     ce->val  = wVal;
                     ce->type = ctype;
                     ce->pad  = 0;
-                    s_items[s_itemCount - 1].numCodes++;
+                    if (s_items[s_itemCount - 1].numCodes < 255u) {
+                        s_items[s_itemCount - 1].numCodes++;
+                    }
                 }
             }
         }
