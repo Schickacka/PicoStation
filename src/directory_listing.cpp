@@ -12,6 +12,7 @@
 #include "ff.h"
 #include "listingBuilder.h"
 #include "logging.h"
+#include "picostation.h"
 
 #if DEBUG_FILEIO
 #define DEBUG_PRINT(...) printf(__VA_ARGS__)
@@ -179,6 +180,11 @@ bool __time_critical_func(DirectoryListing::getDirectoryEntries)(const uint32_t 
         
         while (true)
         {
+            if (g_ioQuiesce)
+            {
+                f_closedir(&dir);
+                return false;
+            }
             if (matchesListingFilter(currentEntry))
             {
                 if (filesProcessed >= offset)
@@ -273,6 +279,11 @@ uint16_t __time_critical_func(DirectoryListing::getDirectoryEntriesCount)()
         
         while (true)
         {
+            if (g_ioQuiesce)
+            {
+                f_closedir(&dir);
+                return 0;
+            }
             if (matchesListingFilter(currentEntry))
             {
 				fileEntryCount++;

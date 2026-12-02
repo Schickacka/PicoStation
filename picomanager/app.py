@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PicoManager 2.2 — Open-source SD Card Manager & PicoPlayer Audio Encoder.
+PicoManager 2.2.1 — Open-source SD Card Manager & PicoPlayer Audio Encoder.
 PU-20 inspired desktop GUI (PT-BR / EN) for Linux and Windows.
 """
 
@@ -989,13 +989,14 @@ class PicoManagerApp(tk.Tk):
         def worker() -> None:
             ok_cnt = 0
             err_cnt = 0
+            used_dests: set[str] = set()
             self._log_audio(f"Convertendo {len(files)} faixa(s) [{profile}] → {sd / 'PicoPlayer'}")
             for i, src in enumerate(files, 1):
                 self._log_audio(f"[{i}/{len(files)}] {src.name}...")
                 try:
                     dst = convert_audio_for_picoplayer(
                         src, sd, profile=profile, auto_tag_online=auto_id3,
-                        log=self._log_audio,
+                        log=self._log_audio, used_dests=used_dests,
                     )
                     mb = dst.stat().st_size / (1024 * 1024)
                     self._log_audio(f"  [OK] {dst.name} ({mb:.2f} MB)")

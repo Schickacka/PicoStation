@@ -23,7 +23,7 @@ jobs:
             mode: onedir
             sep: ";"
             artifact_path: picomanager/dist/PicoManager-Windows-x64.zip
-          - os: macos-15
+          - os: macos-14
             name: PicoManager-macOS-arm64
             mode: onefile
             sep: ":"
@@ -62,3 +62,23 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: ${{ matrix.artifact_path }}
+
+  build-macos-fallback:
+    needs: build
+    if: failure()
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Python deps
+        run: pip install -r picomanager/requirements.txt
+      - name: Build macOS arm64 fallback
+        working-directory: picomanager
+        run: pyinstaller --noconfirm --clean --onefile --windowed --icon=assets/icon.ico --add-data "assets/icon.png:assets" --add-data "assets/icon.ico:assets" --name PicoManager app.py
+      - name: Upload fallback artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PicoManager-macOS-arm64
+          path: picomanager/dist/PicoManager

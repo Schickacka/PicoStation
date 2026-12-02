@@ -35,9 +35,9 @@
 #define MAX_FILES     4096
 #define SFX_VOL       10922
 
-#define PICOSTATION_RELEASE_STR "Release 2.2"
-#define PICOMENU_RELEASE_STR    "Release 2.2"
-#define PICOPLAYER_RELEASE_STR  "Release 1.2"
+#define PICOSTATION_RELEASE_STR "Release 2.2.1"
+#define PICOMENU_RELEASE_STR    "Release 2.2.1"
+#define PICOPLAYER_RELEASE_STR  "Release 1.2.1"
 
 #define COVER_PART_BYTES 2114
 #define COVER_PARTS      8

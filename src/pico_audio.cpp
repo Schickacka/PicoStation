@@ -264,7 +264,7 @@ bool PicoAudio::probeWav(const char *path, TrackEntry &entry) {
             gotData = true;
         }
         uint64_t nextPos = static_cast<uint64_t>(cpos) + csize + (csize & 1u);
-        if (nextPos > fileSize || nextPos <= cpos) break;
+        if (nextPos > fileSize) break;
         if (f_lseek(&m_arena->fp, static_cast<FSIZE_t>(nextPos)) != FR_OK) break;
     }
     f_close(&m_arena->fp);
@@ -507,6 +507,10 @@ bool PicoAudio::tryLoadIndex() {
         return false;
     }
     while (true) {
+        if (g_ioQuiesce) {
+            f_closedir(&m_arena->scanDir);
+            return false;
+        }
         if (f_readdir(&m_arena->scanDir, &m_arena->scanFno) != FR_OK || m_arena->scanFno.fname[0] == '\0') break;
         if ((m_arena->scanFno.fattrib & (AM_DIR | AM_HID)) != 0 || m_arena->scanFno.fname[0] == '.') continue;
         if (endsWithCase(m_arena->scanFno.fname, ".mp3") ||
@@ -592,12 +596,20 @@ uint16_t PicoAudio::scanFolder() {
     if (tryLoadIndex()) {
         return m_trackCount;
     }
+    if (g_ioQuiesce) {
+        return 0;
+    }
 
     if (f_opendir(&m_arena->scanDir, "/PicoPlayer") != FR_OK) {
         return 0;
     }
 
     while (m_trackCount < kPicoAudioMaxTracks) {
+        if (g_ioQuiesce) {
+            f_closedir(&m_arena->scanDir);
+            m_trackCount = 0;
+            return 0;
+        }
         if (f_readdir(&m_arena->scanDir, &m_arena->scanFno) != FR_OK || m_arena->scanFno.fname[0] == '\0') break;
         if ((m_arena->scanFno.fattrib & (AM_DIR | AM_HID)) != 0 || m_arena->scanFno.fname[0] == '.') continue;
 

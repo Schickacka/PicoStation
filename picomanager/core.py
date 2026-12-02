@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PicoManager Core — Open-source SD Card Manager & Audio Encoder for PicoStation 2.2.
+PicoManager Core — Open-source SD Card Manager & Audio Encoder for PicoStation 2.2.1.
 
 Features:
 - PS1 ISO9660 GameID extraction from .cue/.bin (SYSTEM.CNF -> SLUS-00748)
@@ -856,6 +856,7 @@ def convert_audio_for_picoplayer(
     profile: str = "mp3_v0",
     auto_tag_online: bool = True,
     log: Callable[[str], None] = print,
+    used_dests: Optional[set] = None,
 ) -> Path:
     """
     Converts a single audio file to PS1/RP2040-optimal format inside <SD>/PicoPlayer/.
@@ -889,12 +890,15 @@ def convert_audio_for_picoplayer(
     safe_stem = _sanitize_audio_stem(src_file.stem)
     is_wav = (profile == "wav_cd")
     ext = ".wav" if is_wav else ".mp3"
-    dst_file = out_dir / f"{safe_stem}{ext}"
-    if dst_file.exists():
-        suffix = 2
-        while (out_dir / f"{safe_stem}_{suffix}{ext}").exists():
-            suffix += 1
-        dst_file = out_dir / f"{safe_stem}_{suffix}{ext}"
+    cand_name = f"{safe_stem}{ext}"
+    if used_dests is not None:
+        if cand_name.lower() in used_dests:
+            suffix = 2
+            while f"{safe_stem}_{suffix}{ext}".lower() in used_dests:
+                suffix += 1
+            cand_name = f"{safe_stem}_{suffix}{ext}"
+        used_dests.add(cand_name.lower())
+    dst_file = out_dir / cand_name
 
     tmp_file = out_dir / f".{dst_file.name}.tmp"
     cmd = [ffmpeg_bin, "-y", "-v", "error", "-i", str(src_file), "-vn", "-ac", "2"]

@@ -574,12 +574,22 @@ void __time_critical_func(picostation::reset)(const uint8_t resetMode)
     if (resetMode == 2)
     {
         // Quiesce Core 1 before touching FatFS / PicoAudio arena (eliminates TOCTOU)
+        g_ioIdleAck = false;
+        __dmb();
         g_ioQuiesce = true;
         __dmb();
         const uint64_t qStart = time_us_64();
-        while (!g_ioIdleAck && (time_us_64() - qStart) < 150000U)
+        while (!g_ioIdleAck && (time_us_64() - qStart) < 2500000U)
         {
             tight_loop_contents();
+        }
+        if (!g_ioIdleAck)
+        {
+            const uint64_t rStart = time_us_64();
+            while (m_i2s.isSdReadInProgress() && (time_us_64() - rStart) < 500000U)
+            {
+                tight_loop_contents();
+            }
         }
 
         s_dataLocation = picostation::DiscImage::DataLocation::RAM;
@@ -604,12 +614,22 @@ void __time_critical_func(picostation::reset)(const uint8_t resetMode)
     else if (resetMode == 3)
     {
         // Quiesce Core 1 before resetting I2S/drive during hardware Full Boot pulse
+        g_ioIdleAck = false;
+        __dmb();
         g_ioQuiesce = true;
         __dmb();
         const uint64_t qStart = time_us_64();
-        while (!g_ioIdleAck && (time_us_64() - qStart) < 150000U)
+        while (!g_ioIdleAck && (time_us_64() - qStart) < 2500000U)
         {
             tight_loop_contents();
+        }
+        if (!g_ioIdleAck)
+        {
+            const uint64_t rStart = time_us_64();
+            while (m_i2s.isSdReadInProgress() && (time_us_64() - rStart) < 500000U)
+            {
+                tight_loop_contents();
+            }
         }
     }
 
