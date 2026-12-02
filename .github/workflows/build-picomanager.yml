@@ -23,7 +23,7 @@ jobs:
             mode: onedir
             sep: ";"
             artifact_path: picomanager/dist/PicoManager-Windows-x64.zip
-          - os: macos-14
+          - os: macos-latest
             name: PicoManager-macOS-arm64
             mode: onefile
             sep: ":"
@@ -65,8 +65,8 @@ jobs:
 
   build-macos-fallback:
     needs: build
-    if: failure()
-    runs-on: macos-15
+    if: always() && (needs.build.result == 'failure' || needs.build.result == 'cancelled')
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
