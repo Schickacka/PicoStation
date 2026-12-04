@@ -21,6 +21,7 @@ O RP2040 opera a `271.2 MHz` dividindo o trabalho de forma determinística entre
   - Injeta a assinatura de região **ModChip (`SCEX`)** por máquina de estado dedicada no **PIO1** (zero jitter mesmo sob carga de SD).
   - Alimenta o barramento **I2S** do PlayStation 1 via **DMA** em sincronia com `LRCK` e `BCLK`.
   - Quando o **PicoPlayer** está ativo, reutiliza os setores ociosos do cache (`~141 KB`) como arena determinística (zero fragmentação de heap) e decodifica **MP3 (`libhelix-mp3` em SRAM)** ou **WAV PCM** em tempo real.
+  - Disponibiliza telemetria em tempo real ao **PicoMenu** (`EXTENDED_GET_SYSINFO`): versão do firmware, placa-mãe alvo, status de overclock, região SCEX, clock real do RP2040 (MHz), uso real de RAM e Flash, temperatura interna via sensor `ADC4` (°C) e sistema de arquivos/ocupação do cartão microSD (`FAT16`/`FAT32`/`exFAT`).
 
 ---
 
@@ -49,7 +50,7 @@ Cada release traz 16 arquivos `.uf2` pré-compilados, organizados em duas pastas
 
 ### Método 2 — Entrar em Bootloader pelo próprio PicoMenu
 1. Na tela raiz do **PicoMenu**, aperte **`SELECT`** para abrir os **Créditos**.
-2. Aperte **`△` (Triângulo)** para colocar o RP2040 em modo **Bootloader (`RPI-RP2`)** sem precisar abrir o console para apertar o botão físico `BOOTSEL` (basta ter acesso ao cabo USB).
+2. Aperte **`L1 + R1`** para colocar o RP2040 em modo **Bootloader (`RPI-RP2`)** sem precisar abrir o console para apertar o botão físico `BOOTSEL` (basta ter acesso ao cabo USB).
 
 ---
 
@@ -73,9 +74,9 @@ Cada release traz 16 arquivos `.uf2` pré-compilados, organizados em duas pastas
 ### Compilação da matriz completa (16 `.uf2`)
 ```sh
 git submodule update --init --recursive
-./tools/build_release_matrix.sh Release_2.0
+./tools/build_release_matrix.sh Release_2.3
 ```
-Os 16 arquivos `.uf2` serão gerados em `releases/Release_2.0/PU8/` e `releases/Release_2.0/PU18/`.
+Os 16 arquivos `.uf2` serão gerados em `releases/Release_2.3/PU8/` e `releases/Release_2.3/PU18/`.
 
 ---
 

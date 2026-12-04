@@ -16,7 +16,8 @@ O **PicoMenu** é o menu open-source embarcado dentro do firmware do PicoStation
 | **`○` (ou botão `Voltar`)** | Volta para a pasta anterior |
 | **`□` (Quadrado)** | Abre o **PicoPlayer** *(disponível na pasta raiz)* |
 | **`SELECT`** | Abre/fecha a tela de **Créditos** e versão *(disponível na pasta raiz)* |
-| **`△` (nos Créditos)** | Coloca o RP2040 em modo **Bootloader (`RPI-RP2`)** |
+| **`△` (nos Créditos)** | Abre a tela de **Informações do Sistema** (diagnóstico PS1 + telemetria RP2040) |
+| **`L1 + R1` (nos Créditos)** | Coloca o RP2040 em modo **Bootloader (`RPI-RP2`)** |
 
 > Os botões de **Abrir** (`actopen`) e **Voltar** (`actback`) podem ser invertidos ou remapeados via `config.ini` ou **PicoManager**.
 
@@ -29,9 +30,22 @@ Ao selecionar um arquivo `.cue`, o menu de opções oferece:
 1. **Inicialização rápida (`Fast Boot`):** monta o jogo, lê `SYSTEM.CNF`, envia o **GameID** ao Memory Card virtual e executa diretamente o binário do jogo via kernel BIOS sem reiniciar o console (mais rápido).
 2. **Inicialização normal (`Regular Boot` / Full Boot):** monta o jogo, envia o **GameID** e reinicia o PS1 pela BIOS completa (mostrando os logos Sony e PlayStation). Recomendado para jogos com proteção especial ou telas de boot específicas.
 3. **Códigos de trapaça (`Cheats`):** carrega o arquivo `.cht` do jogo e abre a lista interativa de códigos GameShark.
-4. **Overclock:** liga/desliga o overclock do Mechacon para o boot atual *(os 8 jogos conhecidos com incompatibilidade de overclock são desativados automaticamente)*.
-5. **Correção EDC (`EDC correction`):** ativa/desativa regeneração de EDC/ECC em tempo real.
-6. **Correção Bootsector (`Bootsector fix`):** aplica patch do setor de licença/logo (LBA `0..11`) para permitir boot de jogos fora de região ou traduzidos (inclusive em consoles com BIOS Japonesa `SCEI`).
+4. **Abrir no PicoPlayer:** monta a imagem `.cue` selecionada sem reiniciar o console e abre o **PicoPlayer 2.0** diretamente no modo de **Vídeos** para reproduzir os streams FMV/MDEC contidos no disco.
+5. **Overclock:** liga/desliga o overclock do Mechacon para o boot atual *(os títulos conhecidos com incompatibilidade de overclock são desativados automaticamente)*.
+6. **Correção EDC (`EDC correction`):** ativa/desativa regeneração de EDC/ECC em tempo real.
+7. **Correção Bootsector (`Bootsector fix`):** aplica patch do setor de licença/logo (LBA `0..11`) para permitir boot de jogos fora de região ou traduzidos (inclusive em consoles com BIOS Japonesa `SCEI`).
+
+---
+
+## Informações do Sistema e Protetor de Tela
+
+### Tela de Informações do Sistema (`SELECT` → `△`)
+Acessível a partir da tela de Créditos, exibe em tempo real o diagnóstico completo do console e do firmware:
+- **PlayStation 1:** versão, data, modelo e **CRC32 da BIOS**, região e modo de vídeo (`NTSC 60Hz` / `PAL 50Hz`), revisão da **GPU (`GPUv0`/`GPUv2`)**, data/versão do **Mechacon (`HC05`)**, RAM e VRAM.
+- **PicoStation (RP2040):** versão do firmware, placa-mãe alvo (`PU-8`/`PU-18`), status de Overclock, região `SCEX`, clock real (MHz), uso de RAM e Flash, temperatura interna do chip (`ADC4`, em °C) e tipo/ocupação do cartão microSD (`FAT16`/`FAT32`/`exFAT`).
+
+### Protetor de Tela Anti-Burn-in (DVD Bounce)
+Após o tempo configurado de inatividade no menu (padrão `60` segundos), o PicoMenu escurece a tela para preto puro (`RGB 0,0,0`) e anima o logotipo colorido do PlayStation quicando nas bordas. Qualquer botão do controle acorda o menu instantaneamente. O tempo pode ser ajustado ou desativado (`screensaver = 0`) no `config.ini` ou pelo **PicoManager**.
 
 ---
 
@@ -74,6 +88,7 @@ wallpaper  = 0        ; 0 = fundo PU-20 anéis azuis | 1 = usa SD:/background.ra
 lang       = 8        ; 0=EN, 1=DE, 2=ES, 3=FR, 4=IT, 8=PT-BR
 actopen    = 14       ; bit do botão Abrir (14 = X, 13 = O)
 actback    = 13       ; bit do botão Voltar (13 = O, 14 = X)
+screensaver = 60      ; segundos para protetor de tela (0 = desligado)
 ```
 
 ---

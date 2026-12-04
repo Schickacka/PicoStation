@@ -1,6 +1,6 @@
 # PicoStation
 
-Emulador de drive óptico (ODE) 100% open-source para **PlayStation 1 (`PU-8` e `PU-18`)** baseado no **Raspberry Pi Pico (`RP2040`)**, acompanhado do **PicoMenu** (menu open-source embarcado), **PicoPlayer** (player de áudio MP3/WAV com visualizador SoundScope) e **PicoManager** (gerenciador desktop de cartão SD para Windows, Linux e macOS).
+Emulador de drive óptico (ODE) 100% open-source para **PlayStation 1 (`PU-8` e `PU-18`)** baseado no **Raspberry Pi Pico (`RP2040`)**, acompanhado do **PicoMenu** (menu open-source embarcado com diagnóstico de hardware e protetor de tela), **PicoPlayer** (player nativo de áudio MP3/WAV, vídeos FMV/MDEC em hardware e visualizador SoundScope) e **PicoManager** (gerenciador desktop de cartão SD para Windows, Linux e macOS).
 
 > **Downloads e histórico de versões:** consulte sempre a aba [**Releases**](https://github.com/Schickacka/PicoStation/releases).
 > **Documentação completa (Wiki):** acesse o [**Índice da Documentação**](docs/README.md).
@@ -9,16 +9,16 @@ Emulador de drive óptico (ODE) 100% open-source para **PlayStation 1 (`PU-8` e 
 
 ## Componentes do ecossistema
 
-- **PicoStation (Firmware RP2040):** emula o barramento óptico do PlayStation 1 em tempo real usando os dois núcleos e PIOs do RP2040, com suporte a placas `PU-8` e `PU-18`, Overclock (`_OC`), regiões `SCEA`/`SCEE`/`SCEI`/`Generic`, jogos multi-trilha CDDA, LibCrypt e decodificação de áudio em tempo real.
+- **PicoStation (Firmware RP2040):** emula o barramento óptico do PlayStation 1 em tempo real usando os dois núcleos e PIOs do RP2040, com suporte a placas `PU-8` e `PU-18`, Overclock (`_OC`), regiões `SCEA`/`SCEE`/`SCEI`/`Generic`, jogos multi-trilha CDDA, LibCrypt, decodificação de áudio em tempo real e telemetria de hardware/SD.
   [Documentação completa do Firmware →](docs/PicoStation-Firmware.md)
 
-- **PicoMenu (Menu embarcado PS1):** interface open-source carregada diretamente no PlayStation 1 para navegar pelas pastas do cartão microSD, exibir capas `.cov`, usar `Fast Boot` ou `Full Boot`, configurar `Overclock` / `EDC` / `Bootsector`, aplicar cheats GameShark (`.cht`), enviar GameID para Memory Cards virtuais (`OpenWirelessMC`, `MemCard PRO`, `SD2PSX`) e iniciar o PicoPlayer.
+- **PicoMenu (Menu embarcado PS1):** interface open-source carregada diretamente no PlayStation 1 para navegar pelas pastas do cartão microSD, exibir capas `.cov`, usar `Fast Boot` ou `Full Boot`, configurar `Overclock` / `EDC` / `Bootsector`, aplicar cheats GameShark (`.cht`), enviar GameID para Memory Cards virtuais (`OpenWirelessMC`, `MemCard PRO`, `SD2PSX`), consultar a tela de **Informações do Sistema** (BIOS/CRC32, GPU, Mechacon e telemetria do RP2040), ativar **protetor de tela anti-burn-in** e abrir o **PicoPlayer** (músicas do SD ou vídeos de uma imagem `.cue`).
   [Documentação completa do PicoMenu →](docs/PicoMenu.md)
 
-- **PicoPlayer (Player de Áudio & SoundScope):** player de música nativo para o PS1 com visual inspirado no BIOS Sony PU-20 (`640×480i`), capaz de reproduzir arquivos `.mp3` (CBR/VBR até 320 kbps) e `.wav` diretamente de `SD:/PicoPlayer/` com metadados ID3, capas de álbum e o **SoundScope** com **22 visualizadores gráficos** em tempo real (`320×240p`).
+- **PicoPlayer (Player de Áudio, Vídeo FMV/MDEC & SoundScope):** player nativo para o PS1 com visual inspirado no BIOS Sony PU-20 (`640×480i`), capaz de reproduzir arquivos `.mp3` (CBR/VBR até 320 kbps) e `.wav` diretamente de `SD:/PicoPlayer/` com metadados ID3, capas de álbum e o **SoundScope** com **22 visualizadores gráficos** (`320×240p`), além de reproduzir **vídeos FMV/MDEC em hardware** (STR/BS v1–v3, SMJ, Polyphony IKI com GT-ZIP LZSS, containers `.HOG`, `ZMOVIE.STR`, scanner raw-disc, áudio XA-ADPCM e AKAO SPU-ADPCM 44.1 kHz Estéreo) em PiP ou Tela Cheia.
   [Documentação completa do PicoPlayer →](docs/PicoPlayer.md)
 
-- **PicoManager (Aplicativo Desktop — Windows, Linux e macOS):** ferramenta gráfica para preparar o cartão microSD no computador — organiza jogos e converte capas `.cov`, importa e converte músicas (`.flac`, `.wav`, `.mp3`, `.ogg`, `.m4a`, `.opus`) com alta fidelidade LAME (`VBR V0`, `320 kbps CBR` ou `WAV` sem perdas), gera o índice acelerado `index.pp` com deduplicação de capas e edita o `config.ini` e papel de parede (`background.raw`).
+- **PicoManager (Aplicativo Desktop — Windows, Linux e macOS):** ferramenta gráfica para preparar o cartão microSD no computador — organiza jogos e converte capas `.cov`, importa e converte músicas (`.flac`, `.wav`, `.mp3`, `.ogg`, `.m4a`, `.opus`) com alta fidelidade LAME (`VBR V0`, `320 kbps CBR` ou `WAV` sem perdas), gera o índice acelerado `index.pp` com deduplicação de capas e edita o `config.ini` (incluindo tempo do protetor de tela) e papel de parede (`background.raw`).
   [Documentação completa do PicoManager →](docs/PicoManager.md)
 
 ---

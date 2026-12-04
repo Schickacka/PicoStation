@@ -40,7 +40,7 @@ Baixe o executável pronto para o seu sistema na aba [**Releases**](https://gith
 
 ### 3. Aba **Configurações (`config.ini`) & Wallpaper**
 - Edita visualmente as cores do tema do **PicoMenu** (`background`, `frame`, `filelist`, `cursor`, `text`).
-- Seleciona o **idioma** do menu (incluindo **Português do Brasil — `lang = 8`**), layout da lista (`Estilo 0` com capa ou `Estilo 1` tela cheia) e remapeamento dos botões `Abrir`/`Voltar`.
+- Seleciona o **idioma** do menu (incluindo **Português do Brasil — `lang = 8`**), layout da lista (`Estilo 0` com capa ou `Estilo 1` tela cheia), tempo do **Protetor de Tela (`screensaver`)** e remapeamento dos botões `Abrir`/`Voltar`.
 - Converte qualquer imagem para **`SD:/background.raw`** (`320×240` 8bpp, `77.312 B`) e ativa `wallpaper = 1` com um clique.
 
 ---

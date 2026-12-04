@@ -1,8 +1,8 @@
-# PicoPlayer & SoundScope — Player de Áudio para PlayStation 1
+# PicoPlayer & SoundScope — Player de Áudio e Vídeo (FMV/MDEC) para PlayStation 1
 
 [← Voltar ao Índice da Wiki](README.md) | [PicoMenu](PicoMenu.md) | [PicoManager →](PicoManager.md)
 
-O **PicoPlayer** é um reprodutor de música nativo integrado ao PicoStation e ao PicoMenu, com interface inspirada no clássico CD Player do BIOS Sony **PU-20** em **`640×480i`** e o visualizador reativo **SoundScope** com **22 modos gráficos** em **`320×240p` double-buffered**.
+O **PicoPlayer** é um reprodutor multimídia nativo integrado ao PicoStation e ao PicoMenu, com interface inspirada no clássico CD Player do BIOS Sony **PU-20** em **`640×480i`**. Ele oferece reprodução de **músicas do cartão microSD** (`.mp3`/`.wav`), o visualizador reativo **SoundScope** com **22 modos gráficos** (`320×240p`) e reprodução de **vídeos FMV/MDEC em hardware** diretamente a partir de imagens `.cue`/`.bin` em **PiP** ou **Tela Cheia**.
 
 ---
 
@@ -48,6 +48,39 @@ Ao pressionar **`□` (Quadrado)** na tela raiz do **PicoMenu**, o RP2040 lê a 
 - **`REPETIR`:** alterna entre `OFF`, `REPETIR 1` (faixa atual) e `REPETIR TUDO`
 - **`TEMPO`:** alterna o visor entre tempo decorrido (`TEMPO`), tempo restante da faixa (`REST. FAIXA`) e tempo restante do disco (`REST. DISCO`)
 - **`SAIR`:** faz o fade-to-black no texto `SAIR`, desmonta o CD de áudio virtual e volta ao **PicoMenu**
+
+---
+
+## Modo Vídeos (FMV / MDEC em Hardware)
+
+O **PicoPlayer 2.0** decodifica e reproduz vídeos diretamente no hardware **MDEC**, **GPU** e **SPU** do PlayStation 1, sem necessidade de conversão prévia no computador.
+
+### Como acessar
+- **Pelo PicoMenu:** selecione qualquer imagem `.cue` e escolha **Abrir no PicoPlayer** no menu de opções (a imagem é montada sem reiniciar o console e o PicoPlayer já abre na lista de vídeos).
+- **Por dentro do PicoPlayer:** pressione **`△` (Triângulo)** na tela de músicas para navegar pelo cartão SD e selecionar uma imagem `.cue` (ou desmontar a imagem atual para voltar às músicas).
+
+### Formatos, containers e áudio suportados
+
+| Camada | Especificações suportadas |
+|---|---|
+| **Descoberta de faixas (Scanner)** | Varredura **ISO9660** iterativa (setor completo 2340 B, imune a setores Form 2 e ciclos de diretório), containers **`.HOG`** e **`ZMOVIE.STR`**, além de **scanner raw-disc automático** com barra de progresso para imagens sem índice ISO9660. |
+| **Vídeo (MDEC em hardware)** | Streams **STR / MDEC** nos formatos **BS v1, v2 e v3** (com detecção automática de velocidade `1×` / `2×`), streams com prefixo de câmera `+0x28`, streams **`SMJ\x01`** (2040 B/setor) e formato **Polyphony IKI (`0x0160 / "IS"`)** com descompressor **GT-ZIP LZSS** em software e recorte exato da altura visível (`rawH`). |
+| **Áudio em hardware** | **XA-ADPCM** nativo via CD-ROM/SPU e **AKAO SPU-ADPCM 44.1 kHz Estéreo** em streaming por ring-buffer DMA4 + `IRQ_SPU` (vozes dedicadas 22/23 com recuperação automática de underrun). |
+| **Apresentação** | **PiP 16-bit** sincronizado pós-VBlank na interface `640×480i` e **Tela Cheia** tear-free em borda fresca de VBlank: **24-bit True Color** (`320×240p` / `320×256p`) e **`512×240p` 16-bit** HDMI-safe para vídeos largos (`> 320px`, com downscale horizontal em GPU para `640×YYY`). |
+
+### Recursos e controles no Modo Vídeo
+- **Cronômetro `MIN:SEG` 1.000× exato** sincronizado por VBlank de hardware (`g_vblankCounter`).
+- **Pause/Resume no frame exato** (via `GETLOC_P`), **OSD de status por 3 segundos** em Tela Cheia, **avanço automático** ao final de cada vídeo e **diálogo de confirmação (`DESMONTAR IMAGEM?`)** ao pressionar `△`.
+
+| Botão | No modo PiP (`640×480i`) | Em Tela Cheia (`240p`/`256p`) |
+|---|---|---|
+| **↑ / ↓** | Navega na lista de vídeos | — |
+| **`✕`** | Reproduz o vídeo selecionado (ou entra em Tela Cheia se já estiver tocando) | Volta ao modo PiP |
+| **`SELECT`** | Alterna para Tela Cheia | Volta ao modo PiP |
+| **`START`** | Play / Pause no frame exato | Play / Pause no frame exato |
+| **`L1 / R1`** | Página anterior / próxima na lista | Vídeo anterior / próximo vídeo |
+| **`△` (Triângulo)** | Abre o diálogo `DESMONTAR IMAGEM?` para trocar de fonte | — |
+| **`○` (Bola)** | Para a reprodução / retorna ao **PicoMenu** | Volta ao modo PiP |
 
 ---
 

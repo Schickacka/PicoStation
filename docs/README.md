@@ -4,10 +4,10 @@ Bem-vindo à documentação completa do ecossistema **PicoStation**. Use o índi
 
 | Componente | O que você encontra neste guia |
 |---|---|
-| [**PicoStation Firmware**](PicoStation-Firmware.md) | Arquitetura RP2040 (Core 0/Core 1/PIO), matriz das 16 variantes `.uf2`, instalação via USB `BOOTSEL`, cuidados elétricos (`PU-8`/`PU-18` e `GPIO 3`), cartão SD e como compilar |
-| [**PicoMenu**](PicoMenu.md) | Navegação e controles no PS1, `Fast Boot` vs `Full Boot`, opções (`Overclock`, `EDC`, `Bootsector`), **Cheats GameShark (`.cht`)**, capas `.cov`, `background.raw`, `config.ini`, idiomas e acessórios (`OWMC`/`MemCard PRO`/`BlueRetro`) |
-| [**PicoPlayer & SoundScope**](PicoPlayer.md) | Player de áudio nativo estilo PU-20 (`MP3`/`WAV`), estrutura `SD:/PicoPlayer/`, índice acelerado `index.pp`, capas de álbum, todos os controles do player e os **22 visualizadores** do SoundScope |
-| [**PicoManager**](PicoManager.md) | Guia do aplicativo desktop (Windows, Linux e macOS): gerenciamento de jogos/capas, importação e conversão de áudio de alta fidelidade (`VBR V0`, `320k CBR`, `WAV`), geração do `index.pp` e configuração do `config.ini` |
+| [**PicoStation Firmware**](PicoStation-Firmware.md) | Arquitetura RP2040 (Core 0/Core 1/PIO), telemetria de hardware/SD, matriz das 16 variantes `.uf2`, instalação via USB `BOOTSEL`, cuidados elétricos (`PU-8`/`PU-18` e `GPIO 3`), cartão SD e como compilar |
+| [**PicoMenu**](PicoMenu.md) | Navegação e controles no PS1, `Fast Boot` vs `Full Boot`, opções (`Overclock`, `EDC`, `Bootsector`, `Abrir no PicoPlayer`), **Cheats GameShark (`.cht`)**, **Informações do Sistema**, **Protetor de Tela**, capas `.cov`, `background.raw`, `config.ini`, idiomas e acessórios (`OWMC`/`MemCard PRO`/`BlueRetro`) |
+| [**PicoPlayer & SoundScope**](PicoPlayer.md) | Player nativo estilo PU-20: **Áudio (`MP3`/`WAV`)** em `SD:/PicoPlayer/` com `index.pp`, **Vídeos FMV/MDEC em hardware** (PiP e Tela Cheia, STR/BS/SMJ/IKI, XA-ADPCM e AKAO SPU-ADPCM) e os **22 visualizadores** do SoundScope |
+| [**PicoManager**](PicoManager.md) | Guia do aplicativo desktop (Windows, Linux e macOS): gerenciamento de jogos/capas, importação e conversão de áudio de alta fidelidade (`VBR V0`, `320k CBR`, `WAV`), geração do `index.pp` e configuração do `config.ini` (incluindo protetor de tela) |
 
 ---
 
