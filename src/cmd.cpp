@@ -26,6 +26,25 @@ extern pseudoatomic<picostation::FileListingStates> needFileCheckAction;
 extern pseudoatomic<int> listReadyState;
 
 static spin_lock_t *s_bootPatternLock = nullptr;
+static spin_lock_t *s_fileCmdLock = nullptr;
+
+void picostation::initFileCmdLock()
+{
+    if (!s_fileCmdLock)
+    {
+        s_fileCmdLock = spin_lock_init(spin_lock_claim_unused(true));
+    }
+}
+
+uint32_t __time_critical_func(picostation::lockFileCmd)()
+{
+    return spin_lock_blocking(s_fileCmdLock);
+}
+
+void __time_critical_func(picostation::unlockFileCmd)(uint32_t savedIrq)
+{
+    spin_unlock(s_fileCmdLock, savedIrq);
+}
 
 void picostation::MechCommand::initLock()
 {
@@ -33,6 +52,7 @@ void picostation::MechCommand::initLock()
     {
         s_bootPatternLock = spin_lock_init(spin_lock_claim_unused(true));
     }
+    picostation::initFileCmdLock();
 }
 
 void __time_critical_func(picostation::MechCommand::cancelSoct)()
@@ -276,16 +296,16 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 		case MECH_CMD_CUSTOM:
 		{
 			auto dispatchFileAction = [&](FileListingStates nextAction, bool clearReady) {
+				const uint32_t irq = picostation::lockFileCmd();
 				if (clearReady)
 				{
 					listReadyState = 0;
 					picostation::g_readyDataKind = picostation::MenuDataKind::NONE;
 				}
 				g_fileArg = command.custom_cmd.arg;
-				__dmb();
-				needFileCheckAction = nextAction;
-				__dmb();
 				picostation::g_fileCmdSeq = picostation::g_fileCmdSeq.Load() + 1u;
+				needFileCheckAction = nextAction;
+				picostation::unlockFileCmd(irq);
 			};
 
 			switch (command.custom_cmd.cmd)
@@ -376,6 +396,10 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 							{
 								picostation::requestHardReset();
 							}
+							break;
+
+						case EXTENDED_GET_SYSINFO:
+							dispatchFileAction(FileListingStates::GET_SYSINFO, true);
 							break;
 						
 						default:

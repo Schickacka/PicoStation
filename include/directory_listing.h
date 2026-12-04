@@ -23,6 +23,8 @@ class DirectoryListing {
     static uint16_t *readBg(const uint32_t part);
     static void openCfg(void);
     static uint16_t *readCfg(void);
+    static void openSysInfo(void);
+    static uint16_t *readSysInfo(void);
   private:
 	static void combinePaths(const char* filePath1, const char* filePath2, char* newPath);
 	static bool getDirectoryEntry(const uint32_t index, char* filePath);

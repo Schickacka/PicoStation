@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PicoManager 2.2.1 — Open-source SD Card Manager & PicoPlayer Audio Encoder.
+PicoManager 2.3 — Open-source SD Card Manager & PicoPlayer Audio Encoder.
 PU-20 inspired desktop GUI (PT-BR / EN) for Linux and Windows.
 """
 
@@ -95,6 +95,13 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "style_1": "1 - Tela Cheia",
         "lbl_open": "Botão Abrir:",
         "lbl_back": "Botão Voltar:",
+        "lbl_screensaver": "Protetor de Tela:",
+        "ss_0": "Desligado",
+        "ss_30": "30 segundos",
+        "ss_60": "60 segundos (Padrão)",
+        "ss_120": "2 minutos",
+        "ss_300": "5 minutos",
+        "ss_600": "10 minutos",
         "chk_wp": "Usar Wallpaper customizado (background.raw)",
         "btn_save_cfg": "Salvar config.ini no SD",
         "btn_make_wp": "Criar Wallpaper (PNG/JPG)",
@@ -154,6 +161,13 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "style_1": "1 - Full Width",
         "lbl_open": "Open Button:",
         "lbl_back": "Back Button:",
+        "lbl_screensaver": "Screensaver:",
+        "ss_0": "Off",
+        "ss_30": "30 seconds",
+        "ss_60": "60 seconds (Default)",
+        "ss_120": "2 minutes",
+        "ss_300": "5 minutes",
+        "ss_600": "10 minutes",
         "chk_wp": "Use custom Wallpaper (background.raw)",
         "btn_save_cfg": "Save config.ini to SD",
         "btn_make_wp": "Create Wallpaper (PNG/JPG)",
@@ -563,11 +577,24 @@ class PicoManagerApp(tk.Tk):
         ttk.Label(left, text=self.t("lbl_back"), style="Panel.TLabel").grid(row=10, column=0, sticky="w", pady=4)
         ttk.Combobox(left, textvariable=self.back_btn_var, values=[n for _, n in BUTTON_OPTIONS], width=16, state="readonly").grid(row=10, column=1, columnspan=2, sticky="w", padx=6)
 
+        self._ss_options = [
+            (0, self.t("ss_0")),
+            (30, self.t("ss_30")),
+            (60, self.t("ss_60")),
+            (120, self.t("ss_120")),
+            (300, self.t("ss_300")),
+            (600, self.t("ss_600")),
+        ]
+        self.screensaver_var = tk.StringVar()
+        ttk.Label(left, text=self.t("lbl_screensaver"), style="Panel.TLabel").grid(row=11, column=0, sticky="w", pady=4)
+        self.cb_screensaver = ttk.Combobox(left, textvariable=self.screensaver_var, values=[n for _, n in self._ss_options], width=24, state="readonly")
+        self.cb_screensaver.grid(row=11, column=1, columnspan=2, sticky="w", padx=6)
+
         self.wp_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(left, text=self.t("chk_wp"), variable=self.wp_var).grid(row=11, column=0, columnspan=3, sticky="w", pady=(8, 4))
+        ttk.Checkbutton(left, text=self.t("chk_wp"), variable=self.wp_var).grid(row=12, column=0, columnspan=3, sticky="w", pady=(8, 4))
 
         act = ttk.Frame(left, style="Panel.TFrame")
-        act.grid(row=12, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        act.grid(row=13, column=0, columnspan=3, sticky="w", pady=(10, 0))
         ttk.Button(act, text=self.t("btn_save_cfg"), command=self._save_cfg).pack(side="left")
         ttk.Button(act, text=self.t("btn_make_wp"), command=self._convert_wallpaper).pack(side="left", padx=8)
 
@@ -852,6 +879,16 @@ class PicoManagerApp(tk.Tk):
         self.style_var.set(self.t("style_1") if self.cfg.style == 1 else self.t("style_0"))
         self.open_btn_var.set(next((n for i, n in BUTTON_OPTIONS if i == self.cfg.actopen), BUTTON_OPTIONS[0][1]))
         self.back_btn_var.set(next((n for i, n in BUTTON_OPTIONS if i == self.cfg.actback), BUTTON_OPTIONS[1][1]))
+        ss_opts = list(self._ss_options)
+        matched_ss = next((n for s, n in ss_opts if s == self.cfg.screensaver), None)
+        if matched_ss is None:
+            custom_lbl = (f"{self.cfg.screensaver}s (Personalizado)"
+                          if self.app_lang == "pt" else f"{self.cfg.screensaver}s (Custom)")
+            ss_opts.append((self.cfg.screensaver, custom_lbl))
+            matched_ss = custom_lbl
+        self._active_ss_options = ss_opts
+        self.cb_screensaver.configure(values=[n for _, n in ss_opts])
+        self.screensaver_var.set(matched_ss)
         self.wp_var.set(bool(self.cfg.wallpaper))
         self._draw_preview()
 
@@ -892,6 +929,8 @@ class PicoManagerApp(tk.Tk):
         self.cfg.style = 1 if self.style_var.get().startswith("1") else 0
         self.cfg.actopen = next((i for i, n in BUTTON_OPTIONS if n == self.open_btn_var.get()), 14)
         self.cfg.actback = next((i for i, n in BUTTON_OPTIONS if n == self.back_btn_var.get()), 13)
+        ss_list = getattr(self, "_active_ss_options", self._ss_options)
+        self.cfg.screensaver = next((s for s, n in ss_list if n == self.screensaver_var.get()), self.cfg.screensaver)
         self.cfg.wallpaper = 1 if self.wp_var.get() else 0
         try:
             p = save_config_ini(sd, self.cfg)

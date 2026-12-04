@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,9 @@
 
 #include "global.h"
 #include "ff.h"
+#include "diskio.h"
+#include "hardware/adc.h"
+#include "hardware/clocks.h"
 #include "listingBuilder.h"
 #include "logging.h"
 #include "picostation.h"
@@ -38,6 +42,10 @@ static bool sd_present = false;
 static bool s_dirCountValid = false;
 static uint16_t s_cachedDirCount = 0;
 static uint16_t s_transferBuf[1162];
+static bool     s_adcTempInit = false;
+static bool     s_sdUsageCached = false;
+static uint32_t s_cachedSdTotalMB = 0;
+static uint32_t s_cachedSdUsedMB  = 0xFFFFFFFFu;
 
 static bool __time_critical_func(matchesListingFilter)(const FILINFO &entry)
 {
@@ -63,6 +71,9 @@ static bool __time_critical_func(matchesListingFilter)(const FILINFO &entry)
 void __time_critical_func(DirectoryListing::init)()
 {
     sd_present = false;
+    s_sdUsageCached   = false;
+    s_cachedSdTotalMB = 0;
+    s_cachedSdUsedMB  = 0xFFFFFFFFu;
     
     memset(&cover_fp, 0, sizeof(FIL));
     memset(&cheat_fp, 0, sizeof(FIL));
@@ -603,6 +614,251 @@ uint16_t* __time_critical_func(DirectoryListing::readCfg)(void)
 	DEBUG_PRINT("readCfg: readed %u\n", readed);
 	
 	return s_transferBuf;
+}
+
+struct __attribute__((packed)) PicoSysInfoPacket {
+    char     magic[4];       // "SYS1"
+    uint16_t structVer;      // 2
+    uint16_t cpuClockMhz;    // RP2040/RP2350 sys clock in MHz
+    int16_t  tempDeciC;      // Internal temp in 0.1 C (e.g. 385 = 38.5 C)
+    uint8_t  chipId;         // 0=RP2040, 1=RP2350
+    uint8_t  boardId;        // 0=PU-18, 1=PU-8
+    uint8_t  overclockBuild; // 0=Stock, 1=OC
+    uint8_t  scexRegion;     // 0=SCEA, 1=SCEE, 2=SCEI, 3=Universal
+    uint8_t  sdPresent;      // 0/1
+    uint8_t  sdFsType;       // 0=None, 1=FAT12, 2=FAT16, 3=FAT32, 4=exFAT
+    uint32_t sdTotalMB;      // Total SD capacity in MB
+    uint32_t sdUsedMB;       // Used SD space in MB (0xFFFFFFFF if unknown)
+    uint8_t  flags;          // bit0=open-drain SCEX, bit1=SubQ CRC, bit2=LibCrypt SBI
+    uint8_t  reserved[3];
+    char     fwVersion[16];  // NUL-terminated firmware version
+    uint16_t ramUsedKB;      // Live RP2040/RP2350 RAM used (static + heap + stack) in KB
+    uint16_t ramTotalKB;     // Total SRAM in KB (264 RP2040 / 520 RP2350)
+    uint16_t flashUsedKB;    // Firmware binary size in Flash (KB)
+    uint16_t flashTotalKB;   // Total Flash capacity (KB)
+};
+static_assert(sizeof(PicoSysInfoPacket) == 52u, "PicoSysInfoPacket must be 52 bytes");
+
+extern "C" {
+extern char __flash_binary_start[];
+extern char __flash_binary_end[];
+extern char __end__[];
+extern char __StackLimit[];
+extern char __StackTop[];
+}
+
+static PicoSysInfoPacket s_sysInfo;
+
+static inline uint16_t rdLe16(const uint8_t *p)
+{
+    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+}
+
+static inline uint32_t rdLe32(const uint8_t *p)
+{
+    return static_cast<uint32_t>(p[0]) |
+           (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) |
+           (static_cast<uint32_t>(p[3]) << 24);
+}
+
+static void probeSdUsageOnce(void)
+{
+    if (!sd_present || s_fatFS.fs_type == 0 || s_fatFS.n_fatent < 2u || s_fatFS.csize == 0u)
+    {
+        /* Do not cache a missing/unmounted SD state */
+        s_sdUsageCached   = false;
+        s_cachedSdTotalMB = 0;
+        s_cachedSdUsedMB  = 0xFFFFFFFFu;
+        return;
+    }
+    if (s_sdUsageCached) return;
+    s_sdUsageCached   = true;
+    s_cachedSdTotalMB = 0;
+    s_cachedSdUsedMB  = 0xFFFFFFFFu;
+
+    /* FatFS stores n_fatent = nclst + 2 for FAT12, FAT16, FAT32, AND exFAT (ff.c:3475) */
+    const uint32_t totalClst = static_cast<uint32_t>(s_fatFS.n_fatent - 2u);
+    const uint64_t totalSectors = static_cast<uint64_t>(totalClst) * static_cast<uint64_t>(s_fatFS.csize);
+    s_cachedSdTotalMB = static_cast<uint32_t>(totalSectors / 2048ull);
+
+    uint8_t sec[512];
+    if (s_fatFS.fs_type == FS_FAT32)
+    {
+        if (disk_read(sec, s_fatFS.volbase, 1, NULL, 0) == RES_OK)
+        {
+            const uint16_t fsiSec = rdLe16(sec + 48);
+            if (fsiSec >= 1u && fsiSec < 64u &&
+                disk_read(sec, s_fatFS.volbase + fsiSec, 1, NULL, 0) == RES_OK)
+            {
+                if (rdLe32(sec + 0) == 0x41615252u &&
+                    rdLe32(sec + 484) == 0x61417272u &&
+                    rdLe32(sec + 508) == 0xAA550000u)
+                {
+                    const uint32_t freeClst = rdLe32(sec + 488);
+                    if (freeClst != 0xFFFFFFFFu && freeClst <= totalClst)
+                    {
+                        const uint32_t usedClst = totalClst - freeClst;
+                        const uint64_t usedSectors = static_cast<uint64_t>(usedClst) * static_cast<uint64_t>(s_fatFS.csize);
+                        s_cachedSdUsedMB = static_cast<uint32_t>(usedSectors / 2048ull);
+                    }
+                }
+            }
+        }
+    }
+#if FF_FS_EXFAT
+    else if (s_fatFS.fs_type == FS_EXFAT && s_fatFS.bitbase != 0)
+    {
+        const uint32_t bitmapBytes   = (totalClst + 7u) / 8u;
+        const uint32_t bitmapSectors = (bitmapBytes + 511u) / 512u;
+        if (bitmapSectors <= 8192u)
+        {
+            uint32_t usedClst = 0;
+            uint32_t remClst  = totalClst;
+            bool ok = true;
+            for (uint32_t s = 0; s < bitmapSectors && remClst > 0u; s++)
+            {
+                if (disk_read(sec, s_fatFS.bitbase + s, 1, NULL, 0) != RES_OK)
+                {
+                    ok = false;
+                    break;
+                }
+                const uint32_t bytesInSec = (remClst >= 4096u) ? 512u : ((remClst + 7u) / 8u);
+                for (uint32_t i = 0; i < bytesInSec; i++)
+                {
+                    uint8_t b = sec[i];
+                    if (remClst < 8u)
+                    {
+                        b &= static_cast<uint8_t>((1u << remClst) - 1u);
+                        usedClst += static_cast<uint32_t>(__builtin_popcount(b));
+                        remClst = 0;
+                        break;
+                    }
+                    usedClst += static_cast<uint32_t>(__builtin_popcount(b));
+                    remClst -= 8u;
+                }
+            }
+            if (ok)
+            {
+                const uint64_t usedSectors = static_cast<uint64_t>(usedClst) * static_cast<uint64_t>(s_fatFS.csize);
+                s_cachedSdUsedMB = static_cast<uint32_t>(usedSectors / 2048ull);
+            }
+        }
+    }
+#endif
+}
+
+void __time_critical_func(DirectoryListing::openSysInfo)(void)
+{
+    memset(&s_sysInfo, 0, sizeof(s_sysInfo));
+    memcpy(s_sysInfo.magic, "SYS1", 4);
+    s_sysInfo.structVer = 2u;
+    s_sysInfo.cpuClockMhz = static_cast<uint16_t>(clock_get_hz(clk_sys) / 1000000u);
+
+    // Exact live RP2040/RP2350 SRAM & Flash usage from Pico SDK linker symbols + newlib heap
+    {
+        constexpr uintptr_t kSramBase = 0x20000000u;
+        const uintptr_t totalRamBytes = (reinterpret_cast<uintptr_t>(__StackTop) > kSramBase)
+                                            ? (reinterpret_cast<uintptr_t>(__StackTop) - kSramBase)
+                                            : (264u * 1024u);
+        const uintptr_t staticBytes = (reinterpret_cast<uintptr_t>(__end__) > kSramBase)
+                                          ? (reinterpret_cast<uintptr_t>(__end__) - kSramBase)
+                                          : 0u;
+        const uintptr_t stackBytes = (reinterpret_cast<uintptr_t>(__StackTop) > reinterpret_cast<uintptr_t>(__StackLimit))
+                                         ? (reinterpret_cast<uintptr_t>(__StackTop) - reinterpret_cast<uintptr_t>(__StackLimit))
+                                         : 0u;
+        const struct mallinfo mi = mallinfo();
+        const uintptr_t heapBytes = (mi.uordblks > 0) ? static_cast<uintptr_t>(mi.uordblks) : 0u;
+        uintptr_t usedRamBytes = staticBytes + heapBytes + stackBytes;
+        if (usedRamBytes > totalRamBytes) usedRamBytes = totalRamBytes;
+
+        s_sysInfo.ramTotalKB = static_cast<uint16_t>(totalRamBytes / 1024u);
+        s_sysInfo.ramUsedKB  = static_cast<uint16_t>((usedRamBytes + 512u) / 1024u);
+
+        const uintptr_t flashUsedBytes = (reinterpret_cast<uintptr_t>(__flash_binary_end) > reinterpret_cast<uintptr_t>(__flash_binary_start))
+                                             ? (reinterpret_cast<uintptr_t>(__flash_binary_end) - reinterpret_cast<uintptr_t>(__flash_binary_start))
+                                             : 0u;
+        s_sysInfo.flashUsedKB = static_cast<uint16_t>((flashUsedBytes + 512u) / 1024u);
+#ifdef PICO_FLASH_SIZE_BYTES
+        s_sysInfo.flashTotalKB = static_cast<uint16_t>(PICO_FLASH_SIZE_BYTES / 1024u);
+#else
+        s_sysInfo.flashTotalKB = 2048u;
+#endif
+    }
+
+    if (!s_adcTempInit)
+    {
+        adc_init();
+        adc_set_temp_sensor_enabled(true);
+        s_adcTempInit = true;
+    }
+#ifdef ADC_TEMPERATURE_CHANNEL_NUM
+    adc_select_input(ADC_TEMPERATURE_CHANNEL_NUM);
+#else
+    adc_select_input(4u);
+#endif
+    (void)adc_read(); // discard first sample after channel switch
+    uint32_t rawSum = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        rawSum += adc_read();
+    }
+    const uint32_t rawAvg = rawSum >> 2;
+    // RP2040/RP2350 datasheet: T = 27 - (V - 0.706) / 0.001721 (Vref = 3.3V, 12-bit ADC)
+    const uint64_t voltageUv = (static_cast<uint64_t>(rawAvg) * 3300000ull) / 4096ull;
+    const int64_t diffUv = static_cast<int64_t>(voltageUv) - 706000ll;
+    int32_t deciC = 270 - static_cast<int32_t>((diffUv * 10ll) / 1721ll);
+    if (deciC < -400) deciC = -400;
+    if (deciC > 1250) deciC = 1250;
+    s_sysInfo.tempDeciC = static_cast<int16_t>(deciC);
+
+#if defined(PICO_RP2350)
+    s_sysInfo.chipId = 1u;
+#else
+    s_sysInfo.chipId = 0u;
+#endif
+
+#if defined(PICOSTATION_MAINBOARD_PU8)
+    s_sysInfo.boardId = 1u;
+#else
+    s_sysInfo.boardId = 0u;
+#endif
+
+#if defined(PICOSTATION_OVERCLOCK)
+    s_sysInfo.overclockBuild = 1u;
+#else
+    s_sysInfo.overclockBuild = 0u;
+#endif
+
+#ifdef PICOSTATION_SCEX_REGION
+    s_sysInfo.scexRegion = static_cast<uint8_t>(PICOSTATION_SCEX_REGION);
+#else
+    s_sysInfo.scexRegion = 3u;
+#endif
+
+    uint8_t flags = (1u << 2); // LibCrypt .sbi/.lsd hardware emulation always active
+#if defined(PICOSTATION_SCEX_OPEN_DRAIN)
+    flags |= (1u << 0);
+#endif
+#if defined(PICOSTATION_SUBQ_CRC)
+    flags |= (1u << 1);
+#endif
+    s_sysInfo.flags = flags;
+
+    probeSdUsageOnce();
+    s_sysInfo.sdPresent = sd_present ? 1u : 0u;
+    s_sysInfo.sdFsType  = sd_present ? static_cast<uint8_t>(s_fatFS.fs_type) : 0u;
+    s_sysInfo.sdTotalMB = s_cachedSdTotalMB;
+    s_sysInfo.sdUsedMB  = s_cachedSdUsedMB;
+
+    strncpy(s_sysInfo.fwVersion, "2.3", sizeof(s_sysInfo.fwVersion) - 1u);
+}
+
+uint16_t* __time_critical_func(DirectoryListing::readSysInfo)(void)
+{
+    memset(s_transferBuf, 0, sizeof(s_transferBuf));
+    memcpy(s_transferBuf, &s_sysInfo, sizeof(s_sysInfo));
+    return s_transferBuf;
 }
 
 }  // namespace picostation

@@ -38,12 +38,14 @@ typedef enum {
     PICO_EXT_GET_CFG         = 3, // arg 6
     PICO_EXT_GET_BG          = 4, // arg 8
     PICO_EXT_OVERCLOCK       = 5, // arg 10 (off) / 11 (on)
-    PICO_EXT_HARD_RESET      = 6  // arg 13 -> RP2040 pulses PS1 Pin::RESET for clean Full Boot
+    PICO_EXT_HARD_RESET      = 6, // arg 13 -> RP2040 pulses PS1 Pin::RESET for clean Full Boot
+    PICO_EXT_GET_SYSINFO     = 7  // arg 14 -> RP2040 fills SYS1 telemetry at PICO_LBA_SYSINFO
 } PicoExtendedCmd;
 
 // Exact RC5 virtual LBAs (drive sector = 4650 + LBA)
 #define PICO_LBA_LISTING      100 // sector 4750 ("LST1")
 #define PICO_LBA_CFG          150 // sector 4800 ("CFG1" / "DEAD")
+#define PICO_LBA_SYSINFO      160 // sector 4810 ("SYS1" RP2040 telemetry)
 #define PICO_LBA_COVER_BASE   200 // sectors 4850..4857 (8 x 2114 B, "PART" / "DEAD")
 #define PICO_LBA_CHEAT_BASE   250 // sectors 4900..4902 (3 x 2048 B, "CHT1" / "CHT0")
 #define PICO_LBA_BG_BASE      300 // sectors 4950..4983 (34 x 2316 B, "PART" / "DEAD")
@@ -61,6 +63,12 @@ static inline void picoSendCommand(uint8_t command, uint16_t argument) {
         (uint8_t)((argument >> 8) & 0xFFu),
         (uint8_t)(argument & 0xFFu)
     };
-    issueCDROMCommand(CDROM_CMD_TEST, test, sizeof(test));
-    waitForINT3();
+    /* Retry up to 3 times if HC05 returns INT5 (transient busy right after PAUSE)
+     * so rapid-scroll GET_COVER or GOTO_DIRECTORY commands are NEVER silently lost! */
+    for (int attempt = 0; attempt < 3; attempt++) {
+        issueCDROMCommand(CDROM_CMD_TEST, test, sizeof(test));
+        waitForINT3();
+        if (waitingForInt5) break;
+        delayMicroseconds(5000);
+    }
 }

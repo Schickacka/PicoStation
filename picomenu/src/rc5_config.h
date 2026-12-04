@@ -32,6 +32,7 @@ typedef struct {
     bool     optOverclock;   // default true
     bool     optEdc;         // default true
     bool     optBootsector;  // default true on SCEI BIOS, false on A/D/E
+    uint16_t screensaverSec; // default 60 (0 = disabled; configurable via config.ini)
     bool     hasWallpaperTex;
     TextureInfo bgTexLeft;   // 256x240 @ (256, 256)
     TextureInfo bgTexRight;  // 64x240  @ (512, 256)

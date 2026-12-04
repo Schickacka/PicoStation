@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PicoManager Core — Open-source SD Card Manager & Audio Encoder for PicoStation 2.2.1.
+PicoManager Core — Open-source SD Card Manager & Audio Encoder for PicoStation 2.3.
 
 Features:
 - PS1 ISO9660 GameID extraction from .cue/.bin (SYSTEM.CNF -> SLUS-00748)
@@ -135,6 +135,7 @@ class MenuConfigData:
     actopen: int = 14       # X
     actback: int = 13       # Circle
     lang: int = 8           # PT-BR
+    screensaver: int = 60   # Segundos para protetor de tela DVD (0 = desligado)
 
 
 @dataclass
@@ -210,11 +211,14 @@ def extract_game_id_from_cue(cue_path: Path) -> Optional[str]:
             for s in range(root_sectors):
                 sec = _read_iso_sector(fp, root_lba + s, raw_2352)
                 off = 0
-                while off < len(sec):
+                while off + 34 <= len(sec):
                     rec_len = sec[off]
-                    if rec_len == 0:
+                    if rec_len == 0 or off + rec_len > len(sec):
                         break
                     name_len = sec[off + 32]
+                    if rec_len < 33 + name_len or off + 33 + name_len > len(sec):
+                        off += rec_len
+                        continue
                     name = sec[off + 33:off + 33 + name_len].decode("ascii", errors="ignore").upper()
                     if name.startswith("SYSTEM.CNF"):
                         sys_lba = struct.unpack_from("<I", sec, off + 2)[0]
@@ -231,7 +235,7 @@ def extract_game_id_from_cue(cue_path: Path) -> Optional[str]:
             m = _BOOT_ID_RE.search(cnf_text)
             if m:
                 return f"{m.group(1).upper()}-{m.group(2)}{m.group(3)}"
-    except OSError:
+    except (OSError, struct.error, IndexError, ValueError):
         return None
     return None
 
@@ -596,9 +600,14 @@ def load_config_ini(sd_root: Path) -> MenuConfigData:
                 hv = v.lstrip("#").upper()
                 if len(hv) == 6 and all(c in "0123456789ABCDEF" for c in hv):
                     setattr(cfg, kl, hv)
-            elif kl in ("style", "wallpaper", "actopen", "actback", "lang"):
+            elif kl in ("style", "wallpaper", "actopen", "actback", "lang", "screensaver"):
                 try:
-                    setattr(cfg, kl, int(v, 0))
+                    val = int(v, 0)
+                    if kl == "screensaver":
+                        if val < 0:
+                            continue  # Reject negative values (matches firmware rc5_config.c)
+                        val = 0 if val == 0 else max(10, min(3600, val))
+                    setattr(cfg, kl, val)
                 except ValueError:
                     pass
     except OSError:
@@ -619,6 +628,7 @@ def save_config_ini(sd_root: Path, cfg: MenuConfigData) -> Path:
         f"actopen={cfg.actopen}\n"
         f"actback={cfg.actback}\n"
         f"lang={cfg.lang}\n"
+        f"screensaver={cfg.screensaver}\n"
     )
     path.write_text(content, encoding="utf-8")
     return path

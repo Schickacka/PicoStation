@@ -121,7 +121,8 @@ class MechCommand {
 		EXTENDED_GET_CFG = 3,
 		EXTENDED_GET_BG = 4,
 		EXTENDED_OVERCLOCK = 5,
-		EXTENDED_HARD_RESET = 6
+		EXTENDED_HARD_RESET = 6,
+		EXTENDED_GET_SYSINFO = 7
 	};
 
 	typedef union mech_cmd_t

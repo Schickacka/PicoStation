@@ -11,8 +11,12 @@ typedef struct {
     const char *open;
     const char *back;
     const char *credits;
+    const char *sysInfo;
+    const char *sysInfoTitle;
+    const char *updater;
     const char *fastBoot;
     const char *regularBoot;
+    const char *picoPlayerMedia;
     const char *hugeThanks;
     const char *enterBootloader;
     const char *cheats;

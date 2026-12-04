@@ -1,0 +1,78 @@
+# PicoStation — Catálogo Mestre de Recursos Implementados (`PROJECT_FEATURES.md`)
+
+> **Regra de ouro:** Sempre consultar este arquivo antes de propor ou implementar novos recursos, para nunca duplicar ou esquecer nada que já existe no projeto. Atualizar este documento a cada nova funcionalidade concluída.
+
+**Versões atuais:**
+- **PicoStation Firmware (RP2040):** `Release 2.3`
+- **PicoMenu (PS1 Loader):** `Release 2.4`
+- **PicoPlayer (Audio + MDEC/STR Video):** `Release 2.0`
+- **PicoManager (Desktop):** `2.3`
+
+---
+
+## 1. Firmware RP2040 (`src/`, `include/`, `pio/`)
+
+### Emulação de Drive Óptico & Hardware PS1
+- **Core 0 / Core 1 split:** Core 0 controla reset, velocidade 1×/2×, sled/mechacon, SOCT e SubQ; Core 1 controla I2S DMA (`pio0`), leitura SD (FatFS SPI1) e modchip SCEX (`pio1`).
+- **Suporte nativo a `.CUE` / multi-BIN** (via `cueparser`), além de `.ISO`.
+- **LibCrypt nativo em hardware (`.sbi` e `.lsd`):** `DiscImage::loadSbi()` (`src/disc_image.cpp`) carrega automaticamente o `.sbi` (Redump) ou `.lsd` ao lado do `.cue`, ordena em memória e faz busca binária `O(log N)` para emular falha de CRC do SubQ (`CRCF=0` no CXD2510Q/CXD2545Q em `src/subq.cpp`). **Zero necessidade de patch PPF destrutivo.**
+- **Modchip SCEX em hardware (`pio1`, `src/modchip.cpp`):** suporta compilação para `SCEA` (0), `SCEE` (1), `SCEI` (2) e `Universal` (3), com temporização escalada automaticamente sob overclock (`_OC`) e suporte a open-drain.
+- **Bootsector patching & EDC bypass (`src/disc_image.cpp`, `EXTENDED_SKIP_BOOTSECTOR`, `EXTENDED_SKIP_EDC`):** permite rodar jogos de qualquer região em consoles japoneses (`SCEI`), americanos ou europeus.
+- **Overclock dinâmico do Mechacon / RP2040 (`_OC` + `EXTENDED_OVERCLOCK`):** suporte a perfis `PU-7`, `PU-8`, `PU-18`, `PU-20`, `PU-22`, `PM-41`, com overclock opcional configurável.
+- **Hard Reset controlado pelo RP2040 (`EXTENDED_HARD_RESET`):** pulsa `Pin::RESET` do PS1 para Full Boot limpo.
+- **Troca de disco / Multi-Disc:** suportado nativamente pelo PicoStation (incluindo sensor de tampa `Pin::DOOR` e botões de expansão).
+- **Bootloader USB por comando do menu (`PICO_CMD_BOOTLOADER`, arg `0xBEEF`):** entra direto em modo BOOTSEL do RP2040 sem abrir o console.
+- **Telemetria do Sistema (`EXTENDED_GET_SYSINFO`, LBA virtual `160` / setor `4810`):** envia ao PicoMenu versão do firmware, placa-mãe alvo, status de overclock, região SCEX, clock real do RP2040 (MHz), **uso real de RAM (estática+heap+stack / 264 KB)** e **armazenamento Flash (binário / 2048 KB)**, temperatura interna do chip via ADC4 (em 0,1 °C), tipo de sistema de arquivos do SD (`FAT16`/`FAT32`/`exFAT`) e uso real em `% (GB usados de GB totais)` (FAT32 via FSInfo, exFAT via Allocation Bitmap).
+
+### Áudio SD em Tempo Real (`src/pico_audio.cpp`, `third_party/libhelix-mp3/`)
+- **Decodificação direta no RP2040 via I2S:** **MP3** (CBR/VBR até 320 kbps via `libhelix-mp3` otimizado em SRAM, hardened contra OOB em SideInfo/CRC e `CLZ` sem UB), **WAV** (PCM), **FLAC**, **OGG Vorbis** e **XA**.
+- **Arena scratch compartilhada** sobre `pioSamples[2..31]` (`CACHED_SECS = 32`), preservando RAM crítica do RP2040.
+- **Catálogo SD `/PicoPlayer/` (`PPA1`):** leitura de metadados (título, artista, álbum, duração, bitrate, sample rate, formato) + capas `.cov` 128×128 8bpp (`PP_ART`).
+
+---
+
+## 2. PicoMenu (`picomenu/src/`)
+
+### Navegação & Boot
+- **Navegação de arquivos e subpastas aninhadas** com ordenação, scroll suave de nomes longos (marquee), contador `X de Y` e suporte a `config.ini` + `background.raw` (wallpaper customizado).
+- **Capas de jogos assíncronas (`.cov` 128×128 8bpp)** para pastas e arquivos `.cue`.
+- **Tradução completa multi-idioma (`rc5_lang.c`):** padrão **PT-BR** (`lang=8`), mais EN, DE, ES, FR, IT.
+- **Menu de Opções por jogo (`OVERLAY_OPTIONS`):**
+  - **Inicialização Rápida** (Fast Boot — envia GameID `0x21` p/ MemCard PRO / SD2PSX + LoadExec);
+  - **Inicialização Normal** (Full Boot — hard reset na BIOS Sony);
+  - **Códigos de Trapaça** (Cheat Engine RC5 com `.cht`, ON/OFF individual ou em lote);
+  - **Abrir no PicoPlayer** (monta o `.cue` sem resetar o PS1 e abre o PicoPlayer 2.0 direto no modo Vídeos do Disco);
+  - Toggles por sessão: **Overclock**, **Correção EDC** e **Correção Bootsector**.
+- **Atalhos da tela principal:**
+  - `X`/`O` (`openMask`): abrir pasta ou menu de opções do jogo;
+  - `QUADRADO`: abrir **PicoPlayer 2.0** (Músicas do SD);
+  - `SELECT`: abrir **Informações e Créditos**;
+- **Tela de Créditos & Informações do Sistema:** *(atualizado agora)*
+  - Dentro de **Créditos**: `SELECT` volta ao menu, `TRIÂNGULO` abre **Informações do Sistema**, `L1+R1` aciona o **Atualizador / Bootloader RP2040**;
+  - **Informações do Sistema:** lê e exibe em tempo real **Versão/Data/Modelo/CRC32 da BIOS do PS1**, região e modo de vídeo (`NTSC 60Hz`/`PAL 50Hz`), **revisão da GPU (`GPUv0`/`GPUv2`)**, **data/versão do Mechacon HC05**, RAM/VRAM + toda a telemetria do RP2040 (placa, overclock, SCEX, clock MHz, temperatura °C e uso do SD).
+- **Protetor de Tela Anti-Burn-in (DVD Bounce):** após inatividade configurável no `config.ini` (`screensaver=60`, padrão **60 segundos**, configurável via PicoManager; `0` = desligado), escurece para preto puro (`RGB 0,0,0`) e anima o **logo oficial colorido do PlayStation** (cores originais intactas!) quicando com direção aleatorizada nas bordas da tela estilo DVD. Qualquer botão acorda instantaneamente o menu.
+
+---
+
+## 3. PicoPlayer 2.0 (`picomenu/src/picoplayer/`)
+
+### Modo Músicas (SD `/PicoPlayer/` & CD-DA)
+- **Visual PU-20 (640×480i)** com lista de faixas, grade, capa do álbum, barra de progresso, visualizadores de espectro/ondas, Repeat (Off/One/All), Shuffle e controles de transporte.
+- **Navegador de mídia interno (`TRIÂNGULO` — Mudar Fonte):** permite alternar para os vídeos de um jogo `.cue` do SD diretamente de dentro do PicoPlayer.
+
+### Modo Vídeos de Jogos (STR/MDEC + Square SMJ + Polyphony IKI + XA-ADPCM + AKAO SPU-ADPCM)
+- **Scanner ISO9660 + `.HOG` + `ZMOVIE.STR` + Raw-Disc (`pp_iso_scan.c`):** BFS iterativo com detecção de ciclos (`s_visitedDirs`), leitura de setor inteiro 2340 bytes (zero travamentos em setores Form 2), deduplicação por LBA, suporte a `.STR`, `.FMV`, `.MOV`, `.BS`, `.IKI`, `.MDEC` (incluindo cabeçalho de câmera `+0x28` do **Final Fantasy VII** e vídeos **Polyphony IKI `0x0160/"IS"`** de **Gran Turismo 1 & 2 / Legend of Dragoon / Legaia / Omega Boost**), containers **Eidetic `.HOG`** (Syphon Filter 2/3), **Konami `ZMOVIE.STR`** (Metal Gear Solid em ~12 seeks) e **scanner raw-disc com passo primo `2557` e barra de progresso** para discos sem índice ISO (**Chrono Cross Disc 1 & 2 `0x8001`/`0x8101`**, **Final Fantasy VIII & IX `SMJ\x01`**, **Gran Turismo 2 `STREAM.DAT`**, **Xenogears**, **Silent Hill**, **Tekken 3**, **R4**), além de estimativa de duração (`| HH:MM:SS | EXT |`).
+- **Decodificador MDEC em Hardware (`pp_mdec.c`):**
+  - Suporte a **BS v1, v2, v3**, **prefixo `+0x28` do FF7**, **Square `SMJ\x01` (2040 B/setor)** e **Polyphony IKI com descompressor GT-ZIP LZSS** (`qscale` + DC de 10 bits individuais por bloco 8×8, alturas não múltiplas de 16 como `640×216 → 640×224`) com VLC/RLE em software + IDCT/YUV→RGB via hardware MDEC DMA0/DMA1 (0 UB) e detecção automática de velocidade **1× / 2×** (ex.: briefings 1× de 007 TWINE vs 30 fps de R4/Tekken 3/GT2);
+  - **Áudio XA-ADPCM** via hardware CD-ROM/SPU **e Áudio Square AKAO SPU-ADPCM 44.1 kHz Estéreo** via streaming por ring-buffer DMA4 + `IRQ_SPU` nas vozes dedicadas 22/23 (**Chrono Cross Disc 1 & 2** e **Final Fantasy VIII/IX `SMN\x01`/`SMR\x01`**), com mute imediato em Pause/Stop;
+  - **Timer 1.000× exato por hardware VBlank (`g_vblankCounter`)** e **Pause/Resume no frame exato** via `GETLOC_P`;
+  - **PiP (16-bit)** dentro do quadro `(111, 161, 238×126)` na UI 640×480i com apresentação sincronizada pós-VBlank (zero flicker na lista de vídeos e zero tearing vertical no PiP);
+  - **Tela Cheia (24-bit True Color 320×240p/256p, ou 512×240p 16-bit HDMI-safe para `w > 320` com downscale GPU 640→512 sem corte horizontal para FF7 `640×192` e GT2 `640×216`/`640×224`, respeitando altura visível `rawH`)** com double-buffering vertical tear-free em borda fresca de VBlank, mantendo VRAM `x >= 640` intacta;
+  - **OSD 24-bit no canto superior esquerdo:** silencioso ao abrir FS já tocando; `▶ NOME.EXT` por 3s ao trocar vídeo ou retomar da pausa; `|| PAUSADO NOME.EXT` em texto dourado ao pausar;
+  - **Avanço automático** para o próximo vídeo no EOF e retorno automático ao menu do PicoPlayer ao final da lista;
+  - **Diálogo de confirmação com moldura dourada (`DESMONTAR IMAGEM?`)** ao apertar `TRIÂNGULO` em modo vídeo, exibindo o nome do arquivo `.cue`.
+
+---
+
+## 4. PicoManager (`picomanager/`)
+- Aplicativo desktop multiplataforma (Python) para organizar o cartão SD: jogos `.cue`/`.bin`, extração de Game ID, download/conversão de capas `.cov`, cheats `.cht`, `config.ini`, wallpapers e catálogo de áudio `/PicoPlayer/`.

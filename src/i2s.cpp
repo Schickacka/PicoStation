@@ -138,6 +138,8 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
     picostation::DirectoryListing::init();
     picostation::DirectoryListing::getDirectoryEntries(0);
 
+    uint32_t lastMenuCmdSeq = picostation::g_fileCmdSeq.Load();
+
     while (true)
     {
         if (picostation::g_ioQuiesce)
@@ -153,6 +155,20 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
         currentSector = g_driveMechanics.getSector();
         
         modChip.sendLicenseString(currentSector, mechCommand);
+
+        // Whenever Core 0 latches a new menu command (GET_NEXT_CONTENTS, GET_COVER,
+        // GET_SYSINFO, NONE, etc.), immediately invalidate lastSector so a PS1 drive
+        // parked at the same virtual LBA (4750/4810/4850) NEVER re-reads the previous
+        // page or previous cover from pioSamples!
+        if (menu_active)
+        {
+            const uint32_t curCmdSeq = picostation::g_fileCmdSeq.Load();
+            if (curCmdSeq != lastMenuCmdSeq)
+            {
+                lastMenuCmdSeq = curCmdSeq;
+                lastSector = -1;
+            }
+        }
 		
 		if (needFileCheckAction.Load() == picostation::FileListingStates::PP_EXIT)
 		{
@@ -164,9 +180,13 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 			s_dataLocation = picostation::DiscImage::DataLocation::RAM;
 			menu_active = true;
 			s_doorPending = false;
-			needFileCheckAction = picostation::FileListingStates::IDLE;
-			picostation::g_readyDataKind = picostation::MenuDataKind::NONE;
-			listReadyState = 0;
+			{
+				const uint32_t irq = picostation::lockFileCmd();
+				needFileCheckAction = picostation::FileListingStates::IDLE;
+				picostation::g_readyDataKind = picostation::MenuDataKind::NONE;
+				listReadyState = 0;
+				picostation::unlockFileCmd(irq);
+			}
 			reinitI2S();
 			bufferForDMA = 0;
 			bufferForSDRead = 1;
@@ -180,13 +200,51 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 			continue;
 		}
 		
-		if (menu_active && needFileCheckAction.Load() != picostation::FileListingStates::IDLE)
+		if (menu_active)
 		{
-			const uint32_t cmdSeq = picostation::g_fileCmdSeq.Load();
-			__dmb();
-			const auto pendingAction = needFileCheckAction.Load();
-			const uint32_t cmdArg = g_fileArg.Load();
+			picostation::FileListingStates pendingAction;
+			uint32_t cmdSeq;
+			uint32_t cmdArg;
+			{
+				const uint32_t irq = picostation::lockFileCmd();
+				pendingAction = needFileCheckAction.Load();
+				cmdSeq = picostation::g_fileCmdSeq.Load();
+				cmdArg = g_fileArg.Load();
+				picostation::unlockFileCmd(irq);
+			}
 
+			auto commitTransition = [&](picostation::FileListingStates nextState) -> bool {
+				const uint32_t irq = picostation::lockFileCmd();
+				bool ok = (picostation::g_fileCmdSeq.Load() == cmdSeq);
+				if (ok)
+				{
+					needFileCheckAction = nextState;
+				}
+				picostation::unlockFileCmd(irq);
+				return ok;
+			};
+
+			auto commitReady = [&](picostation::MenuDataKind kind, bool setProcessFiles) -> bool {
+				const uint32_t irq = picostation::lockFileCmd();
+				bool ok = (picostation::g_fileCmdSeq.Load() == cmdSeq);
+				if (ok)
+				{
+					picostation::g_readyDataKind = kind;
+					if (setProcessFiles)
+					{
+						needFileCheckAction = picostation::FileListingStates::PROCESS_FILES;
+					}
+					listReadyState = 1;
+				}
+				picostation::unlockFileCmd(irq);
+				if (ok)
+				{
+					lastSector = -1;
+				}
+				return ok;
+			};
+
+			if (pendingAction != picostation::FileListingStates::IDLE)
 			switch (pendingAction)
 			{
 				case picostation::FileListingStates::GOTO_ROOT:
@@ -194,10 +252,7 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 					//printf("Processing GOTO_ROOT\n");
 					picostation::DirectoryListing::gotoRoot();
 					g_entryOffset = 0;
-					if (picostation::g_fileCmdSeq.Load() == cmdSeq)
-					{
-						needFileCheckAction = picostation::FileListingStates::PROCESS_FILES;
-					}
+					commitTransition(picostation::FileListingStates::PROCESS_FILES);
 					break;
 				}
 				
@@ -206,10 +261,7 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 					//printf("Processing GOTO_PARENT\n");
 					picostation::DirectoryListing::gotoParentDirectory();
 					g_entryOffset = 0;
-					if (picostation::g_fileCmdSeq.Load() == cmdSeq)
-					{
-						needFileCheckAction = picostation::FileListingStates::PROCESS_FILES;
-					}
+					commitTransition(picostation::FileListingStates::PROCESS_FILES);
 					break;
 				}
 				
@@ -218,10 +270,7 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 					//printf("Processing GOTO_DIRECTORY %i\n", cmdArg);
 					picostation::DirectoryListing::gotoDirectory(cmdArg);
 					g_entryOffset = 0;
-					if (picostation::g_fileCmdSeq.Load() == cmdSeq)
-					{
-						needFileCheckAction = picostation::FileListingStates::PROCESS_FILES;
-					}
+					commitTransition(picostation::FileListingStates::PROCESS_FILES);
 					break;
 				}
 				
@@ -229,10 +278,7 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 				{
 					//printf("Processing GET_NEXT_CONTENTS\n");
 					g_entryOffset = static_cast<int>(cmdArg);
-					if (picostation::g_fileCmdSeq.Load() == cmdSeq)
-					{
-						needFileCheckAction = picostation::FileListingStates::PROCESS_FILES;
-					}
+					commitTransition(picostation::FileListingStates::PROCESS_FILES);
 					break;
 				}
 				
@@ -250,8 +296,13 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 					const bool gotPath = picostation::DirectoryListing::getPath(loadedImageIndex, filePath);
 					const bool mounted = gotPath && (FR_OK == g_discImage.load(filePath));
 
-					needFileCheckAction = picostation::FileListingStates::IDLE;
-					picostation::g_readyDataKind = picostation::MenuDataKind::NONE;
+					{
+						const uint32_t irq = picostation::lockFileCmd();
+						needFileCheckAction = picostation::FileListingStates::IDLE;
+						picostation::g_readyDataKind = picostation::MenuDataKind::NONE;
+						listReadyState = 0;
+						picostation::unlockFileCmd(irq);
+					}
 
 					if (!mounted)
 					{
@@ -304,12 +355,7 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 					if (!listReadyState.Load())
 					{
 						picostation::DirectoryListing::getDirectoryEntries(g_entryOffset.Load());
-						if (picostation::g_fileCmdSeq.Load() == cmdSeq)
-						{
-							picostation::g_readyDataKind = picostation::MenuDataKind::LISTING;
-							__dmb();
-							listReadyState = 1;
-						}
+						commitReady(picostation::MenuDataKind::LISTING, false);
 					}
 					break;
 				}
@@ -319,13 +365,7 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 					if (!listReadyState.Load())
 					{
 						picostation::DirectoryListing::openCover(cmdArg);
-						if (picostation::g_fileCmdSeq.Load() == cmdSeq)
-						{
-							picostation::g_readyDataKind = picostation::MenuDataKind::COVER;
-							needFileCheckAction = picostation::FileListingStates::PROCESS_FILES;
-							__dmb();
-							listReadyState = 1;
-						}
+						commitReady(picostation::MenuDataKind::COVER, true);
 					}
 					break;
 				}
@@ -335,13 +375,7 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 					if (!listReadyState.Load())
 					{
 						picostation::DirectoryListing::openCfg();
-						if (picostation::g_fileCmdSeq.Load() == cmdSeq)
-						{
-							picostation::g_readyDataKind = picostation::MenuDataKind::CFG;
-							needFileCheckAction = picostation::FileListingStates::PROCESS_FILES;
-							__dmb();
-							listReadyState = 1;
-						}
+						commitReady(picostation::MenuDataKind::CFG, true);
 					}
 					break;
 				}
@@ -351,13 +385,7 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 					if (!listReadyState.Load())
 					{
 						picostation::DirectoryListing::openBg();
-						if (picostation::g_fileCmdSeq.Load() == cmdSeq)
-						{
-							picostation::g_readyDataKind = picostation::MenuDataKind::BG;
-							needFileCheckAction = picostation::FileListingStates::PROCESS_FILES;
-							__dmb();
-							listReadyState = 1;
-						}
+						commitReady(picostation::MenuDataKind::BG, true);
 					}
 					break;
 				}
@@ -367,13 +395,17 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 					if (!listReadyState.Load())
 					{
 						picostation::DirectoryListing::openCheat(cmdArg);
-						if (picostation::g_fileCmdSeq.Load() == cmdSeq)
-						{
-							picostation::g_readyDataKind = picostation::MenuDataKind::CHEAT;
-							needFileCheckAction = picostation::FileListingStates::PROCESS_FILES;
-							__dmb();
-							listReadyState = 1;
-						}
+						commitReady(picostation::MenuDataKind::CHEAT, true);
+					}
+					break;
+				}
+
+				case picostation::FileListingStates::GET_SYSINFO:
+				{
+					if (!listReadyState.Load())
+					{
+						picostation::DirectoryListing::openSysInfo();
+						commitReady(picostation::MenuDataKind::SYSINFO, true);
 					}
 					break;
 				}
@@ -386,13 +418,7 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 						bufferForSDRead = bufferForDMA ^ 1u;
 						g_picoAudio.setScratchArena(&pioSamples[2][0], (CACHED_SECS - 2u) * sizeof(pioSamples[0]));
 						g_picoAudio.scanFolder();
-						if (picostation::g_fileCmdSeq.Load() == cmdSeq)
-						{
-							picostation::g_readyDataKind = picostation::MenuDataKind::PP_META;
-							needFileCheckAction = picostation::FileListingStates::PROCESS_FILES;
-							__dmb();
-							listReadyState = 1;
-						}
+						commitReady(picostation::MenuDataKind::PP_META, true);
 					}
 					break;
 				}
@@ -402,13 +428,7 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 					if (!listReadyState.Load())
 					{
 						g_picoAudio.openArt(static_cast<uint16_t>(cmdArg & 0x00FFu));
-						if (picostation::g_fileCmdSeq.Load() == cmdSeq)
-						{
-							picostation::g_readyDataKind = picostation::MenuDataKind::PP_ART;
-							needFileCheckAction = picostation::FileListingStates::PROCESS_FILES;
-							__dmb();
-							listReadyState = 1;
-						}
+						commitReady(picostation::MenuDataKind::PP_ART, true);
 					}
 					break;
 				}
@@ -417,9 +437,13 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 				{
 					picostation::cancelSubqAlarm();
 					mechCommand.cancelSoct();
-					needFileCheckAction = picostation::FileListingStates::IDLE;
-					picostation::g_readyDataKind = picostation::MenuDataKind::NONE;
-					listReadyState = 0;
+					{
+						const uint32_t irq = picostation::lockFileCmd();
+						needFileCheckAction = picostation::FileListingStates::IDLE;
+						picostation::g_readyDataKind = picostation::MenuDataKind::NONE;
+						listReadyState = 0;
+						picostation::unlockFileCmd(irq);
+					}
 
 					// Ping-pong DMA uses only pioSamples[0..1] during PicoPlayer; ArenaState
 					// (tracks + FatFS + PlaybackBuffers + Helix) already lives in pioSamples[2..31]!
@@ -538,9 +562,21 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 				}
 			}
 			
-			if (menu_active && needFileCheckAction.Load() == picostation::FileListingStates::PROCESS_FILES && listReadyState.Load())
+			bool serveMenuVirtual = false;
+			picostation::MenuDataKind readyKind = picostation::MenuDataKind::NONE;
+			if (menu_active)
 			{
-				const auto readyKind = picostation::g_readyDataKind.Load();
+				const uint32_t irq = picostation::lockFileCmd();
+				if (needFileCheckAction.Load() == picostation::FileListingStates::PROCESS_FILES && listReadyState.Load())
+				{
+					serveMenuVirtual = true;
+					readyKind = picostation::g_readyDataKind.Load();
+				}
+				picostation::unlockFileCmd(irq);
+			}
+
+			if (serveMenuVirtual)
+			{
 				if (currentSector == 4750 && readyKind == picostation::MenuDataKind::LISTING)
 				{
 					g_discImage.buildSector(currentSector - c_leadIn, pioSamples[bufferForSDRead], picostation::DirectoryListing::getFileListingData(), cdScramblingLUT);
@@ -548,6 +584,10 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 				else if (currentSector == 4800 && readyKind == picostation::MenuDataKind::CFG)
 				{
 					g_discImage.buildSector(currentSector - c_leadIn, pioSamples[bufferForSDRead], picostation::DirectoryListing::readCfg(), cdScramblingLUT);
+				}
+				else if (currentSector == 4810 && readyKind == picostation::MenuDataKind::SYSINFO)
+				{
+					g_discImage.buildSector(currentSector - c_leadIn, pioSamples[bufferForSDRead], picostation::DirectoryListing::readSysInfo(), cdScramblingLUT);
 				}
 				else if (currentSector >= 4850 && currentSector < 4858 && readyKind == picostation::MenuDataKind::COVER)
 				{

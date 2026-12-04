@@ -595,11 +595,14 @@ void __time_critical_func(picostation::reset)(const uint8_t resetMode)
         s_dataLocation = picostation::DiscImage::DataLocation::RAM;
         m_i2s.menu_active = true;
         m_i2s.s_doorPending = false;
-        needFileCheckAction = picostation::FileListingStates::IDLE;
-        listReadyState = 0;
-        g_readyDataKind = picostation::MenuDataKind::NONE;
-        g_fileCmdSeq = g_fileCmdSeq.Load() + 1u;
-        __dmb();
+        {
+            const uint32_t irq = picostation::lockFileCmd();
+            needFileCheckAction = picostation::FileListingStates::IDLE;
+            listReadyState = 0;
+            g_readyDataKind = picostation::MenuDataKind::NONE;
+            g_fileCmdSeq = g_fileCmdSeq.Load() + 1u;
+            picostation::unlockFileCmd(irq);
+        }
         g_picoAudio.deactivate();
         g_discImage.unload();
         g_discImage.makeDummyCue();

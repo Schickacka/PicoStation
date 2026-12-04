@@ -25,6 +25,8 @@
 #include "rc5_config.h"
 #include "rc5_lang.h"
 #include "rc5_proto.h"
+#include "rc5_pslogo.h"
+#include "rc5_sysinfo.h"
 #include "rc5_ui.h"
 #include "picoplayer.h"
 #include "pu20_skin.h"
@@ -35,9 +37,9 @@
 #define MAX_FILES     4096
 #define SFX_VOL       10922
 
-#define PICOSTATION_RELEASE_STR "Release 2.2.1"
-#define PICOMENU_RELEASE_STR    "Release 2.2.1"
-#define PICOPLAYER_RELEASE_STR  "Release 1.2.1"
+#define PICOSTATION_RELEASE_STR "Release 2.3"
+#define PICOMENU_RELEASE_STR    "Release 2.4"
+#define PICOPLAYER_RELEASE_STR  "Release 2.0"
 
 #define COVER_PART_BYTES 2114
 #define COVER_PARTS      8
@@ -56,7 +58,9 @@ typedef enum {
     MENU_ACTION_BOOTLOADER = 6,
     MENU_ACTION_OPEN_OPTIONS = 7,
     MENU_ACTION_MOUNT_CHEATS = 8,
-    MENU_ACTION_OPEN_PLAYER = 9
+    MENU_ACTION_OPEN_PLAYER = 9,
+    MENU_ACTION_OPEN_PLAYER_GAME = 10,
+    MENU_ACTION_OPEN_SYSINFO = 11
 } MenuAction;
 
 typedef enum {
@@ -74,6 +78,7 @@ static uint8_t   s_coverSecBuf[2352] __attribute__((aligned(4)));
 
 static TextureInfo s_fontTex;
 static TextureInfo s_logoTex;
+static TextureInfo s_psLogoTex;
 static TextureInfo s_coverTex;
 static Sound       s_sfxClick;
 static Sound       s_sfxSlide;
@@ -82,30 +87,130 @@ static Sound       s_sfxSlide;
 static uint16_t    s_dirStack[16];
 static uint8_t     s_dirDepth = 0;
 static bool        s_creditsOpen = false;
+static bool        s_sysInfoOpen = false;
+static uint32_t    s_sysInfoRefreshTick = 0;
 static OverlayMode s_overlay = OVERLAY_NONE;
 static int         s_optSelected = 0;
 static bool        s_playerOpen = false;
 static uint16_t    s_playerPrev = 0;
 static uint32_t    s_frame = 0;
 
+// Anti-Burn-in PlayStation Logo DVD Screensaver state (8.8 fixed-point)
+static uint32_t    s_idleFrames = 0;
+static bool        s_screensaverActive = false;
+static bool        s_ssWakeLatch = false;
+static int32_t     s_ssX = 0;
+static int32_t     s_ssY = 0;
+static int32_t     s_ssVx = 256;
+static int32_t     s_ssVy = 212;
+static uint32_t    s_ssRng = 0x19941203u;
+
+static uint32_t ssRand(void) {
+    uint32_t x = s_ssRng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    s_ssRng = x ? x : 0x19941203u;
+    return s_ssRng;
+}
+
+static void screensaverStart(void) {
+    s_ssRng ^= (s_frame * 2654435761u) ^ ((uint32_t)TIMER_VALUE(1) << 16);
+    int maxX = SCREEN_WIDTH  - RC5_PSLOGO_W;
+    int maxY = SCREEN_HEIGHT - RC5_PSLOGO_H;
+    int startX = 24 + (int)(ssRand() % (uint32_t)(maxX - 48));
+    int startY = 20 + (int)(ssRand() % (uint32_t)(maxY - 40));
+    s_ssX = startX << 8;
+    s_ssY = startY << 8;
+
+    int32_t magX = 210 + (int32_t)(ssRand() % 130u); /* 0.82..1.33 px/frame */
+    int32_t magY = 175 + (int32_t)(ssRand() % 120u); /* 0.68..1.15 px/frame */
+    s_ssVx = (ssRand() & 1u) ? magX : -magX;
+    s_ssVy = (ssRand() & 1u) ? magY : -magY;
+    s_screensaverActive = true;
+}
+
+static void screensaverStepAndDraw(DMAChain *chain) {
+    const int32_t maxX = (SCREEN_WIDTH  - RC5_PSLOGO_W) << 8;
+    const int32_t maxY = (SCREEN_HEIGHT - RC5_PSLOGO_H) << 8;
+
+    s_ssX += s_ssVx;
+    s_ssY += s_ssVy;
+
+    bool hitX = false;
+    bool hitY = false;
+
+    if (s_ssX <= 0) {
+        s_ssX = 0;
+        hitX = true;
+    } else if (s_ssX >= maxX) {
+        s_ssX = maxX;
+        hitX = true;
+    }
+
+    if (s_ssY <= 0) {
+        s_ssY = 0;
+        hitY = true;
+    } else if (s_ssY >= maxY) {
+        s_ssY = maxY;
+        hitY = true;
+    }
+
+    if (hitX) {
+        int32_t signX = (s_ssVx < 0) ? 1 : -1;
+        int32_t signY = (s_ssVy < 0) ? -1 : 1;
+        int32_t magX  = 200 + (int32_t)(ssRand() % 140u);
+        int32_t magY  = 165 + (int32_t)(ssRand() % 135u);
+        s_ssVx = signX * magX;
+        s_ssVy = signY * magY;
+    }
+    if (hitY) {
+        int32_t signX = (s_ssVx < 0) ? -1 : 1;
+        int32_t signY = (s_ssVy < 0) ? 1 : -1;
+        int32_t magX  = 200 + (int32_t)(ssRand() % 140u);
+        int32_t magY  = 165 + (int32_t)(ssRand() % 135u);
+        s_ssVx = signX * magX;
+        s_ssVy = signY * magY;
+    }
+
+    static const RgbColor kPureBlack = { 0, 0, 0 };
+    rc5DrawSolidRect(chain, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, kPureBlack);
+    rc5DrawTexture(chain, &s_psLogoTex, (int)(s_ssX >> 8), (int)(s_ssY >> 8));
+}
+
 // Smooth text scroll & async cover loader state (matching RC5 FUN_8001295c)
 static uint8_t s_coverDelay = 10;
 static uint8_t s_scrollDelay = 50;
 static int     s_scrollOffset = 0;
 static int8_t  s_scrollDir = 1;
-static int     s_coverState = 0; // 0=idle, 1=read part, 2=wait part, 3=none/dead, 4=ready
+static int     s_coverState = 0; // 0=send cmd, 1=read part, 2=wait part, 3=none/dead, 4=ready, 5=settle 1 frame
 static int     s_coverPart = 0;
 static int     s_coverRetries = 0;
+static uint8_t s_coverBusyFrames = 0;
 static uint8_t s_holdRepeat = 0;
 
 static void resetSelectionEffects(void) {
-    s_coverDelay   = 10;
-    s_scrollDelay  = 50;
-    s_scrollOffset = 0;
-    s_scrollDir    = 1;
-    s_coverState   = 0;
-    s_coverPart    = 0;
-    s_coverRetries = 0;
+    s_coverDelay      = 10;
+    s_scrollDelay     = 50;
+    s_scrollOffset    = 0;
+    s_scrollDir       = 1;
+    s_coverState      = 0;
+    s_coverPart       = 0;
+    s_coverRetries    = 0;
+    s_coverBusyFrames = 0;
+}
+
+// Peek the first filename from a "LST1" page payload (after the 4-byte "LST1" tag)
+static bool peekListingFirstName(const uint8_t *payload, char *outName, size_t outCap) {
+    uint8_t len = payload[0];
+    if (len == 0 || (uint32_t)len + 2u > LISTING_SIZE || outCap == 0) {
+        if (outCap > 0) outName[0] = '\0';
+        return false;
+    }
+    size_t n = (len < outCap - 1u) ? (size_t)len : (outCap - 1u);
+    memcpy(outName, payload + 2, n);
+    outName[n] = '\0';
+    return true;
 }
 
 // Parse one sector of "LST1" directory listing (exact RC5 FUN_80012580 protocol)
@@ -134,18 +239,24 @@ static bool parseListingPage(uint16_t *itemCount, const uint8_t *payload) {
 }
 
 // Exact RC5 directory loader (FUN_800127dc): waits for "LST1" header before accepting page.
-// Sends each command ONCE and polls PICO_LBA_LISTING until Core 1 finishes SD I/O
-// (never sends GET_NEXT_CONTENTS prematurely, which would abort an in-flight GOTO_DIRECTORY!).
-static uint16_t loadDirectoryListing(uint8_t cmd, uint16_t arg) {
+// Sends each command ONCE, waits briefly for HC05 -> RP2040 DSP delivery, and guards against
+// re-reading a stale cached page from the previous GET_NEXT_CONTENTS (eliminates duplicates!).
+uint16_t rc5LoadDirectoryListing(uint8_t cmd, uint16_t arg) {
     uint16_t count = 0;
     bool hasNext = true;
     bool needSend = true;
     int missRetries = 0;
     int int5Errors = 0;
+    char prevFirstName[256];
+    bool hasPrevPage = false;
+    prevFirstName[0] = '\0';
 
     while (hasNext && missRetries < 40) {
         if (needSend) {
             picoSendCommand(cmd, arg);
+            // Allow HC05 -> RP2040 MECHACON command latch & Core 1 cache invalidation
+            // before reading PICO_LBA_LISTING (prevents reading the previous page twice!).
+            delayMicroseconds(15000);
             needSend = false;
         }
         memset(s_listSecBuf, 0, sizeof(s_listSecBuf));
@@ -164,6 +275,18 @@ static uint16_t loadDirectoryListing(uint8_t cmd, uint16_t arg) {
         // RC5 sector layout: 12-byte CD subheader + [len=4, flags=1, 'L','S','T','1']
         const uint8_t *payload = s_listSecBuf + 12;
         if (memcmp(payload + 2, "LST1", 4) == 0) {
+            char curFirst[256];
+            bool hasCur = peekListingFirstName(payload + 6, curFirst, sizeof(curFirst));
+            if (hasPrevPage && hasCur && strcmp(curFirst, prevFirstName) == 0) {
+                // Stale previous page still in flight on I2S DMA — wait & retry!
+                missRetries++;
+                delayMicroseconds(10000);
+                continue;
+            }
+            if (hasCur) {
+                strcpy(prevFirstName, curFirst);
+                hasPrevPage = true;
+            }
             missRetries = 0;
             hasNext = parseListingPage(&count, payload + 6);
             cmd = PICO_CMD_GET_NEXT_CONTENTS;
@@ -171,6 +294,7 @@ static uint16_t loadDirectoryListing(uint8_t cmd, uint16_t arg) {
             needSend = true;
         } else {
             missRetries++;
+            delayMicroseconds(8000);
         }
     }
 
@@ -244,7 +368,26 @@ static void mockTtyPuts(const char *s) {
 
 // Non-blocking async 128x128 8bpp cover loader (matches RC5 FUN_8001295c + cdromBusy safety)
 static void stepAsyncCoverLoader(uint16_t selectedIdx) {
-    if (s_coverDelay > 0 || cdromBusy) return;
+    if (s_coverDelay > 0) return;
+
+    if (cdromBusy) {
+        // Watchdog: if an interrupted async cover read's PAUSE INT2 was ever dropped
+        // during rapid scrolling, cleanly re-pause and recover after ~0.75s!
+        if (++s_coverBusyFrames >= 45u) {
+            s_coverBusyFrames = 0;
+            issueCDROMCommand(CDROM_CMD_PAUSE, NULL, 0);
+            waitForINT3();
+            for (int w = 0; w < 2000 && waitingForInt2 && waitingForInt5; w++) {
+                delayMicroseconds(100);
+            }
+            cdromBusy = false;
+            if (s_coverState == 2) {
+                s_coverState = 0;
+            }
+        }
+        return;
+    }
+    s_coverBusyFrames = 0;
 
 #ifdef PICO_MOCK_UI
     if (s_coverState == 0) {
@@ -284,6 +427,10 @@ static void stepAsyncCoverLoader(uint16_t selectedIdx) {
         picoSendCommand(PICO_CMD_GET_COVER, rawIdx);
         s_coverPart    = 0;
         s_coverRetries = 0;
+        // Wait 1 VBlank (~16.7 ms) so HC05 finishes clocking GET_COVER to RP2040
+        // and Core 1 invalidates the previous cover's cached sector 4850!
+        s_coverState   = 5;
+    } else if (s_coverState == 5) {
         s_coverState   = 1;
     } else if (s_coverState == 1) {
         memset(s_coverSecBuf, 0, 32);
@@ -303,9 +450,16 @@ static void stepAsyncCoverLoader(uint16_t selectedIdx) {
                 return;
             }
             if (memcmp(hdr, "PART", 4) != 0) {
-                // Core 1 openCover() may still be scanning FAT32 (>16 ms); retry before giving up
-                if (++s_coverRetries < 20) {
-                    s_coverState = 1;
+                // Core 1 openCover() may still be scanning exFAT (>16 ms); retry before giving up.
+                // On retry 12 / 24, re-send GET_COVER in case an earlier HC05 command collided.
+                if (++s_coverRetries < 36) {
+                    if (s_coverPart == 0 && (s_coverRetries == 12 || s_coverRetries == 24)) {
+                        uint16_t rawIdx = file_manager_get_file_index(selectedIdx);
+                        picoSendCommand(PICO_CMD_GET_COVER, rawIdx);
+                        s_coverState = 5;
+                    } else {
+                        s_coverState = 1;
+                    }
                 } else {
                     picoSendCommand(PICO_CMD_NONE, 0);
                     s_coverState = 3;
@@ -342,8 +496,8 @@ static void drawOptionsOverlay(DMAChain *chain, uint16_t buttons, uint16_t prevB
                                MenuAction *outAction) {
     uint16_t pressed = (uint16_t)(~prevButtons & buttons);
 
-    rc5DrawBox(chain, 15, 25, 150, 105, true, g_cfg.bg, false);
-    rc5DrawBox(chain, 20, 30, 140, 78, true, g_cfg.filelist, false);
+    rc5DrawBox(chain, 15, 25, 156, 118, true, g_cfg.bg, false);
+    rc5DrawBox(chain, 20, 30, 146, 91, true, g_cfg.filelist, false);
 
     // Back closes options modal
     if ((!(g_cfg.backMask & buttons)) && (g_cfg.backMask & prevButtons)) {
@@ -354,55 +508,57 @@ static void drawOptionsOverlay(DMAChain *chain, uint16_t buttons, uint16_t prevB
     }
 
     if (pressed & BUTTON_MASK_DOWN) {
-        s_optSelected = (s_optSelected + 1) % 6;
+        s_optSelected = (s_optSelected + 1) % 7;
         sound_playOnChannel(&s_sfxClick, SFX_VOL, SFX_VOL, 0);
     } else if (pressed & BUTTON_MASK_UP) {
-        s_optSelected = (s_optSelected > 0) ? (s_optSelected - 1) : 5;
+        s_optSelected = (s_optSelected > 0) ? (s_optSelected - 1) : 6;
         sound_playOnChannel(&s_sfxClick, SFX_VOL, SFX_VOL, 0);
     } else if (pressed & g_cfg.openMask) {
         sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
         switch (s_optSelected) {
-            case 0: *outAction = MENU_ACTION_MOUNT_FAST;    s_overlay = OVERLAY_NONE; return;
-            case 1: *outAction = MENU_ACTION_MOUNT_REGULAR; s_overlay = OVERLAY_NONE; return;
-            case 2: rc5CheatsReset(); s_overlay = OVERLAY_CHEATS; return;
-            case 3: g_cfg.optOverclock  = !g_cfg.optOverclock;  break;
-            case 4: g_cfg.optEdc        = !g_cfg.optEdc;        break;
-            case 5: g_cfg.optBootsector = !g_cfg.optBootsector; break;
+            case 0: *outAction = MENU_ACTION_MOUNT_FAST;        s_overlay = OVERLAY_NONE; return;
+            case 1: *outAction = MENU_ACTION_MOUNT_REGULAR;     s_overlay = OVERLAY_NONE; return;
+            case 2: *outAction = MENU_ACTION_OPEN_PLAYER_GAME;  s_overlay = OVERLAY_NONE; return;
+            case 3: rc5CheatsReset(); s_overlay = OVERLAY_CHEATS; return;
+            case 4: g_cfg.optOverclock  = !g_cfg.optOverclock;  break;
+            case 5: g_cfg.optEdc        = !g_cfg.optEdc;        break;
+            case 6: g_cfg.optBootsector = !g_cfg.optBootsector; break;
         }
     }
 
-    const char *labels[6] = {
+    const char *labels[7] = {
         g_lang->fastBoot,
         g_lang->regularBoot,
+        g_lang->picoPlayerMedia,
         g_lang->cheats,
         g_lang->overclock,
         g_lang->edcCorrection,
         g_lang->bootsectorFix
     };
-    const bool toggles[6] = {
-        false, false, false,
+    const bool toggles[7] = {
+        false, false, false, false,
         g_cfg.optOverclock, g_cfg.optEdc, g_cfg.optBootsector
     };
 
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
         int y = 30 + i * 13;
         if (i == s_optSelected) {
-            rc5DrawSolidRect(chain, 20, y, 140, 13, g_cfg.cursor);
+            rc5DrawSolidRect(chain, 20, y, 146, 13, g_cfg.cursor);
         }
         char line[64];
-        if (i < 3) {
+        if (i < 4) {
             snprintf(line, sizeof(line), "   %s", labels[i]);
         } else {
             snprintf(line, sizeof(line), "%c %s",
                      toggles[i] ? (char)0x8A : (char)0x8B, labels[i]);
         }
-        rc5PrintString(chain, &s_fontTex, 22, y, line, 158);
+        rc5PrintString(chain, &s_fontTex, 22, y, line, 164);
     }
 
     char footer[64];
     snprintf(footer, sizeof(footer), "%c OK      %c %s",
              (char)g_cfg.openGlyph, (char)g_cfg.backGlyph, g_lang->back);
-    rc5PrintString(chain, &s_fontTex, 30, 113, footer, 165);
+    rc5PrintString(chain, &s_fontTex, 30, 126, footer, 170);
 }
 
 static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButtons,
@@ -415,10 +571,21 @@ static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButto
     const int pageSize = styleFull ? 13 : 15;
     const int maxTextX = boxX + boxW - 2;
 
+    uint16_t pressed = (uint16_t)(~prevButtons & buttons);
+
+    // System Information screen (opened from Credits via TRIANGLE)
+    if (s_sysInfoOpen) {
+        if (pressed & (BUTTON_MASK_SELECT | BUTTON_MASK_TRIANGLE | g_cfg.backMask)) {
+            s_sysInfoOpen = false;
+            sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
+        } else {
+            rc5SysInfoDraw(chain, &s_fontTex, &s_logoTex);
+            return;
+        }
+    }
+
     rc5DrawBox(chain, boxX, boxY, boxW, boxH, true, g_cfg.filelist, true);
     rc5DrawTexture(chain, &s_logoTex, styleFull ? 96 : 185, styleFull ? 8 : 14);
-
-    uint16_t pressed = (uint16_t)(~prevButtons & buttons);
 
     // Track idle vs input for cover delay & long-title scroll
     if (buttons == 0) {
@@ -445,6 +612,7 @@ static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButto
     // SELECT toggles credits screen (root directory only, or to close)
     if ((pressed & BUTTON_MASK_SELECT) && (s_dirDepth == 0 || s_creditsOpen)) {
         s_creditsOpen = !s_creditsOpen;
+        sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
     }
 
     if (*outAction != MENU_ACTION_NONE) {
@@ -454,6 +622,10 @@ static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButto
 
     if (s_creditsOpen) {
         if (pressed & BUTTON_MASK_TRIANGLE) {
+            *outAction = MENU_ACTION_OPEN_SYSINFO;
+            sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
+        } else if (((buttons & (BUTTON_MASK_L1 | BUTTON_MASK_R1)) == (BUTTON_MASK_L1 | BUTTON_MASK_R1)) &&
+                   (pressed & (BUTTON_MASK_L1 | BUTTON_MASK_R1))) {
             *outAction = MENU_ACTION_BOOTLOADER;
         }
         int tx = boxX + 8;
@@ -470,9 +642,22 @@ static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButto
                  g_lang->hugeThanks);
         rc5PrintString(chain, &s_fontTex, tx, ty + 78, thanks, maxTextX);
 
-        char foot[96];
-        snprintf(foot, sizeof(foot), "\x8c %s   \x95 %s", g_lang->back, g_lang->enterBootloader);
-        rc5PrintString(chain, &s_fontTex, 12, 215, foot, 312);
+        char footL[48], footM[48], footR[48];
+        snprintf(footL, sizeof(footL), "\x8c %s", g_lang->back);
+        snprintf(footM, sizeof(footM), "\x95 %s", g_lang->sysInfo);
+        snprintf(footR, sizeof(footR), "\x8d+\x8e %s", g_lang->updater);
+
+        int wR = rc5MeasureString(footR);
+        int xR = SCREEN_WIDTH - 10 - wR;
+        int wM = rc5MeasureString(footM);
+        int xM = (SCREEN_WIDTH - wM) / 2;
+        int leftEnd = 10 + rc5MeasureString(footL) + 6;
+        if (xM < leftEnd) xM = leftEnd;
+        if (xM + wM > xR - 6) xM = xR - 6 - wM;
+
+        rc5PrintString(chain, &s_fontTex, 10, 215, footL, xM - 2);
+        rc5PrintString(chain, &s_fontTex, xM, 215, footM, xR - 2);
+        rc5PrintString(chain, &s_fontTex, xR, 215, footR, SCREEN_WIDTH - 4);
         return;
     }
 
@@ -581,58 +766,133 @@ static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButto
 
     // Bottom help bar (hidden while an overlay modal is open)
     if (s_overlay == OVERLAY_NONE) {
-        char footer[128];
-        if (fileCount > 0 && s_dirDepth > 0) {
-            snprintf(footer, sizeof(footer), "%c %s   %c %s",
-                     (char)g_cfg.openGlyph, g_lang->open,
-                     (char)g_cfg.backGlyph, g_lang->back);
-        } else if (fileCount > 0) {
-            snprintf(footer, sizeof(footer), "%c %s   \x8c %s",
-                     (char)g_cfg.openGlyph, g_lang->open, g_lang->credits);
-        } else if (s_dirDepth > 0) {
-            snprintf(footer, sizeof(footer), "%c %s",
-                     (char)g_cfg.backGlyph, g_lang->back);
+        if (s_dirDepth > 0) {
+            char footer[128];
+            if (fileCount > 0) {
+                snprintf(footer, sizeof(footer), "%c %s   %c %s",
+                         (char)g_cfg.openGlyph, g_lang->open,
+                         (char)g_cfg.backGlyph, g_lang->back);
+            } else {
+                snprintf(footer, sizeof(footer), "%c %s",
+                         (char)g_cfg.backGlyph, g_lang->back);
+            }
+            rc5PrintString(chain, &s_fontTex, 10, 215, footer, 312);
         } else {
-            snprintf(footer, sizeof(footer), "\x8c %s", g_lang->credits);
-        }
-        rc5PrintString(chain, &s_fontTex, 10, 215, footer, s_dirDepth == 0 ? 232 : 312);
-        if (s_dirDepth == 0) {
-            rc5PrintString(chain, &s_fontTex, 236, 215, "\x90 PicoPlayer", 316);
+            char leftBuf[48];
+            char midBuf[64];
+            const char *rightStr = "\x90 PicoPlayer";
+            int rightX = SCREEN_WIDTH - 10 - rc5MeasureString(rightStr);
+            int leftEnd = 10;
+
+            if (fileCount > 0) {
+                snprintf(leftBuf, sizeof(leftBuf), "%c %s",
+                         (char)g_cfg.openGlyph, g_lang->open);
+                rc5PrintString(chain, &s_fontTex, 10, 215, leftBuf, rightX - 4);
+                leftEnd = 10 + rc5MeasureString(leftBuf);
+            }
+
+            snprintf(midBuf, sizeof(midBuf), "\x8c %s", g_lang->credits);
+            int midW = rc5MeasureString(midBuf);
+            int midX = (SCREEN_WIDTH - midW) / 2;
+            if (midX < leftEnd + 4) {
+                midX = leftEnd + ((rightX - leftEnd) - midW) / 2;
+            }
+            if (midX + midW > rightX - 4) {
+                midX = rightX - 4 - midW;
+            }
+            if (midX < leftEnd + 2) midX = leftEnd + 2;
+
+            rc5PrintString(chain, &s_fontTex, midX, 215, midBuf, rightX - 2);
+            rc5PrintString(chain, &s_fontTex, rightX, 215, rightStr, SCREEN_WIDTH - 4);
         }
     }
 }
 
-static void drawLoadingModal(const char *title, bool useWallpaper) {
+static bool s_loadModalBuf = false;
+
+static void drawLoadingModalEx(const char *title, bool useWallpaper,
+                               int progCur, int progTotal, int progFound) {
     waitForDMADone();
     waitForGP0Ready();
-    DMAChain *lchain = &s_dmaChains[0];
+    /* True double-buffering (0 <-> 320) so live progress bar updates NEVER flicker! */
+    int drawX = s_loadModalBuf ? SCREEN_WIDTH : 0;
+    DMAChain *lchain = &s_dmaChains[s_loadModalBuf ? 1 : 0];
+    s_loadModalBuf = !s_loadModalBuf;
+
     lchain->nextPacket = lchain->data;
     uint32_t *lp = allocatePacket(lchain, 4);
     lp[0] = gp0_texpage(0, true, false);
-    lp[1] = gp0_fbOffset1(0, 0);
-    lp[2] = gp0_fbOffset2(SCREEN_WIDTH - 1, SCREEN_HEIGHT - 1);
-    lp[3] = gp0_fbOrigin(0, 0);
+    lp[1] = gp0_fbOffset1(drawX, 0);
+    lp[2] = gp0_fbOffset2(drawX + SCREEN_WIDTH - 1, SCREEN_HEIGHT - 1);
+    lp[3] = gp0_fbOrigin(drawX, 0);
     if (useWallpaper && g_cfg.hasWallpaperTex) {
         rc5DrawTexture(lchain, &g_cfg.bgTexLeft, 0, 0);
         rc5DrawTexture(lchain, &g_cfg.bgTexRight, 256, 0);
     } else {
         pu20DrawShellBackground(lchain, SCREEN_WIDTH, SCREEN_HEIGHT, s_frame);
     }
-    rc5DrawBox(lchain, 48, 92, 224, 54, true, g_cfg.filelist, false);
-    {
+    if (progTotal >= 0) {
+        rc5DrawBox(lchain, 44, 78, 232, 82, true, g_cfg.filelist, false);
+        int tw = rc5MeasureString(title);
+        int lw = rc5MeasureString(g_lang->loading);
+        rc5PrintString(lchain, &s_fontTex, 160 - tw / 2, 85, title, 272);
+        rc5PrintString(lchain, &s_fontTex, 160 - lw / 2, 102, g_lang->loading, 272);
+
+        /* Progress bar frame & dynamic fill */
+        static const RgbColor kBarBg   = {  12,  16,  44 };
+        static const RgbColor kBarBrd  = { 120, 140, 230 };
+        static const RgbColor kBarFill = {  64, 210, 255 };
+        int bx = 62, by = 121, bw = 196, bh = 12;
+        rc5DrawSolidRect(lchain, bx, by, bw, bh, kBarBrd);
+        rc5DrawSolidRect(lchain, bx + 1, by + 1, bw - 2, bh - 2, kBarBg);
+        int fillW = 0;
+        if (progTotal > 0 && progCur > 0) {
+            int clamped = (progCur > progTotal) ? progTotal : progCur;
+            fillW = ((bw - 4) * clamped) / progTotal;
+        }
+        if (fillW > 0) {
+            rc5DrawSolidRect(lchain, bx + 2, by + 2, fillW, bh - 4, kBarFill);
+        }
+
+        char status[48];
+        if (progTotal > 0) {
+            snprintf(status, sizeof(status), "%d/%d  (%d v\xed""deos)",
+                     progCur, progTotal, progFound);
+        } else {
+            snprintf(status, sizeof(status), "Lendo disco...");
+        }
+        int sw = rc5MeasureString(status);
+        rc5PrintString(lchain, &s_fontTex, 160 - sw / 2, 139, status, 272);
+    } else {
+        rc5DrawBox(lchain, 48, 92, 224, 54, true, g_cfg.filelist, false);
         int tw = rc5MeasureString(title);
         int lw = rc5MeasureString(g_lang->loading);
         rc5PrintString(lchain, &s_fontTex, 160 - tw / 2, 102, title, 268);
         rc5PrintString(lchain, &s_fontTex, 160 - lw / 2, 122, g_lang->loading, 268);
     }
     *(lchain->nextPacket) = gp0_endTag(0);
-    waitForGP0Ready();
-    waitForVblank();
+    /* Render into hidden backbuffer first, then flip cleanly on a FRESH VBlank! */
     sendLinkedList(lchain->data);
     waitForDMADone();
     waitForGP0Ready();
-    GPU_GP1 = gp1_fbOffset(0, 0);
-    waitForVblank();
+    vblank = false;
+    while (!vblank) {
+        __asm__ volatile("");
+    }
+    vblank = false;
+    GPU_GP1 = gp1_fbOffset(drawX, 0);
+}
+
+static void drawLoadingModal(const char *title, bool useWallpaper) {
+    drawLoadingModalEx(title, useWallpaper, -1, -1, 0);
+}
+
+void rc5DrawLoadingProgress(const char *title, int current, int total, int found) {
+    drawLoadingModalEx(title ? title : "PicoPlayer", true, current, total, found);
+}
+
+DMAChain *rc5GetScratchChain(void) {
+    return &s_dmaChains[0];
 }
 
 int main(int argc, const char **argv) {
@@ -661,11 +921,14 @@ int main(int argc, const char **argv) {
     GPU_GP1 = gp1_dmaRequestMode(GP1_DREQ_GP0_WRITE);
     GPU_GP1 = gp1_dispBlank(false);
 
-    // Upload RC5 8bpp Latin-1 13px font (96x196 @ 640,0; CLUT @ 640,196) and 4bpp logo (128x20 @ 736,0)
+    // Upload RC5 8bpp Latin-1 13px font (96x196 @ 640,0; CLUT @ 640,196),
+    // 4bpp PicoStation logo (128x20 @ 736,0), and 4bpp PlayStation DVD logo (64x48 @ 736,32)
     uploadIndexedTexture(&s_fontTex, rc5FontTexture, rc5FontPalette,
                          640, 0, 640, 196, 96, 196, GP0_COLOR_8BPP);
     uploadIndexedTexture(&s_logoTex, rc5LogoTexture, rc5LogoPalette,
                          736, 0, 736, 20, 128, 20, GP0_COLOR_4BPP);
+    uploadIndexedTexture(&s_psLogoTex, rc5PsLogoTexture, rc5PsLogoPalette,
+                         736, 32, 736, 80, RC5_PSLOGO_W, RC5_PSLOGO_H, GP0_COLOR_4BPP);
 
     initCDROM();
     initSPU();
@@ -728,27 +991,48 @@ int main(int argc, const char **argv) {
                         }
                         delayMicroseconds(50000);
                     }
-                    fileCount = loadDirectoryListing(PICO_CMD_GOTO_ROOT, 0);
+                    fileCount = rc5LoadDirectoryListing(PICO_CMD_GOTO_ROOT, 0);
                 }
-                selectedIdx   = 0;
-                s_dirDepth    = 0;
-                s_playerOpen  = false;
-                secondFrame   = false;
-                pendingAction = MENU_ACTION_NONE;
+                selectedIdx         = 0;
+                s_dirDepth          = 0;
+                s_playerOpen        = false;
+                s_idleFrames        = 0;
+                s_screensaverActive = false;
+                s_ssWakeLatch       = false;
+                secondFrame         = false;
+                pendingAction       = MENU_ACTION_NONE;
                 resetSelectionEffects();
                 continue;
             }
 
-            if (chain->nextPacket != chain->data) {
+            bool hasChain   = (chain->nextPacket != chain->data);
+            bool needFresh  = picoplayer_needs_fresh_vblank();
+
+            if (hasChain) {
                 *(chain->nextPacket) = gp0_endTag(0);
                 waitForGP0Ready();
-                waitForVblank();
-                picoplayer_present_vblank();
-                sendLinkedList(chain->data);
+            }
+            if (needFresh || (hasChain && vblank)) {
+                /* Wait for a FRESH VBlank edge so both UI dirty rects (0.3 ms)
+                 * and PiP MDEC upload (0.3..5.2 ms) start strictly at scanline
+                 * 240 — ZERO list flicker AND ZERO PiP vertical tearing! */
+                vblank = false;
+                while (!vblank) {
+                    __asm__ volatile("");
+                }
+                vblank = false;
             } else {
                 waitForVblank();
-                picoplayer_present_vblank();
             }
+            picoplayer_present_vblank();
+            if (hasChain) {
+                sendLinkedList(chain->data);
+                if (needFresh) {
+                    waitForDMADone();
+                    waitForGP0Ready();
+                }
+            }
+            picoplayer_post_present();
             continue;
         }
 
@@ -757,9 +1041,9 @@ int main(int argc, const char **argv) {
         DMAChain *chain = &s_dmaChains[secondFrame];
         secondFrame = !secondFrame;
 
-        // True double-buffering: display the already-completed frontbuffer (dispX)
-        // while building and rendering the next frame into the hidden backbuffer (drawX).
-        GPU_GP1 = gp1_fbOffset(dispX, 0);
+        // Build next frame into hidden backbuffer (drawX); display flip to the
+        // completed frontbuffer (dispX) is deferred strictly inside VBlank below
+        // so moving sprites (PlayStation DVD screensaver) NEVER tear!
         chain->nextPacket = chain->data;
 
         uint32_t *ptr = allocatePacket(chain, 4);
@@ -767,6 +1051,47 @@ int main(int argc, const char **argv) {
         ptr[1] = gp0_fbOffset1(drawX, 0);
         ptr[2] = gp0_fbOffset2(drawX + SCREEN_WIDTH - 1, SCREEN_HEIGHT - 1);
         ptr[3] = gp0_fbOrigin(drawX, 0);
+
+        // Anti-Burn-in DVD Screensaver: configurable timeout via config.ini (default 60s; 0=off)
+        const uint32_t ssTimeout = (uint32_t)g_cfg.screensaverSec * (isPal ? 50u : 60u);
+        if (s_screensaverActive) {
+            if (buttons != 0) {
+                s_screensaverActive = false;
+                s_idleFrames = 0;
+                s_ssWakeLatch = true; // Keep swallowing input until all buttons are released!
+                buttons = 0;
+            } else {
+                screensaverStepAndDraw(chain);
+                *(chain->nextPacket) = gp0_endTag(0);
+                waitForGP0Ready();
+                waitForVblank();
+                GPU_GP1 = gp1_fbOffset(dispX, 0);
+                sendLinkedList(chain->data);
+                prevButtons = 0;
+                continue;
+            }
+        } else if (s_ssWakeLatch) {
+            if (buttons == 0) {
+                s_ssWakeLatch = false;
+            } else {
+                buttons = 0;
+            }
+            s_idleFrames = 0;
+        } else if (ssTimeout > 0u && s_overlay == OVERLAY_NONE && pendingAction == MENU_ACTION_NONE) {
+            if (buttons != 0) {
+                s_idleFrames = 0;
+            } else if (++s_idleFrames >= ssTimeout) {
+                screensaverStart();
+            }
+        } else {
+            s_idleFrames = 0;
+        }
+
+        // Refresh live RP2040 temperature every ~2 seconds while System Info is open
+        if (s_sysInfoOpen && !s_screensaverActive && (++s_sysInfoRefreshTick >= (isPal ? 100u : 120u))) {
+            s_sysInfoRefreshTick = 0;
+            rc5SysInfoRefreshLive();
+        }
 
         if (g_cfg.hasWallpaperTex) {
             rc5DrawTexture(chain, &g_cfg.bgTexLeft, 0, 0);
@@ -848,6 +1173,7 @@ int main(int argc, const char **argv) {
 #ifdef PICO_MOCK_UI
         if (s_mockFrame <= 3) mockTtyPuts("MOCK_POST_VBLANK\n");
 #endif
+        GPU_GP1 = gp1_fbOffset(dispX, 0);
         sendLinkedList(chain->data);
         prevButtons = buttons;
 
@@ -878,13 +1204,13 @@ int main(int argc, const char **argv) {
             file_manager_sort(fileCount);
             mockTtyPuts("MOCK_SORT_DONE\n");
 #else
-            fileCount = loadDirectoryListing(PICO_CMD_GOTO_ROOT, 0);
+            fileCount = rc5LoadDirectoryListing(PICO_CMD_GOTO_ROOT, 0);
 #endif
             selectedIdx = 0;
             s_dirDepth = 0;
             resetSelectionEffects();
         } else if (pendingAction == MENU_ACTION_GOTO_PARENT) {
-            fileCount = loadDirectoryListing(PICO_CMD_GOTO_PARENT, 0);
+            fileCount = rc5LoadDirectoryListing(PICO_CMD_GOTO_PARENT, 0);
             if (s_dirDepth > 0) s_dirDepth--;
             selectedIdx = s_dirStack[s_dirDepth];
             if (selectedIdx >= fileCount && fileCount > 0) selectedIdx = 0;
@@ -892,11 +1218,15 @@ int main(int argc, const char **argv) {
         } else if (pendingAction == MENU_ACTION_GOTO_DIRECTORY) {
             uint16_t rawIdx = file_manager_get_file_index(selectedIdx);
             if (s_dirDepth < 16) s_dirStack[s_dirDepth++] = selectedIdx;
-            fileCount = loadDirectoryListing(PICO_CMD_GOTO_DIRECTORY, rawIdx);
+            fileCount = rc5LoadDirectoryListing(PICO_CMD_GOTO_DIRECTORY, rawIdx);
             selectedIdx = 0;
             resetSelectionEffects();
         } else if (pendingAction == MENU_ACTION_BOOTLOADER) {
             picoSendCommand(PICO_CMD_BOOTLOADER, 0xBEEF);
+        } else if (pendingAction == MENU_ACTION_OPEN_SYSINFO) {
+            rc5SysInfoOpen();
+            s_sysInfoOpen = true;
+            s_sysInfoRefreshTick = 0;
         } else if (pendingAction == MENU_ACTION_OPEN_OPTIONS) {
             s_optSelected = 0;
             s_overlay = OVERLAY_OPTIONS;
@@ -906,6 +1236,16 @@ int main(int argc, const char **argv) {
             drawLoadingModal("PicoPlayer", true);
 
             picoplayer_enter();
+            s_playerOpen = true;
+            s_playerPrev = buttons;
+        } else if (pendingAction == MENU_ACTION_OPEN_PLAYER_GAME) {
+            /* Mount selected .cue image and open PicoPlayer 3.0 directly in
+             * Game Video (STR/MDEC) mode without resetting the PS1! */
+            fileData *fd    = file_manager_get_file_data(selectedIdx);
+            uint16_t rawIdx = file_manager_get_file_index(selectedIdx);
+            rc5DrawLoadingProgress("PicoPlayer", 0, 0, 0);
+
+            picoplayer_enter_game_video(rawIdx, fd ? fd->filename : NULL);
             s_playerOpen = true;
             s_playerPrev = buttons;
         } else if (pendingAction == MENU_ACTION_MOUNT_FAST ||

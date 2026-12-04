@@ -7,8 +7,8 @@ set(PROJECT_NAME "picostation-menu")
 project(
     ${PROJECT_NAME}
     LANGUAGES    C CXX ASM
-    VERSION      2.0.0
-    DESCRIPTION  "PicoMenu Release 2.0 (PU-20 Skin + PicoPlayer MP3/WAV/CD-DA + SoundScope + PT-BR + OWMC GameID)"
+    VERSION      2.3.0
+    DESCRIPTION  "PicoMenu Release 2.3 (PU-20 Skin + PicoPlayer 2.0 Audio/STR Video + SoundScope + PT-BR + OWMC GameID)"
 )
 
 include(ps1-bare-metal/cmake/setup.cmake)
@@ -44,7 +44,10 @@ add_executable(
     src/rc5_ui.c
     src/rc5_cheats.c
     src/rc5_boot.c
+    src/rc5_sysinfo.c
     src/picoplayer/pu20_skin.c
+    src/picoplayer/pp_iso_scan.c
+    src/picoplayer/pp_mdec.c
     src/picoplayer/picoplayer.c
     src/file_manager.c
     src/controller.c

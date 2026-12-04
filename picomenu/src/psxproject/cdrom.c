@@ -40,6 +40,8 @@ uint8_t cdromStatus;
 
 uint8_t cdromLastReadPurpose;
 
+void (*g_cdromInt1Hook)(void) = NULL;
+
 #define toBCD(i) (((i) / 10 * 16) | ((i) % 10))
 
 #define CDROM_BUSY (CDROM_HSTS & CDROM_HSTS_BUSYSTS)
@@ -213,8 +215,17 @@ void startCDROMRead(uint32_t lba, void *ptr, size_t numSectors, size_t sectorSiz
         }
         if (timeout >= 25000 && cdromBusy)
         {
-            waitingForInt5 = false;
+            /* Abort any stuck READ_N cleanly with PAUSE so the drive never
+             * keeps streaming asynchronously in the background! */
             s_waitingPauseInt2 = false;
+            cdromReadDataNumSectors = 0;
+            issueCDROMCommand(CDROM_CMD_PAUSE, NULL, 0);
+            waitForINT3();
+            for (int w = 0; w < 3000 && waitingForInt2 && waitingForInt5; w++)
+            {
+                delayMicroseconds(100);
+            }
+            waitingForInt5 = false;
             cdromBusy = false;
             return;
         }
@@ -285,6 +296,11 @@ int is_playstation_cd(void) {
 
 #include <stdio.h>
 void cdromINT1(void){
+    if (g_cdromInt1Hook != NULL) {
+        g_cdromInt1Hook();
+        waitingForInt1 = false;
+        return;
+    }
     if (cdromReadDataNumSectors <= 0 || cdromReadDataPtr == NULL) {
         // Guard against stray INT1 firing before PAUSE takes effect on 2x CD-ROM:
         // discard unread sector buffer & re-issue PAUSE without DMA-overflowing RAM!

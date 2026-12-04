@@ -25,7 +25,9 @@ typedef enum {
     PP_FMT_FLAC,
     PP_FMT_OGG,
     PP_FMT_XA,
-    PP_FMT_DIR
+    PP_FMT_DIR,
+    PP_FMT_STR,
+    PP_FMT_CUE
 } PpAudioFormat;
 
 typedef struct {
@@ -39,10 +41,20 @@ typedef struct {
 } PpTrackMeta;
 
 /*
- * Enters the player. Reads the audio catalogue (CD-DA TOC or SD:/PicoPlayer/
- * listing once wired to PicoStation RP2040 commands) and resets UI state.
+ * Enters the player in SD Music / CD-DA mode (invoked via SQUARE in PicoMenu).
  */
 void picoplayer_enter(void);
+
+/*
+ * Enters the player directly in Game Video (STR/MDEC) mode by mounting the
+ * selected .cue image (rawFileIndex from PicoMenu's current SD folder) and
+ * scanning all valid STR/FMV movies on the disc.
+ */
+void picoplayer_enter_game_video(uint16_t rawFileIndex, const char *gameLabel);
+
+/* Shared SD directory loader implemented in main.c (reused by PicoPlayer's
+ * TRIANGLE game/media browser so no listing protocol code is duplicated). */
+uint16_t rc5LoadDirectoryListing(uint8_t cmd, uint16_t arg);
 
 /*
  * Advances one video frame, handles input and appends the whole PU-20 UI to
@@ -53,10 +65,24 @@ bool picoplayer_update_and_draw(DMAChain *chain, const TextureInfo *font,
                                 uint16_t buttons, uint16_t prevButtons);
 
 /*
- * Presents the completed SoundScope front buffer inside VBlank (immediately
- * after waitForVblank() and before sendLinkedList()) for tear-free 320x240p.
+ * Presents the completed SoundScope / Fullscreen 24bpp front buffer inside
+ * VBlank (immediately after waitForVblank() and before sendLinkedList()).
  */
 void picoplayer_present_vblank(void);
+
+/*
+ * Presents any pending PiP MDEC video frame IMMEDIATELY AFTER the UI DMA chain
+ * finishes inside VBlank (t = 0.3..5.2 ms, well before the raster reaches the
+ * PiP viewport at y=161) so BOTH the UI file list AND the PiP video are 100%
+ * flicker-free and tear-free!
+ */
+void picoplayer_post_present(void);
+
+/*
+ * Returns true when main.c must wait for a fresh VBlank edge (clear vblank
+ * flag first) before dispatching the UI chain and PiP MDEC upload.
+ */
+bool picoplayer_needs_fresh_vblank(void);
 
 /*
  * Two-phase exit so PicoMenu can show a "PicoMenu / Aguarde, carregando..."

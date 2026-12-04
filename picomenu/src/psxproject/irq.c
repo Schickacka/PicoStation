@@ -12,10 +12,13 @@
 #include "system.h"
 
 volatile bool vblank = false;
+volatile uint32_t g_vblankCounter = 0;
 extern uint8_t cdromRespLength;
+extern bool ppMdecHandleSpuIrq(void);
 
-// Sets the global vblank variable to true.
+// Sets the global vblank variable to true and counts real hardware VBlanks.
 void handleVSyncIRQ(void){
+    g_vblankCounter++;
     vblank = true;
 }
 
@@ -86,7 +89,9 @@ void interruptHandlerFunction(void *arg){
         handleCDROMIRQ();
     }
     if(acknowledgeInterrupt(IRQ_SPU)){
-        stream_handleInterrupt(&stream);
+        if (!ppMdecHandleSpuIrq()) {
+            stream_handleInterrupt(&stream);
+        }
     }
 }
 

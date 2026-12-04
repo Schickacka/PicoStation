@@ -132,7 +132,11 @@ static bool parseKeyNumber(const char *text, const char *key, uint32_t *outVal) 
                     else if (base == 16 && c >= 'a' && c <= 'f') d = c - 'a' + 10;
                     else if (base == 16 && c >= 'A' && c <= 'F') d = c - 'A' + 10;
                     else break;
-                    val = val * (uint32_t)base + (uint32_t)d;
+                    if (val > (0xFFFFFFFFu - (uint32_t)d) / (uint32_t)base) {
+                        val = 0xFFFFFFFFu;
+                    } else {
+                        val = val * (uint32_t)base + (uint32_t)d;
+                    }
                     any = true;
                 }
                 if (any) {
@@ -159,9 +163,10 @@ void rc5ConfigInitDefaults(void) {
     g_cfg.openGlyph = 0x91;
     g_cfg.backMask  = BUTTON_MASK_CIRCLE;
     g_cfg.backGlyph = 0x94;
-    g_cfg.optOverclock  = true;
-    g_cfg.optEdc        = true;
-    g_cfg.optBootsector = true;
+    g_cfg.optOverclock   = true;
+    g_cfg.optEdc         = true;
+    g_cfg.optBootsector  = true;
+    g_cfg.screensaverSec = 60u;
     g_cfg.hasWallpaperTex = false;
 
     // Exact RC5 BIOS region check at 0xBFC7FF52: disable bootsector fix on A/D/E BIOS, keep ON for J (I)
@@ -221,6 +226,12 @@ void rc5ConfigLoad(void) {
             }
             if (parseKeyNumber(cfgText, "lang", &v)) {
                 rc5LangSelect((int)v);
+            }
+            if (parseKeyNumber(cfgText, "screensaver", &v)) {
+                if (v == 0u) g_cfg.screensaverSec = 0u;
+                else if (v < 10u) g_cfg.screensaverSec = 10u;
+                else if (v > 3600u) g_cfg.screensaverSec = 3600u;
+                else g_cfg.screensaverSec = (uint16_t)v;
             }
             break;
         }

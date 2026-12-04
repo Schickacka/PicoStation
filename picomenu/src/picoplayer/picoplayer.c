@@ -12,6 +12,8 @@
  */
 
 #include "picoplayer.h"
+#include "pp_iso_scan.h"
+#include "pp_mdec.h"
 #include "rc5_proto.h"
 
 #include <stddef.h>
@@ -22,6 +24,7 @@
 #include "pu20_skin.h"
 
 #include "controller.h"
+#include "file_manager.h"
 #include "gpu.h"
 #include "rc5_config.h"
 #include "rc5_ui.h"
@@ -120,6 +123,11 @@ static struct {
 
     bool     playing;
     bool     paused;
+    bool     videoMode;
+    bool     browserMode;
+    bool     unmountConfirm;
+    uint8_t  unmountChoice;     /* 0 = NAO (default), 1 = SIM */
+    bool     unmountWasPlaying;
     bool     requestExit;
     uint8_t  exitFade;
     uint8_t  menuClickTimer;
@@ -167,6 +175,18 @@ static uint8_t s_captureBuf[1024] __attribute__((aligned(4)));
 static uint8_t s_probeBuf[2048] __attribute__((aligned(4)));
 static PpTrackMeta s_catalog[PP_MAX_TRACKS];
 static bool s_ppSdMounted = false;
+static bool s_ppGameMounted = false;
+
+/* Game Video (STR/MDEC) catalog & SD Media Browser state */
+static PpVideoEntry s_videos[PP_MAX_VIDEOS];
+static int          s_videoCount = 0;
+static char         s_gameTitle[64];
+
+/* Browser item types: 0 = .cue game, 1 = directory, 2 = SD Music shortcut, 3 = parent ".." */
+static uint16_t s_browserRawIdx[PP_MAX_TRACKS];
+static uint8_t  s_browserType[PP_MAX_TRACKS];
+static uint8_t  s_browserDepth = 0;
+static bool     s_prevWasVideoMode = false;
 
 /* Album art cache in PS1 RAM (preloaded during SD scan before audio mount so
  * track switching never interrupts CD-DA / I2S playback). Deduplicates identical
@@ -208,6 +228,8 @@ static struct {
     bool     shuffle;
     bool     program;
     bool     keypad;
+    bool     unmountConfirm;
+    uint8_t  unmountChoice;
     bool     hadToast;
     uint16_t toastGen;
     bool     cursorSaved;
@@ -330,6 +352,8 @@ static int ppFormatClut(uint8_t fmt) {
         case PP_FMT_OGG:  return PU20_CLUT_YELLOW;
         case PP_FMT_XA:   return PU20_CLUT_CYAN;
         case PP_FMT_DIR:  return PU20_CLUT_GOLD;
+        case PP_FMT_STR:  return PU20_CLUT_CYAN;
+        case PP_FMT_CUE:  return PU20_CLUT_ORANGE;
         default:          return PU20_CLUT_RED; /* CD-DA */
     }
 }
@@ -342,6 +366,8 @@ static const char *ppFormatTag(uint8_t fmt) {
         case PP_FMT_OGG:  return "OGG";
         case PP_FMT_XA:   return "XA";
         case PP_FMT_DIR:  return "DIR";
+        case PP_FMT_STR:  return "STR";
+        case PP_FMT_CUE:  return "CUE";
         default:          return "CDA";
     }
 }
@@ -773,16 +799,27 @@ static void ppSeekRelative(int seconds) {
     }
     if (target < 0) target = 0;
 
-    s_pp.posFrame = (uint32_t)target;
+    s_pp.posFrame    = (uint32_t)target;
+    s_pp.pollCounter = 0; /* Don't let GETLOC_P clobber posFrame mid-seek! */
+    s_pp.tickAcc     = 0;
 
     uint32_t abs = s_pp.startFrame[s_pp.curTrack] + s_pp.posFrame;
 
     if (s_pp.playing && !s_pp.paused) {
         /* SETLOC is only reliable after PAUSE completes (INT3 + INT2). */
+        cdromBusy = false;
         if (ppCommand(CDROM_CMD_PAUSE, NULL, 0)) {
-            ppWaitInt2(250);
+            ppWaitInt2(400);
         }
-        if (ppSetLocAndPlay(abs)) {
+        bool ok = ppSetLocAndPlay(abs);
+        if (!ok) {
+            if (ppCommand(CDROM_CMD_PAUSE, NULL, 0)) {
+                ppWaitInt2(300);
+            }
+            delayMicroseconds(10000);
+            ok = ppSetLocAndPlay(abs);
+        }
+        if (ok) {
             ppToast(seconds < 0 ? "RETROCEDER" : "AVAN\xC7" "AR");
         }
     } else {
@@ -987,8 +1024,52 @@ static bool ppPollPosition(void) {
     return false;
 }
 
+/* Forward declarations for Game Video (STR/MDEC) & SD Media Browser */
+static void ppVideoPlay(int videoIdx);
+static void ppVideoStop(void);
+static void ppVideoPause(void);
+static void ppVideoResume(void);
+static void ppVideoStep(int delta);
+static void ppVideoToggleFullscreen(void);
+static void ppOpenMediaBrowser(void);
+static void ppBrowserActivate(int itemIdx);
+static void ppBrowserBack(void);
+
+static uint32_t s_videoLastVb = 0;
+
 static void ppTick(void) {
     s_pp.frame++;
+
+    if (s_pp.browserMode) return;
+
+    if (s_pp.videoMode) {
+        if (!s_pp.playing || s_pp.paused) return;
+        /* Advance strictly by real hardware VBlank interrupts (g_vblankCounter)
+         * so the MIN:SEG timer stays quartz-accurate 1.000x even when heavy
+         * VLC/MDEC frames span multiple VBlanks! */
+        uint32_t nowVb   = g_vblankCounter;
+        uint32_t deltaVb = nowVb - s_videoLastVb;
+        s_videoLastVb    = nowVb;
+        if (deltaVb > 15u) deltaVb = 15u;
+        if (deltaVb > 0u) {
+            uint32_t step = (PP_CD_FRAMES_PER_SEC << 16) / s_pp.fps;
+            s_pp.tickAcc += step * deltaVb;
+            s_pp.posFrame += s_pp.tickAcc >> 16;
+            s_pp.tickAcc &= 0xFFFFu;
+        }
+        if (ppMdecIsEof()) {
+            if (s_pp.repeatMode == PP_REPEAT_ONE) {
+                ppVideoPlay((int) s_pp.curTrack - 1);
+            } else if ((int) s_pp.curTrack < s_videoCount) {
+                ppVideoPlay((int) s_pp.curTrack);
+            } else if (s_pp.repeatMode == PP_REPEAT_ALL && s_videoCount > 0) {
+                ppVideoPlay(0);
+            } else {
+                ppVideoStop();
+            }
+        }
+        return;
+    }
 
     if (!s_pp.playing || s_pp.paused) return;
 
@@ -1472,6 +1553,85 @@ static int ppProgramPos(uint8_t track) {
     return 0;
 }
 
+static void ppExtractExtTag(char *out, size_t outSize, const char *filename, const char *fallback) {
+    const char *dot = strrchr(filename, '.');
+    if (!dot || dot[1] == '\0') {
+        strncpy(out, fallback, outSize - 1u);
+        out[outSize - 1u] = '\0';
+        return;
+    }
+    size_t n = 0;
+    for (const char *p = dot + 1; *p && n + 1u < outSize && n < 3u; p++) {
+        char c = *p;
+        if (c >= 'a' && c <= 'z') c = (char) (c - 'a' + 'A');
+        out[n++] = c;
+    }
+    out[n] = '\0';
+    if (n == 0u) {
+        strncpy(out, fallback, outSize - 1u);
+        out[outSize - 1u] = '\0';
+    }
+}
+
+static void ppFormatHms(char *out, uint32_t totalSec) {
+    uint32_t hh = totalSec / 3600u;
+    uint32_t mm = (totalSec / 60u) % 60u;
+    uint32_t ss = totalSec % 60u;
+    if (hh > 99u) hh = 99u;
+    out[0] = (char) ('0' + (hh / 10u));
+    out[1] = (char) ('0' + (hh % 10u));
+    out[2] = ':';
+    out[3] = (char) ('0' + (mm / 10u));
+    out[4] = (char) ('0' + (mm % 10u));
+    out[5] = ':';
+    out[6] = (char) ('0' + (ss / 10u));
+    out[7] = (char) ('0' + (ss % 10u));
+    out[8] = '\0';
+}
+
+static void ppDrawMenuBtnIcon(DMAChain *chain, const TextureInfo *font,
+                              uint8_t spX, uint8_t spY, uint8_t spW, uint8_t spH,
+                              int x, int y, int dstW, int dstH) {
+    if (!font || font->width == 0u) return;
+    uint32_t *p = allocatePacket(chain, 9);
+    uint8_t u0 = (uint8_t) (font->u + spX);
+    uint8_t v0 = (uint8_t) (font->v + spY);
+    uint8_t u1 = (uint8_t) (u0 + spW);
+    uint8_t v1 = (uint8_t) (v0 + spH);
+    p[0] = gp0_quad(true, false);
+    p[1] = gp0_xy(x, y);
+    p[2] = gp0_uv(u0, v0, font->clut);
+    p[3] = gp0_xy(x + dstW, y);
+    p[4] = gp0_uv(u1, v0, font->page);
+    p[5] = gp0_xy(x, y + dstH);
+    p[6] = gp0_uv(u0, v1, 0);
+    p[7] = gp0_xy(x + dstW, y + dstH);
+    p[8] = gp0_uv(u1, v1, 0);
+}
+
+static void ppDrawVideoHintsBar(DMAChain *chain, const TextureInfo *font) {
+    if (s_pp.browserMode) return;
+    /* Hide bottom hints while music is actively playing (keep classic clean PU-20 look) */
+    if (!s_pp.videoMode && s_pp.playing) return;
+
+    Pu20Rgb hintCol = { 216, 224, 255 };
+
+    /* Left-aligned tightly under the info/PiP panel (x=109, y=291): [SELECT] TELA CHEIA */
+    if (s_pp.videoMode) {
+        ppDrawMenuBtnIcon(chain, font, 48, 91, 10, 13, 109, 291, 15, 19);
+        pu20DrawFontClean(chain, 0, 127, 296, "TELA CHEIA", hintCol);
+    }
+
+    /* Right-aligned tightly under the info/PiP panel (ending at x=350): [TRIANGLE] MUDAR FONTE */
+    {
+        const char *lbl = "MUDAR FONTE";
+        int lblW = pu20FontWidth(0, lbl);
+        int tx   = 350 - lblW;
+        ppDrawMenuBtnIcon(chain, font, 72, 104, 10, 13, tx - 17, 291, 14, 18);
+        pu20DrawFontClean(chain, 0, tx, 296, lbl, hintCol);
+    }
+}
+
 static void ppDrawGrid(DMAChain *chain, const TextureInfo *font) {
     /* Evolved PU-20 right-hand panel: scrollable SD:/PicoPlayer/ song list
      * with 3D Phong spheres ahead of every song name (coloured by format,
@@ -1483,9 +1643,11 @@ static void ppDrawGrid(DMAChain *chain, const TextureInfo *font) {
     const int rowH      = 28;
     const int sphereCx  = 379;
     const int titleX    = 396;
-    const int titleMaxX = 576;
     const int badgeX    = 582;
     const int badgeW    = 40;
+    const int durW      = 68;
+    const int durX      = badgeX - durW - 4; /* 510..578 */
+    const int titleMaxX = s_pp.videoMode ? (durX - 6) : 576;
     bool hasAudio       = (s_pp.catalogCount > 0);
 
     (void) font;
@@ -1517,9 +1679,9 @@ static void ppDrawGrid(DMAChain *chain, const TextureInfo *font) {
 
         const PpTrackMeta *m = &s_catalog[idx];
         bool focused   = (s_pp.focus == PP_FOCUS_GRID && (int) s_pp.listCursor == idx);
-        bool isCurrent = (m->trackNum == s_pp.curTrack);
+        bool isCurrent = (!s_pp.browserMode && m->trackNum == s_pp.curTrack);
         bool isPlaying = (isCurrent && s_pp.playing && !s_pp.paused);
-        bool bigBall   = isCurrent || focused || ppTrackHasBigSphere(m->trackNum);
+        bool bigBall   = isCurrent || focused || (!s_pp.browserMode && !s_pp.videoMode && ppTrackHasBigSphere(m->trackNum));
         int  clut      = ppFormatClut(m->format);
         Pu20Rgb rowBg  = { 65, 65, 139 };
         Pu20Rgb bdgCol = isCurrent ? (Pu20Rgb){ 88, 92, 190 }
@@ -1584,9 +1746,30 @@ static void ppDrawGrid(DMAChain *chain, const TextureInfo *font) {
                                      txt, titleCol);
         }
 
-        /* Compact right-aligned format badge (MP3 / WAV / FLC / OGG / XA / CDA) */
-        ppSolid(chain, badgeX, rowY + 4, badgeW, 16, bdgCol);
-        pu20DrawFontClean(chain, 0, badgeX + (badgeW - pu20FontWidth(0, tag)) / 2, rowY + 6, tag, ppWhite);
+        /* Compact right-aligned badges:
+         *   Video mode: | HH:MM:SS | EXT | (real file extension: STR / FMV / MOV ...)
+         *   Music/Browser: | EXT | (MP3 / WAV / CUE / DIR / CDA) */
+        if (s_pp.videoMode && idx < s_videoCount) {
+            char durStr[10];
+            char extTag[6];
+            uint32_t durSec = (s_videos[idx].sectors + 75u) / 150u;
+            ppFormatHms(durStr, durSec);
+            ppExtractExtTag(extTag, sizeof(extTag), s_videos[idx].name, "STR");
+
+            Pu20Rgb durCol = isCurrent ? (Pu20Rgb){ 70, 74, 160 }
+                                       : (Pu20Rgb){ 38, 42, 104 };
+            ppSolid(chain, durX, rowY + 4, durW, 16, durCol);
+            pu20DrawFontClean(chain, 0, durX + (durW - pu20FontWidth(0, durStr)) / 2,
+                              rowY + 6, durStr, (Pu20Rgb){ 196, 232, 255 });
+
+            ppSolid(chain, badgeX, rowY + 4, badgeW, 16, bdgCol);
+            pu20DrawFontClean(chain, 0, badgeX + (badgeW - pu20FontWidth(0, extTag)) / 2,
+                              rowY + 6, extTag, ppWhite);
+        } else {
+            ppSolid(chain, badgeX, rowY + 4, badgeW, 16, bdgCol);
+            pu20DrawFontClean(chain, 0, badgeX + (badgeW - pu20FontWidth(0, tag)) / 2,
+                              rowY + 6, tag, ppWhite);
+        }
     }
 
     /* List footer: classic PU-20 bottom-right indigo sphere showing current
@@ -1596,12 +1779,15 @@ static void ppDrawGrid(DMAChain *chain, const TextureInfo *font) {
         int totalPages = ((int) s_pp.catalogCount + PP_LIST_VISIBLE - 1) / PP_LIST_VISIBLE;
         int curPage    = ((int) s_pp.listScroll / PP_LIST_VISIBLE) + 1;
         char pgStr[8];
+        int p = 0;
 
         if (curPage > totalPages) curPage = totalPages;
-        pgStr[0] = (char) ('0' + (curPage % 10));
-        pgStr[1] = '/';
-        pgStr[2] = (char) ('0' + (totalPages % 10));
-        pgStr[3] = '\0';
+        if (curPage >= 10) pgStr[p++] = (char) ('0' + (curPage / 10) % 10);
+        pgStr[p++] = (char) ('0' + (curPage % 10));
+        pgStr[p++] = '/';
+        if (totalPages >= 10) pgStr[p++] = (char) ('0' + (totalPages / 10) % 10);
+        pgStr[p++] = (char) ('0' + (totalPages % 10));
+        pgStr[p] = '\0';
 
         pu20DrawSphereClut(chain, 594, 344, 21, PU20_CLUT_INDIGO);
         ppCenteredFont(chain, 0, 594, 338, pgStr);
@@ -1832,11 +2018,30 @@ static void ppDrawAlbumArtQuad(DMAChain *chain, int x, int y, int size) {
     p[8] = gp0_uv(u1, v1, 0);
 }
 
+static void ppFormatUint(char *out, uint32_t v) {
+    char tmp[12];
+    int n = 0;
+    if (v == 0u) {
+        out[0] = '0';
+        out[1] = '\0';
+        return;
+    }
+    while (v > 0u && n < 10) {
+        tmp[n++] = (char) ('0' + (v % 10u));
+        v /= 10u;
+    }
+    for (int i = 0; i < n; i++) out[i] = tmp[n - 1 - i];
+    out[n] = '\0';
+}
+
 static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
     (void) font;
-    /* Authentic PU-20 info frame: transparent interior over concentric rings
-     * with crisp 2px border in RGB(65, 65, 139) at (109, 159, 242, 130).
-     * Displays SD:/PicoPlayer/ path + optional 88x88 Album Art + scrolling ID3 tags! */
+    /* Authentic PU-20 info frame: crisp 2px border in RGB(65, 65, 139) at
+     * (109, 159, 242, 130). Hosts:
+     *   - SD Music mode: SD:/PicoPlayer/ + Album Art + scrolling ID3 tags
+     *   - Game Video mode: live MDEC PiP video (111,161,238,126) while playing,
+     *     or movie metadata + shortcuts when stopped
+     *   - SD Media Browser mode: instructions for choosing a game .cue or SD Music */
     Pu20Rgb border   = { 65, 65, 139 };
     Pu20Rgb colPath  = { 184, 196, 255 };
     Pu20Rgb colArt   = { 156, 232, 255 };
@@ -1845,12 +2050,139 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
     const char *modeLabel = "CONTINUAR";
     bool hasArt = false;
 
-    ppSolid(chain, 111, 161, 238, 126, (Pu20Rgb){ 10, 14, 52 });
+    /* Mode 0: Unmount image confirmation dialog (triggered by TRIANGLE in Video mode) */
+    if (s_pp.unmountConfirm) {
+        Pu20Rgb gold = { 255, 220, 96 };
+        ppSolid(chain, 109, 159, 242, 2, gold);
+        ppSolid(chain, 109, 287, 242, 2, gold);
+        ppSolid(chain, 109, 159, 2, 130, gold);
+        ppSolid(chain, 349, 159, 2, 130, gold);
+        ppSolid(chain, 111, 161, 238, 126, (Pu20Rgb){ 14, 18, 62 });
+
+        pu20DrawFontClippedClean(chain, 0, 118, 166, 342, "DESMONTAR IMAGEM?", gold);
+        ppSolid(chain, 115, 181, 230, 1, border);
+        pu20DrawFontClippedClean(chain, 0, 118, 188, 344, "DESEJA REALMENTE", ppWhite);
+        pu20DrawFontClippedClean(chain, 0, 118, 204, 344, "DESMONTAR A IMAGEM:", ppWhite);
+
+        const char *imgName = s_gameTitle[0] ? s_gameTitle : "DISCO ATUAL";
+        ppDrawMarqueeText(chain, 118, 224, 344, imgName, colArt);
+
+        /* Two crisp buttons: [ NAO ] (default) and [ SIM ] */
+        for (int b = 0; b < 2; b++) {
+            int bx = (b == 0) ? 124 : 242;
+            int by = 252;
+            int bw = 94;
+            int bh = 24;
+            bool sel = (s_pp.unmountChoice == (uint8_t) b);
+            Pu20Rgb bg  = sel ? (Pu20Rgb){ 76, 98, 214 } : (Pu20Rgb){ 22, 28, 78 };
+            Pu20Rgb brd = sel ? gold : border;
+            const char *lbl = (b == 0) ? "N\xC3O" : "SIM";
+            ppSolid(chain, bx, by, bw, bh, bg);
+            ppSolid(chain, bx, by, bw, 1, brd);
+            ppSolid(chain, bx, by + bh - 1, bw, 1, brd);
+            ppSolid(chain, bx, by, 1, bh, brd);
+            ppSolid(chain, bx + bw - 1, by, 1, bh, brd);
+            pu20DrawFontClean(chain, 0, bx + (bw - pu20FontWidth(0, lbl)) / 2,
+                              by + 6, lbl, sel ? ppWhite : colAlb);
+        }
+        return;
+    }
+
+    /* Always draw outer 2px frame */
     ppSolid(chain, 109, 159, 242, 2, border);
     ppSolid(chain, 109, 287, 242, 2, border);
     ppSolid(chain, 109, 159, 2, 130, border);
     ppSolid(chain, 349, 159, 2, 130, border);
 
+    /* Mode 1: Live Game Video PiP — leave interior (111,161,238,126) untouched
+     * when video is actively playing/paused so MDEC frames render cleanly inside! */
+    if (s_pp.videoMode && ppMdecIsPlaying()) {
+        if (s_vis.bgDirty || s_vis.unmountConfirm) {
+            ppSolid(chain, 111, 161, 238, 126, (Pu20Rgb){ 0, 0, 0 });
+        }
+        return;
+    }
+
+    ppSolid(chain, 111, 161, 238, 126, (Pu20Rgb){ 10, 14, 52 });
+
+    /* Mode 2: SD Game / Media Browser (opened via TRIANGLE) */
+    if (s_pp.browserMode) {
+        pu20DrawFontClippedClean(chain, 0, 118, 166, 342,
+                                 s_browserDepth ? "SD:/PASTA/" : "SELECIONAR M\xCD" "DIA",
+                                 colSpec);
+        ppSolid(chain, 115, 181, 230, 1, border);
+        pu20DrawFontClippedClean(chain, 0, 118, 190, 344, "ESCOLHA UM JOGO (.CUE)", ppWhite);
+        pu20DrawFontClippedClean(chain, 0, 118, 208, 344, "PARA VER V\xCD" "DEOS STR", colArt);
+        pu20DrawFontClippedClean(chain, 0, 118, 226, 344, "OU SD:/PICOPLAYER/ MP3", colAlb);
+        pu20DrawFontClippedClean(chain, 0, 118, 248, 344, "X: ABRIR   O: VOLTAR", colSpec);
+        pu20DrawFontClippedClean(chain, 0, 118, 266, 344, "L1/R1: PAGINAR LISTA", colPath);
+        return;
+    }
+
+    /* Mode 3: Game Video mode (stopped / browsing video list) */
+    if (s_pp.videoMode) {
+        const char *hdr = s_gameTitle[0] ? s_gameTitle : "GAME VIDEO";
+        ppDrawMarqueeText(chain, 118, 166, 286, hdr, colPath);
+        if (s_videoCount > 0) {
+            int inspectIdx = (int) s_pp.listCursor;
+            if (inspectIdx < 0 || inspectIdx >= s_videoCount) inspectIdx = 0;
+            char cnt[8];
+            ppFormatDec2(cnt, inspectIdx + 1);
+            cnt[2] = '/';
+            ppFormatDec2(cnt + 3, s_videoCount);
+            pu20DrawFontClean(chain, 0, 342 - pu20FontWidth(0, cnt), 166, cnt, colPath);
+            ppSolid(chain, 115, 181, 230, 1, border);
+
+            const PpVideoEntry *v = &s_videos[inspectIdx];
+            char line2[40], line3[40], line4[40], wStr[8], hStr[8], fStr[10], extTag[6];
+            ppFormatUint(wStr, v->width);
+            ppFormatUint(hStr, v->height);
+            ppFormatUint(fStr, v->totalFrames);
+            ppExtractExtTag(extTag, sizeof(extTag), v->name, "STR");
+
+            /* Line 1: filename */
+            ppDrawMarqueeText(chain, 118, 192, 344, v->name, ppWhite);
+
+            /* Line 2: folder + resolution */
+            line2[0] = '\0';
+            strncat(line2, v->dir, 14);
+            strcat(line2, "  ");
+            strcat(line2, wStr);
+            strcat(line2, "X");
+            strcat(line2, hStr);
+            pu20DrawFontClippedClean(chain, 0, 118, 214, 344, line2, colArt);
+
+            /* Line 3: exact 2x CD-ROM duration (HH:MM:SS) + frame count */
+            {
+                uint32_t durSec = (v->sectors + 75u) / 150u;
+                char durStr[10];
+                ppFormatHms(durStr, durSec);
+                line3[0] = '\0';
+                strcat(line3, durStr);
+                strcat(line3, "  ");
+                strcat(line3, fStr);
+                strcat(line3, " FRM");
+            }
+            pu20DrawFontClippedClean(chain, 0, 118, 236, 344, line3, colAlb);
+
+            /* Line 4: container & MDEC bitstream version */
+            line4[0] = '\0';
+            strcat(line4, extTag);
+            strcat(line4, "  MDEC  BS V");
+            {
+                char vb[2] = { (char) ('0' + (v->bsVersion % 10u)), '\0' };
+                strcat(line4, vb);
+            }
+            pu20DrawFontClippedClean(chain, 0, 118, 258, 344, line4, colSpec);
+        } else {
+            ppSolid(chain, 115, 181, 230, 1, border);
+            pu20DrawFontClippedClean(chain, 0, 118, 200, 344, "NENHUM V\xCD" "DEO STR", ppWhite);
+            pu20DrawFontClippedClean(chain, 0, 118, 222, 344, "ENCONTRADO NESTE DISCO", colArt);
+        }
+        return;
+    }
+
+    /* Mode 4: SD Music / CD-DA (original PU-20 info panel) */
     /* Top header row: SD:/PICOPLAYER/ + [cur/total] */
     pu20DrawFontClippedClean(chain, 0, 118, 166, 282, "SD:/PICOPLAYER/", colPath);
     if (s_pp.catalogCount > 0) {
@@ -1944,11 +2276,11 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
 
         pu20DrawShellBackground(chain, 640, 480, s_pp.frame);
 
-        /* Snapshot clean background slices into free VRAM (x=960..1023 & y=480..503)
-         * so transport buttons, minus sign, toast and cursor restore in 5 us! */
+        /* Snapshot clean background slices into free VRAM (x=960..1023 & y=480..510)
+         * so transport buttons, minus sign, hints/toast area and cursor restore in 5 us! */
         ppVramBlit(chain, 26, 36, 960, 36, 64, 408);
         ppVramBlit(chain, 168, 86, 960, 448, 32, 20);
-        ppVramBlit(chain, 122, 297, 0, 480, 216, 24);
+        ppVramBlit(chain, 108, 290, 0, 480, 246, 31);
 
         pu20DrawTitlePanelRect(chain, PP_PANEL_TITLE_X, PP_PANEL_TITLE_Y,
                                PP_PANEL_TITLE_W, PP_PANEL_TITLE_H);
@@ -1975,6 +2307,8 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
             ppSolid(chain, 122, 297, 1,   24, (Pu20Rgb){ 96, 108, 216 });
             ppSolid(chain, 337, 297, 1,   24, (Pu20Rgb){ 96, 108, 216 });
             pu20DrawFontClean(chain, 0, 230 - pu20FontWidth(0, s_pp.toast) / 2, 304, s_pp.toast, ppWhite);
+        } else {
+            ppDrawVideoHintsBar(chain, font);
         }
 
         s_vis.cursorSaved = false;
@@ -2003,12 +2337,30 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
                           s_pp.program != s_vis.program ||
                           s_pp.repeatMode != s_vis.repeatMode ||
                           s_pp.menuClickTimer != s_vis.menuClickTimer);
-        bool needInfo  = (s_pp.curTrack != s_vis.curTrack ||
-                          s_pp.repeatMode != s_vis.repeatMode ||
-                          s_pp.timeMode != s_vis.timeMode ||
-                          s_pp.shuffle != s_vis.shuffle ||
-                          s_pp.program != s_vis.program ||
-                          (s_pp.catalogCount > 0 && curMarquee != s_vis.marqueeStep));
+        bool videoLive = (s_pp.videoMode && ppMdecIsPlaying() && !s_pp.unmountConfirm);
+        bool needInfo  = (s_pp.unmountConfirm != s_vis.unmountConfirm ||
+                          (s_pp.unmountConfirm &&
+                           (s_pp.unmountChoice != s_vis.unmountChoice ||
+                            curMarquee != s_vis.marqueeStep)) ||
+                          (!videoLive &&
+                           (s_pp.curTrack != s_vis.curTrack ||
+                            s_pp.playing != s_vis.playing ||
+                            s_pp.repeatMode != s_vis.repeatMode ||
+                            s_pp.timeMode != s_vis.timeMode ||
+                            s_pp.shuffle != s_vis.shuffle ||
+                            s_pp.program != s_vis.program ||
+                            (s_pp.videoMode && s_pp.listCursor != s_vis.listCursor) ||
+                            (s_pp.catalogCount > 0 && !s_pp.browserMode && curMarquee != s_vis.marqueeStep))));
+        bool listNeedsMarquee = false;
+        if (s_pp.focus == PP_FOCUS_GRID && s_pp.catalogCount > 0 &&
+            (int) s_pp.listCursor < (int) s_pp.catalogCount &&
+            curMarquee != s_vis.marqueeStep) {
+            const char *t = s_catalog[s_pp.listCursor].title;
+            int availW = s_pp.videoMode ? (504 - 398) : (576 - 398);
+            if ((int) strlen(t) > 12 && pu20FontWidth(0, t) > availW) {
+                listNeedsMarquee = true;
+            }
+        }
         bool needList  = (!s_pp.keypad &&
                           (s_pp.listCursor != s_vis.listCursor ||
                            s_pp.listScroll != s_vis.listScroll ||
@@ -2017,9 +2369,10 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
                            s_pp.paused != s_vis.paused ||
                            s_pp.program != s_vis.program ||
                            s_pp.trackClickTimer != s_vis.trackClickTimer ||
-                           (s_pp.focus == PP_FOCUS_GRID && s_pp.catalogCount > 0 && curMarquee != s_vis.marqueeStep)));
+                           listNeedsMarquee));
         bool needToast = (hasToast != s_vis.hadToast) ||
-                         (hasToast && s_pp.toastGen != s_vis.toastGen);
+                         (hasToast && s_pp.toastGen != s_vis.toastGen) ||
+                         (!s_pp.videoMode && !s_pp.browserMode && (s_pp.playing != s_vis.playing));
         bool needCur   = (s_pp.focus != s_vis.focus ||
                           s_pp.listCursor != s_vis.listCursor ||
                           s_pp.listScroll != s_vis.listScroll ||
@@ -2048,6 +2401,8 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
             if (needList)  ppDrawGrid(chain, font);
             if (needMenu)  ppDrawMenu(chain, font);
             if (needToast) {
+                /* Always restore concentric-ring backdrop under hints/toast band */
+                ppVramBlit(chain, 0, 480, 108, 290, 246, 31);
                 if (hasToast) {
                     ppSolid(chain, 122, 297, 216, 24, (Pu20Rgb){ 18, 22, 62 });
                     ppSolid(chain, 122, 297, 216, 1,  (Pu20Rgb){ 96, 108, 216 });
@@ -2056,9 +2411,7 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
                     ppSolid(chain, 337, 297, 1,   24, (Pu20Rgb){ 96, 108, 216 });
                     pu20DrawFontClean(chain, 0, 230 - pu20FontWidth(0, s_pp.toast) / 2, 304, s_pp.toast, ppWhite);
                 } else {
-                    /* Toast expired: restore concentric rings cleanly in 5 us via
-                     * VRAM blit — ZERO full-screen redraw, ZERO 480i flash! */
-                    ppVramBlit(chain, 0, 480, 122, 297, 216, 24);
+                    ppDrawVideoHintsBar(chain, font);
                 }
             }
 
@@ -2095,6 +2448,8 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
     s_vis.shuffle         = s_pp.shuffle;
     s_vis.program         = s_pp.program;
     s_vis.keypad          = s_pp.keypad;
+    s_vis.unmountConfirm  = s_pp.unmountConfirm;
+    s_vis.unmountChoice   = s_pp.unmountChoice;
     s_vis.hadToast        = hasToast;
     s_vis.toastGen        = s_pp.toastGen;
 
@@ -2650,6 +3005,25 @@ static void ppOpenKeypad(void) {
 }
 
 static void ppActivateTransport(int idx) {
+    if (s_pp.browserMode) return;
+    if (s_pp.videoMode) {
+        switch (idx) {
+            case 0: ppVideoStep(1); break;  /* NEXT */
+            case 2:                         /* PLAY */
+                if (s_pp.paused) ppVideoResume();
+                else ppVideoPlay((int) s_pp.listCursor);
+                break;
+            case 3: ppVideoStop(); break;   /* STOP */
+            case 4:                         /* PAUSE */
+                if (s_pp.playing && !s_pp.paused) ppVideoPause();
+                else if (s_pp.paused) ppVideoResume();
+                break;
+            case 6: ppVideoStep(-1); break; /* PREV */
+            default: break;
+        }
+        return;
+    }
+
     switch (idx) {
         case 0: /* NEXT */
             ppManualNext(1);
@@ -2791,9 +3165,38 @@ static void ppHandleKeypad(uint16_t pressed) {
     }
 }
 
+static void ppHandleUnmountConfirm(uint16_t pressed) {
+    if (pressed & (BUTTON_MASK_LEFT | BUTTON_MASK_RIGHT)) {
+        s_pp.unmountChoice ^= 1u;
+        return;
+    }
+    if (pressed & (BUTTON_MASK_CIRCLE | BUTTON_MASK_TRIANGLE)) {
+        s_pp.unmountConfirm = false;
+        if (s_pp.unmountWasPlaying) {
+            ppVideoResume();
+        }
+        return;
+    }
+    if (pressed & (BUTTON_MASK_X | BUTTON_MASK_START)) {
+        bool confirm = (s_pp.unmountChoice == 1u);
+        s_pp.unmountConfirm = false;
+        if (confirm) {
+            ppOpenMediaBrowser();
+        } else if (s_pp.unmountWasPlaying) {
+            ppVideoResume();
+        }
+        return;
+    }
+}
+
 static void ppHandlePlayerInput(uint16_t pressed, uint16_t buttons) {
     static uint8_t holdL2 = 0;
     static uint8_t holdR2 = 0;
+
+    if (s_pp.unmountConfirm) {
+        ppHandleUnmountConfirm(pressed);
+        return;
+    }
 
     if (s_pp.keypad) {
         ppHandleKeypad(pressed);
@@ -2801,6 +3204,16 @@ static void ppHandlePlayerInput(uint16_t pressed, uint16_t buttons) {
     }
 
     if (pressed & BUTTON_MASK_SELECT) {
+        if (s_pp.browserMode) return;
+        if (s_pp.videoMode) {
+            if (s_videoCount > 0) {
+                if (!ppMdecIsPlaying()) {
+                    ppVideoPlay((int) s_pp.listCursor);
+                }
+                ppVideoToggleFullscreen();
+            }
+            return;
+        }
         s_pp.scope      = true;
         s_pp.scopeFrame = 0;
         s_pp.scopeBuf   = 0;
@@ -2809,6 +3222,13 @@ static void ppHandlePlayerInput(uint16_t pressed, uint16_t buttons) {
     }
 
     if (pressed & BUTTON_MASK_START) {
+        if (s_pp.browserMode) return;
+        if (s_pp.videoMode) {
+            if (s_pp.playing && !s_pp.paused) ppVideoPause();
+            else if (s_pp.paused) ppVideoResume();
+            else if (s_videoCount > 0) ppVideoPlay((int) s_pp.listCursor);
+            return;
+        }
         if (s_pp.playing && !s_pp.paused) {
             ppPause();
         } else if (s_pp.paused) {
@@ -2822,12 +3242,34 @@ static void ppHandlePlayerInput(uint16_t pressed, uint16_t buttons) {
     }
 
     if (pressed & BUTTON_MASK_CIRCLE) {
+        if (s_pp.browserMode) {
+            ppBrowserBack();
+            return;
+        }
         s_pp.exitFade = 14;
         return;
     }
 
     if (pressed & BUTTON_MASK_TRIANGLE) {
-        ppOpenKeypad();
+        if (s_pp.browserMode) {
+            ppBrowserBack();
+        } else if (s_pp.videoMode) {
+            s_pp.unmountConfirm    = true;
+            s_pp.unmountChoice     = 0u; /* Default to NAO */
+            s_pp.unmountWasPlaying = (s_pp.playing && !s_pp.paused);
+            if (s_pp.unmountWasPlaying) {
+                ppVideoPause();
+            }
+        } else {
+            ppOpenMediaBrowser();
+        }
+        return;
+    }
+
+    if (pressed & BUTTON_MASK_SQUARE) {
+        if (!s_pp.browserMode && !s_pp.videoMode) {
+            ppOpenKeypad();
+        }
         return;
     }
 
@@ -2852,39 +3294,52 @@ static void ppHandlePlayerInput(uint16_t pressed, uint16_t buttons) {
             s_pp.selTrack   = s_catalog[s_pp.listCursor].trackNum;
             return;
         }
-    } else {
+    } else if (!s_pp.browserMode) {
         if (pressed & BUTTON_MASK_L1) {
-            ppManualNext(-1);
-            ppSetSelection(s_pp.curTrack);
+            if (s_pp.videoMode) {
+                ppVideoStep(-1);
+            } else {
+                ppManualNext(-1);
+                ppSetSelection(s_pp.curTrack);
+            }
         }
         if (pressed & BUTTON_MASK_R1) {
-            ppManualNext(1);
-            ppSetSelection(s_pp.curTrack);
+            if (s_pp.videoMode) {
+                ppVideoStep(1);
+            } else {
+                ppManualNext(1);
+                ppSetSelection(s_pp.curTrack);
+            }
         }
     }
 
-    if (pressed & BUTTON_MASK_L2) {
-        ppSeekRelative(-5);
-        holdL2 = 20;
-    } else if ((buttons & BUTTON_MASK_L2) && holdL2 > 0) {
-        if (--holdL2 == 0) {
-            ppSeekRelative(-5);
-            holdL2 = 12;
-        }
-    } else {
+    if (s_pp.videoMode || s_pp.browserMode) {
         holdL2 = 0;
-    }
-
-    if (pressed & BUTTON_MASK_R2) {
-        ppSeekRelative(5);
-        holdR2 = 20;
-    } else if ((buttons & BUTTON_MASK_R2) && holdR2 > 0) {
-        if (--holdR2 == 0) {
-            ppSeekRelative(5);
-            holdR2 = 12;
-        }
-    } else {
         holdR2 = 0;
+    } else {
+        if (pressed & BUTTON_MASK_L2) {
+            ppSeekRelative(-5);
+            holdL2 = 20;
+        } else if ((buttons & BUTTON_MASK_L2) && holdL2 > 0) {
+            if (--holdL2 == 0) {
+                ppSeekRelative(-5);
+                holdL2 = 12;
+            }
+        } else {
+            holdL2 = 0;
+        }
+
+        if (pressed & BUTTON_MASK_R2) {
+            ppSeekRelative(5);
+            holdR2 = 20;
+        } else if ((buttons & BUTTON_MASK_R2) && holdR2 > 0) {
+            if (--holdR2 == 0) {
+                ppSeekRelative(5);
+                holdR2 = 12;
+            }
+        } else {
+            holdR2 = 0;
+        }
     }
 
     if (s_pp.focus == PP_FOCUS_TRANSPORT) {
@@ -2982,7 +3437,12 @@ static void ppHandlePlayerInput(uint16_t pressed, uint16_t buttons) {
             if (pressed & BUTTON_MASK_X) {
                 s_pp.trackClickIdx   = (int8_t) s_pp.listCursor;
                 s_pp.trackClickTimer = 10;
-                if (s_pp.program) {
+                if (s_pp.browserMode) {
+                    ppBrowserActivate((int) s_pp.listCursor);
+                    return;
+                } else if (s_pp.videoMode) {
+                    ppVideoPlay((int) s_pp.listCursor);
+                } else if (s_pp.program) {
                     ppToggleProgramTrack(track);
                 } else {
                     ppShuffleSyncTrack(track);
@@ -3032,7 +3492,8 @@ static void ppHandlePlayerInput(uint16_t pressed, uint16_t buttons) {
 }
 
 static void ppHandleScopeInput(uint16_t pressed, uint16_t buttons) {
-    (void) buttons;
+    static uint8_t s_scopeHoldL2 = 0;
+    static uint8_t s_scopeHoldR2 = 0;
 
     /* Authentic PU-20 BIOS SoundScope controls:
      *   SELECT      : exit back to PicoPlayer
@@ -3042,9 +3503,11 @@ static void ppHandleScopeInput(uint16_t pressed, uint16_t buttons) {
      *   SQUARE      : toggle phosphor trails on/off
      *   TRIANGLE    : next visualizer mode
      *   L1/R1       : previous / next track
-     *   L2/R2       : seek -5s / +5s
+     *   L2/R2       : seek -5s / +5s (tap or hold to scrub continuously)
      *   START       : play / pause */
     if (pressed & BUTTON_MASK_SELECT) {
+        s_scopeHoldL2 = 0;
+        s_scopeHoldR2 = 0;
         s_pp.scope = false;
         ppSetVideoMode(true, true);
         s_vis.bgDirty = true;
@@ -3085,8 +3548,31 @@ static void ppHandleScopeInput(uint16_t pressed, uint16_t buttons) {
         ppManualNext(1);
         ppSetSelection(s_pp.curTrack);
     }
-    if (pressed & BUTTON_MASK_L2) ppSeekRelative(-5);
-    if (pressed & BUTTON_MASK_R2) ppSeekRelative(5);
+
+    if (pressed & BUTTON_MASK_L2) {
+        ppSeekRelative(-5);
+        s_scopeHoldL2 = 20;
+    } else if ((buttons & BUTTON_MASK_L2) && s_scopeHoldL2 > 0) {
+        if (--s_scopeHoldL2 == 0) {
+            ppSeekRelative(-5);
+            s_scopeHoldL2 = 12;
+        }
+    } else {
+        s_scopeHoldL2 = 0;
+    }
+
+    if (pressed & BUTTON_MASK_R2) {
+        ppSeekRelative(5);
+        s_scopeHoldR2 = 20;
+    } else if ((buttons & BUTTON_MASK_R2) && s_scopeHoldR2 > 0) {
+        if (--s_scopeHoldR2 == 0) {
+            ppSeekRelative(5);
+            s_scopeHoldR2 = 12;
+        }
+    } else {
+        s_scopeHoldR2 = 0;
+    }
+
     if (pressed & BUTTON_MASK_START) {
         if (s_pp.playing && !s_pp.paused) ppPause();
         else if (s_pp.paused) ppResume();
@@ -3155,6 +3641,7 @@ static uint16_t ppLoadSdCatalog(void) {
     uint16_t totalTracks = 0;
     bool gotHeader = false;
     int int5Errors = 0;
+    int nonPicoReads = 0;
 
     for (int retry = 0; retry < 200; retry++) {
         memset(s_ppMetaSecBuf, 0, sizeof(s_ppMetaSecBuf));
@@ -3172,6 +3659,15 @@ static uint16_t ppLoadSdCatalog(void) {
             if (totalTracks > PP_MAX_TRACKS) totalTracks = PP_MAX_TRACKS;
             gotHeader = true;
             break;
+        }
+        /* While scanning, PicoStation returns all-zero padding at LBA 350.
+         * Non-zero, non-"PPA1" data means a real game/emulator disc without
+         * PicoStation firmware — bail out immediately instead of polling 200x. */
+        if ((hdr[0] | hdr[1] | hdr[2] | hdr[3]) != 0u) {
+            if (++nonPicoReads >= 3) {
+                picoSendCommand(PICO_CMD_NONE, 0);
+                return 0;
+            }
         }
         delayMicroseconds(20000);
         (void)getButtons(0, 0); /* Keep BlueRetro SPI bus alive during SD scan */
@@ -3275,6 +3771,538 @@ static uint16_t ppLoadSdCatalog(void) {
         picoSendCommand(PICO_CMD_NONE, 0);
     }
     return s_pp.catalogCount;
+}
+
+/* ========================================================================= */
+/* Game Video (STR/MDEC) & SD Media/Game Browser                             */
+/* ========================================================================= */
+
+static void ppStripExtensionCopy(char *dst, size_t dstSize, const char *src) {
+    if (!dst || dstSize == 0u) return;
+    size_t n = 0;
+    while (src && src[n] && n + 1u < dstSize) {
+        char c = src[n];
+        if (c >= 'a' && c <= 'z') c = (char) (c - ('a' - 'A'));
+        dst[n++] = c;
+    }
+    dst[n] = '\0';
+    if (n >= 4u && strcmp(dst + n - 4u, ".CUE") == 0) {
+        dst[n - 4u] = '\0';
+    }
+}
+
+static void ppUnmountToMenuMode(void) {
+    ppMdecStop();
+    if (!s_pp.videoMode) {
+        if (ppCommand(CDROM_CMD_PAUSE, NULL, 0)) {
+            ppWaitInt2(250);
+        }
+    }
+    ppAudioEnable(false);
+    cdromBusy = false;
+    initCDROM();
+
+    if (s_ppSdMounted || s_ppGameMounted) {
+        uint8_t session = 1;
+        picoSendCommand(PICO_CMD_PICOPLAYER, PICO_PP_EXIT);
+        delayMicroseconds(80000);
+        if (ppCommand(CDROM_CMD_INIT, NULL, 0)) {
+            ppWaitInt2(1000);
+        }
+        if (ppCommand(CDROM_CMD_SETSESSION, &session, sizeof(session))) {
+            ppWaitInt2(2000);
+        }
+        ppCommand(CDROM_CMD_NOP, NULL, 0);
+        delayMicroseconds(50000);
+        s_ppSdMounted   = false;
+        s_ppGameMounted = false;
+    }
+    cdromBusy = false;
+    vblank = false;
+}
+
+static void ppVideoPlay(int videoIdx) {
+    if (!s_pp.videoMode || s_videoCount <= 0) return;
+    if (videoIdx < 0) videoIdx = s_videoCount - 1;
+    if (videoIdx >= s_videoCount) videoIdx = 0;
+
+    const PpVideoEntry *v = &s_videos[videoIdx];
+    s_pp.curTrack   = (uint8_t) (videoIdx + 1);
+    s_pp.selTrack   = s_pp.curTrack;
+    s_pp.listCursor = (uint8_t) videoIdx;
+    if (s_pp.listCursor < s_pp.listScroll) {
+        s_pp.listScroll = s_pp.listCursor;
+    } else if ((int) s_pp.listCursor >= (int) s_pp.listScroll + PP_LIST_VISIBLE) {
+        s_pp.listScroll = (uint8_t) (s_pp.listCursor - PP_LIST_VISIBLE + 1);
+    }
+
+    s_pp.posFrame = 0;
+    s_pp.tickAcc  = 0;
+    s_pp.paused   = false;
+    ppMdecSetCurrentLabel(v->name);
+    if (ppMdecPlay(v->lba, v->sectors, v->width, v->height, v->totalFrames)) {
+        s_pp.playing  = true;
+        s_videoLastVb = g_vblankCounter;
+        if (ppMdecIsFullscreen()) {
+            /* Show filename badge in top-left corner for 3 seconds when
+             * switching videos while already in Fullscreen mode */
+            ppMdecShowFsOsd(v->name, (int) s_pp.fps * 3);
+        }
+    } else {
+        s_pp.playing = false;
+        ppToast("ERRO AO LER STR");
+    }
+}
+
+static void ppVideoStop(void) {
+    if (!s_pp.videoMode) return;
+    if (ppMdecIsFullscreen()) {
+        ppMdecSetFullscreen(false);
+        s_vis.bgDirty = true;
+    }
+    ppMdecStop();
+    s_pp.playing  = false;
+    s_pp.paused   = false;
+    s_pp.posFrame = 0;
+}
+
+static void ppVideoPause(void) {
+    if (!s_pp.videoMode || !s_pp.playing || s_pp.paused) return;
+    ppMdecPause();
+    s_pp.paused  = ppMdecIsPaused();
+    s_pp.playing = ppMdecIsPlaying();
+}
+
+static void ppVideoResume(void) {
+    if (!s_pp.videoMode || !s_pp.playing || !s_pp.paused) return;
+    ppMdecResume();
+    s_pp.paused   = ppMdecIsPaused();
+    s_pp.playing  = ppMdecIsPlaying();
+    s_videoLastVb = g_vblankCounter;
+    if (s_pp.playing && !s_pp.paused && ppMdecIsFullscreen() &&
+        s_pp.curTrack >= 1 && (int) s_pp.curTrack <= s_videoCount) {
+        ppMdecShowFsOsd(s_videos[s_pp.curTrack - 1].name, (int) s_pp.fps * 3);
+    }
+}
+
+static void ppVideoStep(int delta) {
+    if (!s_pp.videoMode || s_videoCount <= 0) return;
+    int cur = (int) s_pp.curTrack - 1;
+    if (cur < 0 || cur >= s_videoCount) cur = 0;
+    int next = (cur + delta + s_videoCount) % s_videoCount;
+    ppVideoPlay(next);
+}
+
+static void ppVideoToggleFullscreen(void) {
+    if (!s_pp.videoMode) return;
+    bool nextFs = !ppMdecIsFullscreen();
+    if (ppMdecSetFullscreen(nextFs)) {
+        if (!nextFs) {
+            /* Returned to 640x480i shell: redraw background cleanly */
+            s_vis.bgDirty = true;
+        }
+    }
+}
+
+static void ppHandleVideoFullscreenInput(uint16_t pressed) {
+    if (pressed & (BUTTON_MASK_SELECT | BUTTON_MASK_CIRCLE)) {
+        ppVideoToggleFullscreen();
+        return;
+    }
+    if (pressed & (BUTTON_MASK_START | BUTTON_MASK_X)) {
+        if (s_pp.playing && !s_pp.paused) ppVideoPause();
+        else if (s_pp.paused) ppVideoResume();
+        else ppVideoPlay((int) s_pp.curTrack - 1);
+        return;
+    }
+    if (pressed & BUTTON_MASK_L1) {
+        ppVideoStep(-1);
+        return;
+    }
+    if (pressed & BUTTON_MASK_R1) {
+        ppVideoStep(1);
+        return;
+    }
+}
+
+static void ppPopulateVideoCatalog(void) {
+    s_pp.catalogCount = (uint8_t) s_videoCount;
+    s_pp.firstTrack   = 1;
+    s_pp.lastTrack    = (uint8_t) s_videoCount;
+    s_pp.tocValid     = (s_videoCount > 0);
+    s_pp.dataDisc     = false;
+
+    uint32_t total = 0;
+    for (int i = 0; i < s_videoCount; i++) {
+        PpTrackMeta *m = &s_catalog[i];
+        memset(m, 0, sizeof(*m));
+        strncpy(m->title, s_videos[i].name, sizeof(m->title) - 1u);
+        strncpy(m->artist, s_videos[i].dir, sizeof(m->artist) - 1u);
+        strncpy(m->album, s_gameTitle, sizeof(m->album) - 1u);
+        m->format       = PP_FMT_STR;
+        m->trackNum     = (uint8_t) (i + 1);
+        m->bitrateKbps  = s_videos[i].width;
+        m->sampleRateHz = s_videos[i].height;
+
+        /* Exact 2x CD-ROM duration in 75Hz CD frames: 150 sectors/s == 2 sectors/frame */
+        uint32_t lenF = s_videos[i].sectors / 2u;
+        if (lenF == 0u) lenF = (uint32_t) s_videos[i].totalFrames * 5u;
+        if (lenF == 0u) lenF = 75u;
+        s_pp.startFrame[i + 1]  = 150u;
+        s_pp.lengthFrame[i + 1] = lenF;
+        s_pp.dataTrack[i + 1]   = false;
+        total += lenF;
+    }
+    s_pp.discEndFrame = total;
+    s_pp.curTrack     = (s_videoCount > 0) ? 1 : 0;
+    s_pp.selTrack     = s_pp.curTrack;
+    s_pp.listCursor   = 0;
+    s_pp.listScroll   = 0;
+    s_pp.posFrame     = 0;
+    s_pp.playing      = false;
+    s_pp.paused       = false;
+    s_pp.focus        = (s_videoCount > 0) ? PP_FOCUS_GRID : PP_FOCUS_MENU;
+}
+
+extern void rc5DrawLoadingProgress(const char *title, int current, int total, int found);
+extern DMAChain *rc5GetScratchChain(void);
+
+static void ppScanProgressMenuCb(int probed, int total, int found) {
+    rc5DrawLoadingProgress("PicoPlayer", probed, total, found);
+}
+
+static void ppScanProgressPlayerCb(int probed, int total, int found) {
+    /* Render a live PU-20 progress bar directly inside the 640x480i info panel
+     * (111,161,238,126) with unlockFB=true using main's scratch DMAChain.
+     * Only draw the outer panel once (probed==0 || total==0); subsequent ticks
+     * update ONLY the bar fill + counter row on VBlank -> ZERO flicker! */
+    DMAChain *ch = rc5GetScratchChain();
+    if (!ch) return;
+    waitForDMADone();
+    waitForGP0Ready();
+    ch->nextPacket = ch->data;
+
+    uint32_t *setup = allocatePacket(ch, 4);
+    setup[0] = gp0_texpage(0, false, true);
+    setup[1] = gp0_fbOffset1(0, 0);
+    setup[2] = gp0_fbOffset2(639, 479);
+    setup[3] = gp0_fbOrigin(0, 0);
+
+    Pu20Rgb panelBg = {  10,  14,  52 };
+    Pu20Rgb border  = {  96, 108, 216 };
+    Pu20Rgb colSpec = { 255, 240,  96 };
+    Pu20Rgb colArt  = { 184, 224, 255 };
+    Pu20Rgb barBg   = {  14,  18,  56 };
+    Pu20Rgb barFill = {  64, 210, 255 };
+
+    int bx = 123, by = 206, bw = 214, bh = 16;
+    if (probed == 0 || total == 0) {
+        ppSolid(ch, 109, 159, 242, 2, border);
+        ppSolid(ch, 109, 287, 242, 2, border);
+        ppSolid(ch, 109, 159, 2, 130, border);
+        ppSolid(ch, 349, 159, 2, 130, border);
+        ppSolid(ch, 111, 161, 238, 126, panelBg);
+        pu20DrawFontClippedClean(ch, 0, 118, 168, 342, "ESCANEANDO DISCO...", colSpec);
+        ppSolid(ch, 115, 184, 230, 1, border);
+        ppSolid(ch, bx, by, bw, bh, border);
+        ppSolid(ch, bx + 1, by + 1, bw - 2, bh - 2, barBg);
+    }
+
+    int fillW = 0;
+    if (total > 0 && probed > 0) {
+        int clamped = (probed > total) ? total : probed;
+        fillW = ((bw - 4) * clamped) / total;
+    }
+    if (fillW > 0) {
+        ppSolid(ch, bx + 2, by + 2, fillW, bh - 4, barFill);
+    }
+    if (fillW < bw - 4) {
+        ppSolid(ch, bx + 2 + fillW, by + 2, (bw - 4) - fillW, bh - 4, barBg);
+    }
+
+    /* Update only the narrow counter text strip (no full-panel wipe!) */
+    ppSolid(ch, 116, 234, 228, 22, panelBg);
+    char line[40];
+    if (total > 0) {
+        char a[8], b[8], c[8];
+        ppFormatUint(a, (uint32_t) probed);
+        ppFormatUint(b, (uint32_t) total);
+        ppFormatUint(c, (uint32_t) found);
+        line[0] = '\0';
+        strcat(line, a);
+        strcat(line, "/");
+        strcat(line, b);
+        strcat(line, "   ");
+        strcat(line, c);
+        strcat(line, " V\xCD" "DEOS");
+    } else {
+        strcpy(line, "LENDO TABELA ISO...");
+    }
+    pu20DrawFontClean(ch, 0, 230 - pu20FontWidth(0, line) / 2, 238, line, colArt);
+
+    *(ch->nextPacket) = gp0_endTag(0);
+    vblank = false;
+    while (!vblank) {
+        __asm__ volatile("");
+    }
+    vblank = false;
+    sendLinkedList(ch->data);
+    waitForDMADone();
+    waitForGP0Ready();
+}
+
+static void ppMountGameAndScan(uint16_t rawFileIdx, const char *displayName,
+                               PpIsoScanProgressCb progressCb) {
+    ppMdecStop();
+    ppArtFree();
+    if (progressCb) progressCb(0, 0, 0);
+
+    /* Send MOUNT_FILE to RP2040 while in menu_active==true */
+    picoSendCommand(PICO_CMD_MOUNT_FILE, rawFileIdx);
+    delayMicroseconds(180000);
+
+    cdromBusy = false;
+    initCDROM();
+    if (ppCommand(CDROM_CMD_INIT, NULL, 0)) {
+        ppWaitInt2(1200);
+    }
+    uint8_t session = 1;
+    if (ppCommand(CDROM_CMD_SETSESSION, &session, sizeof(session))) {
+        ppWaitInt2(2000);
+    }
+    ppCommand(CDROM_CMD_NOP, NULL, 0);
+    delayMicroseconds(60000);
+
+    s_ppGameMounted = true;
+    s_ppSdMounted   = false;
+    vblank = false;
+
+    char volId[40];
+    volId[0] = '\0';
+    int found = ppIsoScanVideos(s_videos, PP_MAX_VIDEOS, volId, sizeof(volId), progressCb);
+    s_videoCount = (found > 0) ? found : 0;
+
+    if (displayName && displayName[0]) {
+        ppStripExtensionCopy(s_gameTitle, sizeof(s_gameTitle), displayName);
+    } else if (volId[0]) {
+        strncpy(s_gameTitle, volId, sizeof(s_gameTitle) - 1u);
+        s_gameTitle[sizeof(s_gameTitle) - 1u] = '\0';
+    } else {
+        strcpy(s_gameTitle, "GAME DISC");
+    }
+
+    s_pp.videoMode   = true;
+    s_pp.browserMode = false;
+    s_pp.scope       = false;
+    s_pp.keypad      = false;
+    ppPopulateVideoCatalog();
+
+    if (s_videoCount > 0) {
+        ppMdecInit();
+        char msg[24];
+        char nStr[8];
+        ppFormatUint(nStr, (uint32_t) s_videoCount);
+        msg[0] = '\0';
+        strcat(msg, nStr);
+        strcat(msg, " V\xCD" "DEOS STR");
+        ppToast(msg);
+    } else {
+        ppToast("SEM V\xCD" "DEOS STR");
+    }
+    s_vis.bgDirty = true;
+}
+
+static void ppPopulateBrowserFromFileManager(uint16_t rawCount) {
+    int out = 0;
+
+    if (s_browserDepth == 0) {
+        /* Slot 0 on root: jump straight back to SD:/PicoPlayer/ Music */
+        PpTrackMeta *m = &s_catalog[out];
+        memset(m, 0, sizeof(*m));
+        strcpy(m->title, "SD:/PICOPLAYER/ M\xDA" "SICA");
+        m->format   = PP_FMT_MP3;
+        m->trackNum = (uint8_t) (out + 1);
+        s_browserRawIdx[out] = 0xFFFFu;
+        s_browserType[out]   = 2u; /* SD Music shortcut */
+        out++;
+    } else {
+        PpTrackMeta *m = &s_catalog[out];
+        memset(m, 0, sizeof(*m));
+        strcpy(m->title, ".. (VOLTAR)");
+        m->format   = PP_FMT_DIR;
+        m->trackNum = (uint8_t) (out + 1);
+        s_browserRawIdx[out] = 0xFFFFu;
+        s_browserType[out]   = 3u; /* Parent directory */
+        out++;
+    }
+
+    for (uint16_t i = 0; i < rawCount && out < PP_MAX_TRACKS; i++) {
+        fileData *fd = file_manager_get_file_data(i);
+        uint16_t raw = file_manager_get_file_index(i);
+        if (!fd) continue;
+
+        /* Skip PicoPlayer audio folder in game browser (already at slot 0) */
+        if (s_browserDepth == 0 && fd->flag == 1 &&
+            (strcmp(fd->filename, "PicoPlayer") == 0 ||
+             strcmp(fd->filename, "PICOPLAYER") == 0)) {
+            continue;
+        }
+
+        PpTrackMeta *m = &s_catalog[out];
+        memset(m, 0, sizeof(*m));
+        ppStripExtensionCopy(m->title, sizeof(m->title), fd->filename);
+        m->format   = (fd->flag == 1) ? PP_FMT_DIR : PP_FMT_CUE;
+        m->trackNum = (uint8_t) (out + 1);
+        s_browserRawIdx[out] = raw;
+        s_browserType[out]   = (fd->flag == 1) ? 1u : 0u;
+        out++;
+    }
+
+    s_pp.catalogCount = (uint8_t) out;
+    s_pp.firstTrack   = 1;
+    s_pp.lastTrack    = (uint8_t) out;
+    s_pp.tocValid     = false;
+    s_pp.curTrack     = 0;
+    s_pp.selTrack     = 1;
+    s_pp.listCursor   = 0;
+    s_pp.listScroll   = 0;
+    s_pp.focus        = (out > 0) ? PP_FOCUS_GRID : PP_FOCUS_MENU;
+}
+
+static void ppSwitchToSdMusic(void) {
+    ppMdecShutdown();
+    s_pp.videoMode   = false;
+    s_pp.browserMode = false;
+    s_pp.playing     = false;
+    s_pp.paused      = false;
+    s_videoCount     = 0;
+
+    uint16_t sdCount = ppLoadSdCatalog();
+    if (sdCount > 0) {
+        uint32_t total = 150u;
+        s_pp.firstTrack = 1;
+        s_pp.lastTrack  = (uint8_t) sdCount;
+        for (uint16_t i = 0; i < sdCount; i++) {
+            uint8_t t = (uint8_t) (i + 1);
+            uint32_t len = s_sdTrackLen[i] ? s_sdTrackLen[i] : (75u * 180u);
+            s_pp.startFrame[t]  = 150u;
+            s_pp.lengthFrame[t] = len;
+            s_pp.dataTrack[t]   = false;
+            total += len;
+        }
+        s_pp.discEndFrame = total;
+        s_pp.tocValid     = true;
+        s_pp.dataDisc     = false;
+        s_pp.selTrack     = 1;
+        s_pp.curTrack     = 1;
+        s_pp.listCursor   = 0;
+        s_pp.listScroll   = 0;
+        s_pp.focus        = PP_FOCUS_GRID;
+        for (int t = 1; t <= (int) sdCount; t++) s_pp.programmed[t] = true;
+        ppProgramRebuild();
+    } else {
+        s_pp.catalogCount = 0;
+        s_pp.tocValid     = false;
+        s_pp.curTrack     = 0;
+        s_pp.selTrack     = 0;
+        s_pp.focus        = PP_FOCUS_MENU;
+        s_pp.menuIndex    = PP_MENU_CONTINUE;
+    }
+    ppAudioEnable(false);
+    s_vis.bgDirty = true;
+}
+
+static void ppOpenMediaBrowser(void) {
+    s_prevWasVideoMode = s_pp.videoMode;
+    ppMdecShutdown();
+    ppArtFree();
+    ppUnmountToMenuMode();
+
+    s_browserDepth = 0;
+    uint16_t cnt = rc5LoadDirectoryListing(PICO_CMD_GOTO_ROOT, 0);
+    s_pp.videoMode   = false;
+    s_pp.browserMode = true;
+    s_pp.playing     = false;
+    s_pp.paused      = false;
+    s_pp.keypad      = false;
+    ppPopulateBrowserFromFileManager(cnt);
+    ppToast("ESCOLHA O JOGO");
+    s_vis.bgDirty = true;
+}
+
+static void ppBrowserActivate(int itemIdx) {
+    if (!s_pp.browserMode || itemIdx < 0 || itemIdx >= (int) s_pp.catalogCount) return;
+    uint8_t  type = s_browserType[itemIdx];
+    uint16_t raw  = s_browserRawIdx[itemIdx];
+
+    if (type == 2u) {
+        /* Switch back to SD:/PicoPlayer/ Music */
+        ppSwitchToSdMusic();
+    } else if (type == 3u) {
+        /* Parent folder */
+        ppBrowserBack();
+    } else if (type == 1u) {
+        /* Enter subdirectory */
+        if (s_browserDepth < 16u) s_browserDepth++;
+        uint16_t cnt = rc5LoadDirectoryListing(PICO_CMD_GOTO_DIRECTORY, raw);
+        ppPopulateBrowserFromFileManager(cnt);
+        s_vis.bgDirty = true;
+    } else {
+        /* Mount .cue game image and scan STR movies! */
+        char labelCopy[40];
+        strncpy(labelCopy, s_catalog[itemIdx].title, sizeof(labelCopy) - 1u);
+        labelCopy[sizeof(labelCopy) - 1u] = '\0';
+        ppMountGameAndScan(raw, labelCopy, ppScanProgressPlayerCb);
+    }
+}
+
+static void ppBrowserBack(void) {
+    if (!s_pp.browserMode) return;
+    if (s_browserDepth > 0u) {
+        s_browserDepth--;
+        uint16_t cnt = rc5LoadDirectoryListing(PICO_CMD_GOTO_PARENT, 0);
+        ppPopulateBrowserFromFileManager(cnt);
+        s_vis.bgDirty = true;
+    } else {
+        /* Already at root: return cleanly to SD Music mode */
+        (void) s_prevWasVideoMode;
+        ppSwitchToSdMusic();
+    }
+}
+
+void picoplayer_enter_game_video(uint16_t rawFileIndex, const char *gameLabel) {
+    if (s_pp.active) return;
+
+    memset(&s_pp, 0, sizeof(s_pp));
+    memset(&s_vis, 0, sizeof(s_vis));
+    s_vis.bgDirty = true;
+
+    s_pp.active         = true;
+    s_pp.fps            = ((GPU_GP1 & GP1_STAT_FB_MODE_BITMASK) ==
+                           GP1_STAT_FB_MODE_PAL) ? 50 : 60;
+    s_pp.focus          = PP_FOCUS_GRID;
+    s_pp.transportIndex = 2;
+    s_pp.repeatMode     = PP_REPEAT_OFF;
+    s_pp.rng            = 0x13579BDFu;
+    s_pp.discAngle      = 300;
+    s_ppSdMounted       = false;
+    s_ppGameMounted     = false;
+    s_videoCount        = 0;
+
+    /* Keep PicoMenu loading modal visible with live progress bar while mounting & scanning */
+    ppMountGameAndScan(rawFileIndex, gameLabel, ppScanProgressMenuCb);
+
+    /* Switch cleanly to 640x480i and upload PU-20 textures (~10 ms blanked) */
+    waitForDMADone();
+    waitForGP0Ready();
+    GPU_GP1 = gp1_dispBlank(true);
+    ppVramClear(0, 0, 640, 480, 0, 0, 32);
+
+    pu20SkinInit();
+    pu20SkinUploadAssets();
+
+    ppSetVideoMode(true, false);
+    GPU_GP1 = gp1_dispBlank(false);
 }
 
 void picoplayer_enter(void) {
@@ -3382,11 +4410,31 @@ void picoplayer_enter(void) {
             }
             ppProgramRebuild();
         } else {
-            s_pp.catalogCount = 0;
-            s_pp.selTrack = 0;
-            s_pp.curTrack = 0;
-            s_pp.focus    = PP_FOCUS_MENU;
-            s_pp.menuIndex = PP_MENU_CONTINUE;
+            /* Data-only disc with no SD:/PicoPlayer/ tracks: check for STR/FMV movies! */
+            char volId[36];
+            volId[0] = '\0';
+            int discVids = s_pp.dataDisc
+                               ? ppIsoScanVideos(s_videos, PP_MAX_VIDEOS, volId, sizeof(volId), NULL)
+                               : 0;
+            if (discVids > 0) {
+                s_videoCount     = discVids;
+                s_pp.videoMode   = true;
+                s_pp.browserMode = false;
+                if (volId[0]) {
+                    strncpy(s_gameTitle, volId, sizeof(s_gameTitle) - 1u);
+                    s_gameTitle[sizeof(s_gameTitle) - 1u] = '\0';
+                } else {
+                    strcpy(s_gameTitle, "DISC VIDEO");
+                }
+                ppPopulateVideoCatalog();
+                ppMdecInit();
+            } else {
+                s_pp.catalogCount = 0;
+                s_pp.selTrack = 0;
+                s_pp.curTrack = 0;
+                s_pp.focus    = PP_FOCUS_MENU;
+                s_pp.menuIndex = PP_MENU_CONTINUE;
+            }
         }
     } else {
         s_pp.catalogCount = 0;
@@ -3401,19 +4449,42 @@ void picoplayer_enter(void) {
 }
 
 void picoplayer_present_vblank(void) {
-    if (s_pp.active && s_pp.scope && s_pp.hasPendingDisp) {
+    if (!s_pp.active) return;
+    if (s_pp.videoMode && ppMdecIsFullscreen()) {
+        ppMdecPresentVblank();
+        return;
+    }
+    if (s_pp.scope && s_pp.hasPendingDisp) {
         GPU_GP1 = gp1_fbOffset(s_pp.pendingDispX, 0);
         s_pp.hasPendingDisp = false;
+    }
+}
+
+bool picoplayer_needs_fresh_vblank(void) {
+    if (!s_pp.active) return false;
+    if (s_pp.videoMode && !ppMdecIsFullscreen()) {
+        return ppMdecHasPendingPip();
+    }
+    return false;
+}
+
+void picoplayer_post_present(void) {
+    if (!s_pp.active) return;
+    if (s_pp.videoMode && !ppMdecIsFullscreen()) {
+        ppMdecPresentPip();
     }
 }
 
 void picoplayer_begin_exit(void) {
     if (!s_pp.active) return;
 
+    /* Shut down MDEC/STR video cleanly first (unhooks INT1, restores 16bpp) */
+    ppMdecShutdown();
+
     /* Pause (not STOP) so the HC05 spindle stays responsive for TOC reload,
      * mute audio, free album art and switch cleanly to 320x240p so PicoMenu
      * can display its "PicoMenu / Aguarde, carregando..." screen immediately. */
-    if (ppCommand(CDROM_CMD_PAUSE, NULL, 0)) {
+    if (!s_pp.videoMode && ppCommand(CDROM_CMD_PAUSE, NULL, 0)) {
         ppWaitInt2(250);
     }
     ppAudioEnable(false);
@@ -3426,7 +4497,7 @@ void picoplayer_finish_exit(void) {
 
     cdromBusy = false;
     initCDROM();
-    if (s_ppSdMounted) {
+    if (s_ppSdMounted || s_ppGameMounted) {
         uint8_t session = 1;
         picoSendCommand(PICO_CMD_PICOPLAYER, PICO_PP_EXIT);
         delayMicroseconds(80000);
@@ -3434,15 +4505,17 @@ void picoplayer_finish_exit(void) {
             ppWaitInt2(1000);
         }
         /* Re-read Lead-In TOC (bounded!) so the PS1 HC05 switches cleanly from
-         * the virtual Audio CD TOC back to the 1-track Data Menu CD TOC before
-         * PicoMenu issues Mode-2 READ_N for the directory listing! */
+         * the mounted game / virtual Audio CD TOC back to the 1-track Data Menu
+         * CD TOC before PicoMenu issues Mode-2 READ_N for the directory listing! */
         if (ppCommand(CDROM_CMD_SETSESSION, &session, sizeof(session))) {
             ppWaitInt2(2000);
         }
         ppCommand(CDROM_CMD_NOP, NULL, 0);
         delayMicroseconds(50000);
-        s_ppSdMounted = false;
+        s_ppSdMounted   = false;
+        s_ppGameMounted = false;
     }
+    s_videoCount = 0;
     cdromBusy = false;
     s_pp.active = false;
 }
@@ -3456,11 +4529,13 @@ bool picoplayer_update_and_draw(DMAChain *chain, const TextureInfo *font,
                                 uint16_t buttons, uint16_t prevButtons) {
     if (!s_pp.active) return true;
 
+    bool inVideoFs = (s_pp.videoMode && ppMdecIsFullscreen());
+
     /* Issue GP1 SetDisplayStartAddress once per frame in 640x480i mode
      * (mirrors Sony BIOS PutDispEnv) so emulators/DuckStation track the
      * true 60 FPS internal game frame rate instead of 0 FPS.
-     * In SoundScope mode, picoplayer_present_vblank() flips inside VBlank. */
-    if (!s_pp.scope) {
+     * In SoundScope or Fullscreen 24bpp Video, picoplayer_present_vblank() flips. */
+    if (!s_pp.scope && !inVideoFs) {
         GPU_GP1 = gp1_fbOffset(0, 0);
     }
 
@@ -3492,11 +4567,15 @@ bool picoplayer_update_and_draw(DMAChain *chain, const TextureInfo *font,
 
     /* Handle user input BEFORE ppTick() so manual track skipping never races
      * with a periodic GETLOC_P poll in the same frame. */
-    if (s_pp.scope) {
+    if (inVideoFs) {
+        ppHandleVideoFullscreenInput(pressed);
+    } else if (s_pp.scope) {
         ppHandleScopeInput(pressed, buttons);
     } else {
         ppHandlePlayerInput(pressed, buttons);
     }
+
+    inVideoFs = (s_pp.videoMode && ppMdecIsFullscreen());
 
     ppTick();
     if (s_pp.scope) {
@@ -3512,10 +4591,20 @@ bool picoplayer_update_and_draw(DMAChain *chain, const TextureInfo *font,
         s_pp.discAngle = (s_pp.discAngle + 6) % 360;
     }
 
-    if (s_pp.scope) {
+    if (inVideoFs) {
+        /* Fullscreen 24bpp: decode next ready frame into hidden vertical buffer;
+         * page flip happens tear-free inside picoplayer_present_vblank(). */
+        ppMdecTick();
+    } else if (s_pp.scope) {
         ppDrawScope(chain);
     } else {
+        bool wasBgDirty = s_vis.bgDirty;
         ppDrawPlayer(chain, font);
+        /* In PiP mode, render next ready MDEC frame directly into (111,161,238,126)
+         * once the 640x480i shell background has already been committed. */
+        if (s_pp.videoMode && !wasBgDirty && !s_pp.unmountConfirm) {
+            ppMdecTick();
+        }
     }
 
     return s_pp.requestExit;

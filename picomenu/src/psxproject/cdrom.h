@@ -22,6 +22,10 @@ extern uint8_t cdromStatus;
 
 extern uint8_t cdromLastReadPurpose;
 
+/* Optional streaming INT1 hook (used by PicoPlayer STR/MDEC video engine).
+ * When non-NULL, cdromINT1() delegates sector DMA directly to this callback. */
+extern void (*g_cdromInt1Hook)(void);
+
 
 #define toBCD(i) (((i) / 10 * 16) | ((i) % 10))
 #define CDROM_COMMAND_ADDRESS 0x1F801801

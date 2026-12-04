@@ -25,6 +25,7 @@ enum class FileListingStates {
     GET_CFG,
     GET_BG,
     GET_CHEAT,
+    GET_SYSINFO,
     PP_SCAN_SD,
     PP_MOUNT_SD,
     PP_EXIT,
@@ -38,6 +39,7 @@ enum class MenuDataKind {
     COVER,
     CHEAT,
     BG,
+    SYSINFO,
     PP_META,
     PP_ART
 };
@@ -46,6 +48,13 @@ extern pseudoatomic<FileListingStates> g_fileListingState;
 extern pseudoatomic<uint32_t> g_fileArg;
 extern pseudoatomic<uint32_t> g_fileCmdSeq;
 extern pseudoatomic<MenuDataKind> g_readyDataKind;
+
+// Hardware spinlock protecting atomic dual-core transitions of
+// {needFileCheckAction, g_fileArg, g_fileCmdSeq, listReadyState, g_readyDataKind}
+// between Core 0 (cmd.cpp / reset) and Core 1 (i2s.cpp).
+void initFileCmdLock();
+uint32_t lockFileCmd();
+void unlockFileCmd(uint32_t savedIrq);
 
 struct PWMSettings {
     const unsigned int gpio;

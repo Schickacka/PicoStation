@@ -444,21 +444,24 @@ bool PicoAudio::probeMp3(const char *path, TrackEntry &entry) {
     if (!validFrame || audioBytes < 128u) return false;
 
     uint64_t secs75 = 0;
+    uint64_t bitrateU64 = static_cast<uint64_t>(bitrate > 0 ? bitrate : 128000);
     if (xingFrames > 0) {
         secs75 = (static_cast<uint64_t>(xingFrames) * static_cast<uint64_t>(samplesPerFrame) * 75ULL) /
                  static_cast<uint64_t>(samprate);
         if (secs75 >= 75ULL) {
-            bitrate = static_cast<int>((static_cast<uint64_t>(audioBytes) * 8ULL * 75ULL) / secs75);
+            bitrateU64 = (static_cast<uint64_t>(audioBytes) * 8ULL * 75ULL) / secs75;
         }
     } else {
-        secs75 = (static_cast<uint64_t>(audioBytes) * 8ULL * 75ULL) / static_cast<uint64_t>(bitrate);
+        secs75 = (static_cast<uint64_t>(audioBytes) * 8ULL * 75ULL) / bitrateU64;
     }
     if (secs75 < 75ULL) secs75 = 75ULL;
     if (secs75 > 330000ULL) secs75 = 330000ULL;
+    uint64_t kbps64 = bitrateU64 / 1000ULL;
+    if (kbps64 > 65535ULL) kbps64 = 65535ULL;
 
     entry.format        = PICO_AUDIO_FMT_MP3;
     entry.channels      = static_cast<uint8_t>(nChans);
-    entry.bitrateKbps   = static_cast<uint16_t>(bitrate / 1000);
+    entry.bitrateKbps   = static_cast<uint16_t>(kbps64);
     entry.sampleRateHz  = static_cast<uint16_t>(samprate);
     entry.dataOffset    = dataOffset;
     entry.dataBytes     = audioBytes;
