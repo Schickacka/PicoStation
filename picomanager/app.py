@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PicoManager 2.3 — Open-source SD Card Manager & PicoPlayer Audio Encoder.
+PicoManager 2.4 — Open-source SD Card Manager & PicoPlayer Audio Encoder.
 PU-20 inspired desktop GUI (PT-BR / EN) for Linux and Windows.
 """
 
@@ -15,9 +15,11 @@ from tkinter import colorchooser, filedialog, messagebox, ttk
 from typing import Dict, List, Optional, Tuple
 
 try:
-    from PIL import ImageTk
+    from PIL import Image, ImageDraw, ImageTk
 except ImportError:
-    ImageTk = None  # type: ignore
+    Image = ImageDraw = ImageTk = None  # type: ignore
+
+import sd_format
 
 from core import (
     AUDIO_EXTS,
@@ -25,7 +27,7 @@ from core import (
     FFMPEG_DOWNLOAD_URL,
     LANGUAGES,
     PU20_PRESET,
-    RC5_CLASSIC_PRESET,
+    PM_CLASSIC_PRESET,
     GameEntry,
     MenuConfigData,
     build_picoplayer_index,
@@ -42,6 +44,8 @@ from core import (
     save_config_ini,
     scan_and_populate_sd,
 )
+
+APP_VERSION = "2.4"
 
 # PU-20 Palette
 BG_DEEP   = "#06081E"
@@ -87,7 +91,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "lbl_cursor": "Barra de Seleção:",
         "lbl_text": "Cor do Texto:",
         "preset_pu20": "Tema Padrão",
-        "preset_rc5": "Tema Clássico",
+        "preset_pm": "Tema Clássico",
         "lbl_menu_lang": "Idioma do PicoMenu:",
         "lbl_app_lang": "Idioma do PicoManager:",
         "lbl_style": "Estilo da Lista:",
@@ -119,6 +123,17 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "warn_db": "Pasta do banco (/covers) não encontrada. Coloque a pasta 'covers/' ao lado do PicoManager ou selecione-a acima.",
         "warn_sel": "Clique em um jogo na lista primeiro.",
         "saved_ok": "Salvo com sucesso!",
+        "btn_format_sd": "Formatar SD",
+        "fmt_title": "Formatar Cartão SD para PicoStation",
+        "fmt_desc": "Formata um cartão SD/USB removível no padrão recomendado:\nMBR (DOS)  •  Alinhamento 4 MiB  •  FAT32  •  Clusters 32 KB (64 KB ≥ 128 GB)\n\nA elevação de administrador é solicitada apenas ao clicar em Formatar.",
+        "fmt_no_disk": "Nenhum cartão SD / USB removível encontrado.",
+        "fmt_confirm_title": "Confirmar Formatação",
+        "fmt_confirm_body": "TODOS os dados de:\n\n{disk}\n\nserão apagados permanentemente.\nDeseja continuar?",
+        "fmt_running": "Formatando cartão SD (aguarde)...",
+        "fmt_ok": "Cartão formatado com sucesso!",
+        "fmt_err": "Falha ao formatar SD",
+        "fmt_cancel": "Cancelar",
+        "fmt_start": "Formatar agora",
     },
     "en": {
         "title": "PicoManager",
@@ -153,7 +168,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "lbl_cursor": "Selection Bar:",
         "lbl_text": "Text Color:",
         "preset_pu20": "Default Theme",
-        "preset_rc5": "Classic Theme",
+        "preset_pm": "Classic Theme",
         "lbl_menu_lang": "PicoMenu Language:",
         "lbl_app_lang": "PicoManager Language:",
         "lbl_style": "Menu Style:",
@@ -185,6 +200,17 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "warn_db": "Database (/covers) folder not found. Place 'covers/' next to PicoManager or select it above.",
         "warn_sel": "Click a game in the list first.",
         "saved_ok": "Saved successfully!",
+        "btn_format_sd": "Format SD",
+        "fmt_title": "Format SD Card for PicoStation",
+        "fmt_desc": "Formats a removable SD/USB card with the optimal PicoStation layout:\nMBR (DOS)  •  4 MiB Alignment  •  FAT32  •  32 KB Clusters (64 KB ≥ 128 GB)\n\nAdministrator elevation is requested only when you click Format.",
+        "fmt_no_disk": "No removable SD / USB card found.",
+        "fmt_confirm_title": "Confirm Format",
+        "fmt_confirm_body": "ALL data on:\n\n{disk}\n\nwill be permanently erased.\nContinue?",
+        "fmt_running": "Formatting SD card (please wait)...",
+        "fmt_ok": "SD card formatted successfully!",
+        "fmt_err": "SD format failed",
+        "fmt_cancel": "Cancel",
+        "fmt_start": "Format now",
     },
 }
 
@@ -386,7 +412,7 @@ class PicoManagerApp(tk.Tk):
         # Title Box (like PU-20 header) + version on top-right
         banner.create_rectangle(140, 12, 336, 46, fill="#080B24", outline=BORDER_HI, width=2)
         banner.create_text(238, 29, text="PICOMANAGER", fill="#FFFFFF", font=("DejaVu Sans", 12, "bold"))
-        ver_text_id = banner.create_text(944, 29, text="v1.0", anchor="e", fill=FG_DIM, font=("DejaVu Sans", 10, "bold"))
+        ver_text_id = banner.create_text(944, 29, text=f"v{APP_VERSION}", anchor="e", fill=FG_DIM, font=("DejaVu Sans", 10, "bold"))
         banner.bind("<Configure>", lambda e, tid=ver_text_id: banner.coords(tid, e.width - 16, 29))
 
         # Top Storage & DB Bar
@@ -395,21 +421,26 @@ class PicoManagerApp(tk.Tk):
         inner = ttk.Frame(bar, style="Panel.TFrame", padding=10)
         inner.pack(fill="x")
 
+        self._shield_icon = self._make_uac_shield_icon()
+
         ttk.Label(inner, text=self.t("sd_label"), style="Panel.TLabel").grid(row=0, column=0, sticky="w")
-        self.drive_combo = ttk.Combobox(inner, textvariable=self.drive_var, state="readonly", width=48)
+        self.drive_combo = ttk.Combobox(inner, textvariable=self.drive_var, state="readonly", width=42)
         self.drive_combo.grid(row=0, column=1, padx=6, sticky="ew")
         self.drive_combo.bind("<<ComboboxSelected>>", self._on_drive_selected)
 
         ttk.Button(inner, text=self.t("refresh"), width=3, command=self._refresh_drives).grid(row=0, column=2, padx=(0, 6))
         self.btn_browse_sd = ttk.Button(inner, text=self.t("browse_folder"), command=self._choose_sd_folder)
-        self.btn_browse_sd.grid(row=0, column=3)
-        ttk.Checkbutton(inner, text=self.t("show_fixed"), variable=self.show_fixed_var, command=self._on_toggle_fixed).grid(row=0, column=4, padx=(10, 0))
+        self.btn_browse_sd.grid(row=0, column=3, padx=(0, 6))
+        fmt_kw = {"image": self._shield_icon, "compound": "left"} if self._shield_icon else {}
+        self.btn_format_sd = ttk.Button(inner, text=self.t("btn_format_sd"), command=self._open_format_sd_dialog, **fmt_kw)
+        self.btn_format_sd.grid(row=0, column=4, padx=(0, 8))
+        ttk.Checkbutton(inner, text=self.t("show_fixed"), variable=self.show_fixed_var, command=self._on_toggle_fixed).grid(row=0, column=5, padx=(2, 0))
 
         ttk.Label(inner, text=self.t("db_label"), style="Panel.TLabel").grid(row=1, column=0, sticky="w", pady=(6, 0))
         ttk.Entry(inner, textvariable=self.db_var, width=48).grid(row=1, column=1, columnspan=2, padx=6, pady=(6, 0), sticky="ew")
         ttk.Button(inner, text=self.t("browse_folder"), command=self._choose_db).grid(row=1, column=3, pady=(6, 0))
         db_status = self.t("db_auto") if self.db_var.get() else ""
-        ttk.Label(inner, text=db_status, style="Dim.TLabel").grid(row=1, column=4, sticky="w", padx=(10, 0), pady=(6, 0))
+        ttk.Label(inner, text=db_status, style="Dim.TLabel").grid(row=1, column=4, columnspan=2, sticky="w", padx=(10, 0), pady=(6, 0))
         inner.columnconfigure(1, weight=1)
 
         # Tabs: Capas | Configurações | PicoPlayer
@@ -533,7 +564,7 @@ class PicoManagerApp(tk.Tk):
 
         ttk.Label(left, text=self.t("cfg_bg_note"), style="Dim.TLabel", wraplength=480).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 10))
 
-        # Only the 4 colors that customize the RC5 list/border/cursor/text over the PU-20 rings!
+        # Only the 4 colors that customize the PM list/border/cursor/text over the PU-20 rings!
         self.color_vars: Dict[str, tk.StringVar] = {}
         self.color_swatches: Dict[str, tk.Button] = {}
         color_rows = [
@@ -554,7 +585,7 @@ class PicoManagerApp(tk.Tk):
         presets = ttk.Frame(left, style="Panel.TFrame")
         presets.grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 10))
         ttk.Button(presets, text=self.t("preset_pu20"), command=lambda: self._apply_preset(PU20_PRESET)).pack(side="left")
-        ttk.Button(presets, text=self.t("preset_rc5"), command=lambda: self._apply_preset(RC5_CLASSIC_PRESET)).pack(side="left", padx=8)
+        ttk.Button(presets, text=self.t("preset_pm"), command=lambda: self._apply_preset(PM_CLASSIC_PRESET)).pack(side="left", padx=8)
 
         self.lang_var = tk.StringVar()
         ttk.Label(left, text=self.t("lbl_menu_lang"), style="Panel.TLabel").grid(row=6, column=0, sticky="w", pady=4)
@@ -702,6 +733,112 @@ class PicoManagerApp(tk.Tk):
         self.cfg = load_config_ini(p)
         self._refresh_config_ui()
         self._reload_game_list()
+
+    def _make_uac_shield_icon(self):
+        if Image is None or ImageDraw is None or ImageTk is None:
+            return None
+        im = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        shield = [(2, 1), (8, 0), (14, 1), (14, 8), (8, 15), (2, 8)]
+        d.polygon(shield, fill=(240, 190, 48, 255), outline=(255, 255, 255, 230))
+        d.polygon([(8, 1), (13, 2), (13, 8), (8, 8)], fill=(45, 115, 225, 255))
+        d.polygon([(3, 8), (8, 8), (8, 14)], fill=(45, 115, 225, 255))
+        return ImageTk.PhotoImage(im)
+
+    def _open_format_sd_dialog(self) -> None:
+        if self.busy:
+            return
+        disks = sd_format.list_removable_sd_devices()
+        dlg = tk.Toplevel(self)
+        dlg.title(self.t("fmt_title"))
+        dlg.configure(bg=BG_PANEL)
+        dlg.transient(self)
+        dlg.grab_set()
+        dlg.resizable(False, False)
+
+        ttk.Label(dlg, text=self.t("fmt_desc"), style="Panel.TLabel", justify="left").pack(
+            padx=16, pady=(14, 10), anchor="w"
+        )
+
+        disk_var = tk.StringVar()
+        disk_map: Dict[str, sd_format.RemovableDisk] = {}
+        combo = ttk.Combobox(dlg, textvariable=disk_var, state="readonly", width=56)
+        combo.pack(padx=16, pady=(0, 8), fill="x")
+
+        spec_var = tk.StringVar(value="")
+        ttk.Label(dlg, textvariable=spec_var, style="Dim.TLabel").pack(padx=16, pady=(0, 8), anchor="w")
+
+        def populate() -> None:
+            nonlocal disks
+            disks = sd_format.list_removable_sd_devices()
+            disk_map.clear()
+            names = []
+            for dsk in disks:
+                disp = dsk.display_name
+                disk_map[disp] = dsk
+                names.append(disp)
+            combo["values"] = names
+            if names:
+                disk_var.set(names[0])
+                on_sel()
+            else:
+                disk_var.set(self.t("fmt_no_disk"))
+                spec_var.set("")
+
+        def on_sel(_e=None) -> None:
+            dsk = disk_map.get(disk_var.get())
+            if dsk:
+                cl = sd_format.recommend_cluster_kb(dsk.size_bytes)
+                spec_var.set(f"FAT32  •  {cl} KB/cluster  •  MBR  •  4 MiB  •  PICOSTATION")
+
+        combo.bind("<<ComboboxSelected>>", on_sel)
+        populate()
+
+        btns = ttk.Frame(dlg, style="Panel.TFrame")
+        btns.pack(fill="x", padx=16, pady=(6, 14))
+
+        def start_fmt() -> None:
+            dsk = disk_map.get(disk_var.get())
+            if not dsk:
+                messagebox.showwarning(self.t("fmt_title"), self.t("fmt_no_disk"), parent=dlg)
+                return
+            if not messagebox.askyesno(
+                self.t("fmt_confirm_title"),
+                self.t("fmt_confirm_body").format(disk=dsk.display_name),
+                icon="warning",
+                parent=dlg,
+            ):
+                return
+            btn_go.configure(state="disabled")
+            btn_cancel.configure(state="disabled")
+            spec_var.set(self.t("fmt_running"))
+            self.busy = True
+
+            def worker() -> None:
+                ok, msg = sd_format.format_sd_for_picostation(dsk, label="PICOSTATION")
+
+                def done() -> None:
+                    self.busy = False
+                    if ok:
+                        messagebox.showinfo(self.t("fmt_ok"), msg, parent=dlg)
+                        dlg.destroy()
+                        self._refresh_drives()
+                    else:
+                        btn_go.configure(state="normal")
+                        btn_cancel.configure(state="normal")
+                        on_sel()
+                        messagebox.showerror(self.t("fmt_err"), msg, parent=dlg)
+
+                self.after(0, done)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        btn_cancel = ttk.Button(btns, text=self.t("fmt_cancel"), command=dlg.destroy)
+        btn_cancel.pack(side="right", padx=(8, 0))
+        fmt_kw = {"image": self._shield_icon, "compound": "left"} if self._shield_icon else {}
+        btn_go = ttk.Button(btns, text=self.t("fmt_start"), command=start_fmt, **fmt_kw)
+        btn_go.pack(side="right")
+        ttk.Button(btns, text=self.t("refresh"), width=3, command=populate).pack(side="left")
 
     def _choose_db(self) -> None:
         d = filedialog.askdirectory(title="Selecione a pasta com covers/, cht/ e lsd/")
@@ -932,6 +1069,13 @@ class PicoManagerApp(tk.Tk):
         ss_list = getattr(self, "_active_ss_options", self._ss_options)
         self.cfg.screensaver = next((s for s, n in ss_list if n == self.screensaver_var.get()), self.cfg.screensaver)
         self.cfg.wallpaper = 1 if self.wp_var.get() else 0
+        # PicoStation Release 2.4 hybrid-save keys (optional UI vars; preserve loaded values).
+        self.cfg.theme = getattr(self.cfg, "theme", 0)
+        self.cfg.opt_overclock = int(getattr(self, "opt_overclock_var", None).get()) if getattr(self, "opt_overclock_var", None) is not None else getattr(self.cfg, "opt_overclock", 1)
+        self.cfg.opt_edc = int(getattr(self, "opt_edc_var", None).get()) if getattr(self, "opt_edc_var", None) is not None else getattr(self.cfg, "opt_edc", 1)
+        self.cfg.opt_bootsector = int(getattr(self, "opt_bootsector_var", None).get()) if getattr(self, "opt_bootsector_var", None) is not None else getattr(self.cfg, "opt_bootsector", 1)
+        self.cfg.save_target = getattr(self, "save_target_var", None).get() if getattr(self, "save_target_var", None) is not None else getattr(self.cfg, "save_target", 0)
+        # rev is read + incremented inside save_config_ini; never reset it.
         try:
             p = save_config_ini(sd, self.cfg)
             self._draw_preview()
@@ -1092,6 +1236,9 @@ class PicoManagerApp(tk.Tk):
 
 
 def main() -> None:
+    rc = sd_format.handle_elevated_cli(sys.argv)
+    if rc is not None:
+        sys.exit(rc)
     app = PicoManagerApp()
     app.mainloop()
 

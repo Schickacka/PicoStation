@@ -1,9 +1,9 @@
-#include "rc5_boot.h"
-#include "rc5_cheats.h"
-#include "rc5_config.h"
-#include "rc5_lang.h"
-#include "rc5_proto.h"
-#include "rc5_ui.h"
+#include "pm_boot.h"
+#include "pm_cheats.h"
+#include "pm_config.h"
+#include "pm_lang.h"
+#include "pm_proto.h"
+#include "pm_ui.h"
 #include "controller.h"
 #include "file_manager.h"
 #include "ps1/cdrom.h"
@@ -16,7 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Exact RC5 8-game Overclock exclusion list (FUN_800123f8)
+// Exact PM 8-game Overclock exclusion list (FUN_800123f8)
 static const char *const s_noOverclockGames[] = {
     "cdrom:\\SLES_005.98;1",
     "cdrom:\\SCUS_949.07;1",
@@ -28,13 +28,15 @@ static const char *const s_noOverclockGames[] = {
     "cdrom:\\SLPS_006.50;1"
 };
 
-static Rc5BootMode s_mode = BOOT_MODE_FAST;
+static PmBootMode s_mode = BOOT_MODE_FAST;
 static uint16_t    s_visualIdx = 0;
 static uint8_t     s_mcpPresent = 0;
 static int         s_step = 0;
 static int         s_frameCounter = 0;
 static int         s_cdCheckRetries = 0;
 static bool        s_bootOverclock = true;
+static bool        s_bootEdc = true;
+static bool        s_bootBootsector = true;
 static char        s_logText[512];
 static char        s_bootPath[64];
 static char        s_sendIdStr[64];
@@ -43,10 +45,10 @@ static uint32_t    s_event = 16;
 static uint32_t    s_stack = 0x801FFF00u;
 static char        s_cnfBuf[2048] __attribute__((aligned(4)));
 
-extern const uint8_t rc5SetConfRetStub[];
-extern const uint8_t rc5DummyReturn[];
-extern const uint8_t rc5LoadExecTrampoline[];
-extern const uint8_t rc5LoadExecTrampolineEnd[];
+extern const uint8_t pmSetConfRetStub[];
+extern const uint8_t pmDummyReturn[];
+extern const uint8_t pmLoadExecTrampoline[];
+extern const uint8_t pmLoadExecTrampolineEnd[];
 
 static void appendLog(const char *txt) {
     size_t cur = strlen(s_logText);
@@ -183,7 +185,7 @@ static void biosSetConf(uint32_t event, uint32_t tcb, uint32_t stack) {
           "t7", "t8", "t9", "ra", "memory");
 }
 
-// Resolve BIOS kernel table jump at *(0x80000480) + idx*4 (exact RC5 FUN_8001fe64)
+// Resolve BIOS kernel table jump at *(0x80000480) + idx*4 (exact PM FUN_8001fe64)
 static void biosCallKernelTable(int idx) {
     uint32_t base = *(volatile uint32_t *)0x80000480u;
     uint32_t instr = *(volatile uint32_t *)(base + (uint32_t)idx * 4u);
@@ -191,13 +193,13 @@ static void biosCallKernelTable(int idx) {
     ((void (*)(void))target)();
 }
 
-// Exact official RC5 Fast Boot kernel reset + LoadExec (matches FUN_8001fd0c + case 0xb byte-for-byte!)
+// Exact official PM Fast Boot kernel reset + LoadExec (matches FUN_8001fd0c + case 0xb byte-for-byte!)
 // CRITICAL: Do NOT call uninstallExceptionHandler() here! uninstallExceptionHandler() zeroes
 // DMA_DPCR (disabling all 7 PS1 DMA channels!) and clears COP0_STATUS_CU2 (disabling GTE!),
 // which causes retail games like RE2/RE3 to hang on their first GPU/CDROM DMA!
-// Official RC5 leaves DMA_DPCR = 0x0bbbbbbb and COP0_STATUS_CU2 = 1, and lets BIOS C(07h)
+// Official PM leaves DMA_DPCR = 0x0bbbbbbb and COP0_STATUS_CU2 = 1, and lets BIOS C(07h)
 // (InstallExceptionHandlers) reinstall the fresh BIOS exception vectors.
-static void rc5FastExecViaTrampoline(bool installCheats) {
+static void pmFastExecViaTrampoline(bool installCheats) {
     // Ensure SIO0 /DTR is released and no stale DSR IRQ remains before BIOS kernel reset
     SIO_CTRL(0) &= ~SIO_CTRL_DTR;
     SIO_CTRL(0) |= SIO_CTRL_ACKNOWLEDGE;
@@ -206,7 +208,7 @@ static void rc5FastExecViaTrampoline(bool installCheats) {
     biosEnterCriticalSection();
     cop0_setReg(COP0_STATUS, cop0_getReg(COP0_STATUS) & ~0x0401u);
 
-    // Exact RC5 FUN_8001fd0c(): full BIOS kernel reset
+    // Exact PM FUN_8001fd0c(): full BIOS kernel reset
     biosEnterCriticalSection();
     memset((void *)0xA000E000u, 0, 0x2000u);
     biosCallKernelTable(0x0C); // ResetEntryInt / internal BIOS init
@@ -222,7 +224,7 @@ static void rc5FastExecViaTrampoline(bool installCheats) {
     // Stub 0x80000488 so BIOS SetConf returns to us instead of jumping into shell!
     volatile uint32_t *vec488 = (volatile uint32_t *)0x80000488u;
     uint32_t saved488 = *vec488;
-    *vec488 = (uint32_t)rc5SetConfRetStub;
+    *vec488 = (uint32_t)pmSetConfRetStub;
     biosSetConf(0x10u, 4u, 0x801FFF00u);
     *vec488 = saved488;
 
@@ -236,34 +238,37 @@ static void rc5FastExecViaTrampoline(bool installCheats) {
     strcpy((char *)0xA000B8B0u, s_bootPath);
     *(volatile uint32_t *)0xA000B948u = s_stack;
 
-    // Stub 0x80000484 around _96_init() + final SetConf() (exact RC5 case 0xb order!)
-    *vec484 = (uint32_t)rc5DummyReturn;
+    // Stub 0x80000484 around _96_init() + final SetConf() (exact PM case 0xb order!)
+    *vec484 = (uint32_t)pmDummyReturn;
     biosCall0(0xA0u, 0x54u); // _96_init()
     biosEnterCriticalSection();
     biosSetConf(s_event, s_tcb, s_stack);
     *vec484 = saved484;
 
     if (installCheats) {
-        rc5CheatsInstallToRam();
+        pmCheatsInstallToRam();
     }
 
-    // Relocate exact RC5 0xD4-byte trampoline to 0x8000FF2C and jump!
-    size_t trampSize = (size_t)(rc5LoadExecTrampolineEnd - rc5LoadExecTrampoline);
-    memcpy((void *)0x8000FF2Cu, rc5LoadExecTrampoline, trampSize);
+    // Relocate exact PM 0xD4-byte trampoline to 0x8000FF2C and jump!
+    size_t trampSize = (size_t)(pmLoadExecTrampolineEnd - pmLoadExecTrampoline);
+    memcpy((void *)0x8000FF2Cu, pmLoadExecTrampoline, trampSize);
     biosCall0(0xA0u, 0x44u); // FlushCache
 
     ((void (*)(void))0x8000FF2Cu)();
     __builtin_unreachable();
 }
 
-void rc5BootStart(Rc5BootMode mode, uint16_t selectedVisualIdx, uint8_t mcpPresent) {
+void pmBootStart(PmBootMode mode, uint16_t selectedVisualIdx, uint8_t mcpPresent,
+                 bool optOverclock, bool optEdc, bool optBootsector) {
     s_mode           = mode;
     s_visualIdx      = selectedVisualIdx;
     s_mcpPresent     = mcpPresent;
     s_step           = 0;
     s_frameCounter   = 0;
     s_cdCheckRetries = 0;
-    s_bootOverclock  = g_cfg.optOverclock;
+    s_bootOverclock  = optOverclock;
+    s_bootEdc        = optEdc;
+    s_bootBootsector = optBootsector;
     s_logText[0]     = '\0';
     s_sendIdStr[0]   = '\0';
     strcpy(s_bootPath, "cdrom:\\PSX.EXE;1");
@@ -272,10 +277,10 @@ void rc5BootStart(Rc5BootMode mode, uint16_t selectedVisualIdx, uint8_t mcpPrese
     s_stack = 0x801FFF00u;
 }
 
-void rc5BootStepAndDraw(DMAChain *chain, const TextureInfo *font) {
-    // Modal box (exact RC5 geometry: 15,25 190x114 outer; 20,30 180x104 inner)
-    rc5DrawBox(chain, 15, 25, 190, 114, true, g_cfg.bg, false);
-    rc5DrawBox(chain, 20, 30, 180, 104, true, g_cfg.filelist, false);
+void pmBootStepAndDraw(DMAChain *chain, const TextureInfo *font) {
+    // Modal box (exact PM geometry: 15,25 190x114 outer; 20,30 180x104 inner)
+    pmDrawBox(chain, 15, 25, 190, 114, true, g_cfg.bg, false);
+    pmDrawBox(chain, 20, 30, 180, 104, true, g_cfg.filelist, false);
 
     switch (s_step) {
         case 0: {
@@ -408,7 +413,7 @@ void rc5BootStepAndDraw(DMAChain *chain, const TextureInfo *font) {
 
         case 8: {
             if (s_sendIdStr[0] != '\0') {
-                // Match official RC5: ALWAYS send GameID (0x21) to Port 0 & Port 1
+                // Match official PM: ALWAYS send GameID (0x21) to Port 0 & Port 1
                 // unconditionally (no 0x20 ping gate -> works with OWMC, MemCard PRO, SD2PSX!)
                 sendGameID(s_sendIdStr, 0x03u);
                 checkNoOverclockList(s_sendIdStr);
@@ -427,7 +432,7 @@ void rc5BootStepAndDraw(DMAChain *chain, const TextureInfo *font) {
         }
 
         case 91: {
-            if (!g_cfg.optEdc) {
+            if (!s_bootEdc) {
                 picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)((PICO_EXT_SKIP_EDC << 1) | 1)); // arg 5 -> skip EDC
             }
             s_step = 92;
@@ -435,7 +440,7 @@ void rc5BootStepAndDraw(DMAChain *chain, const TextureInfo *font) {
         }
 
         case 92: {
-            if (!g_cfg.optBootsector) {
+            if (!s_bootBootsector) {
                 picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)((PICO_EXT_SKIP_BOOTSECTOR << 1) | 1)); // arg 3 -> skip bootsector
             }
             if (s_mode == BOOT_MODE_REGULAR) {
@@ -456,9 +461,9 @@ void rc5BootStepAndDraw(DMAChain *chain, const TextureInfo *font) {
         }
 
         case 11: {
-            // Instant RC5-style Fast Boot (both normal and with cheats) via 0x8000FF00 trampoline
-            bool useCheats = (s_mode == BOOT_MODE_CHEATS && rc5CheatsHasEnabled());
-            rc5FastExecViaTrampoline(useCheats);
+            // Instant PM-style Fast Boot (both normal and with cheats) via 0x8000FF00 trampoline
+            bool useCheats = (s_mode == BOOT_MODE_CHEATS && pmCheatsHasEnabled());
+            pmFastExecViaTrampoline(useCheats);
             break;
         }
 
@@ -495,5 +500,5 @@ void rc5BootStepAndDraw(DMAChain *chain, const TextureInfo *font) {
         }
     }
 
-    rc5PrintString(chain, font, 22, 30, s_logText, 198);
+    pmPrintString(chain, font, 22, 30, s_logText, 198);
 }

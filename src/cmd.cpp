@@ -253,7 +253,7 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 			{
 				g_discImage.resetAudioPeak();
 			}
-			// Do NOT call setBootSectorPattern here: official RC5 removed the
+			// Do NOT call setBootSectorPattern here: official PM removed the
 			// 10 -> 255 -> 10 heuristic because it prematurely flips
 			// skip_bootsector = true mid-boot on Japanese (SCEI) BIOSes, breaking
 			// Full Boot of out-of-region games (e.g. Resident Evil 2/3 USA).
@@ -361,6 +361,14 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 				case COMMAND_IO_DATA:
 				{
 					g_fileArg = command.custom_cmd.arg;
+					// PicoMenu EXTENDED_SAVE_CFG streams canonical config.ini as 16-bit LE words.
+					if (picostation::g_savingCfg && picostation::g_saveCfgLen + 2u <= sizeof(picostation::g_saveCfgBuf))
+					{
+						uint32_t pos = picostation::g_saveCfgLen;
+						picostation::g_saveCfgBuf[pos] = (uint8_t)(command.custom_cmd.arg & 0xFFu);
+						picostation::g_saveCfgBuf[pos + 1u] = (uint8_t)((command.custom_cmd.arg >> 8) & 0xFFu);
+						picostation::g_saveCfgLen = pos + 2u;
+					}
 					DEBUG_PRINT("COMMAND_IO_DATA %x\n", command.custom_cmd.arg);
 					break;
 				}
@@ -401,8 +409,23 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 						case EXTENDED_GET_SYSINFO:
 							dispatchFileAction(FileListingStates::GET_SYSINFO, true);
 							break;
-						
-						default:
+
+						case EXTENDED_SAVE_CFG:
+							// PicoMenu -> SD config.ini, executed on Core 1 with exclusive SD access.
+							if ((command.custom_cmd.arg & 1) != 0)
+							{
+								picostation::g_savingCfg = false;
+								__dmb();
+								dispatchFileAction(FileListingStates::SAVE_CFG, true); // Core 1: atomic config.tmp + rename
+							}
+							else
+							{
+								picostation::g_saveCfgLen = 0;
+								picostation::g_savingCfg = true;
+							}
+							break;
+
+							default:
 							break;
 					}
 					break;
@@ -468,7 +491,7 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 
 void __time_critical_func(picostation::MechCommand::setBootSectorPattern) (uint8_t value)
 {
-	// Official RC5 firmware controls skip_bootsector exclusively via
+	// Official PM firmware controls skip_bootsector exclusively via
 	// COMMAND_EXTENDED / EXTENDED_SKIP_BOOTSECTOR (reset to false on MOUNT_FILE
 	// and hardware RESET). The legacy 10 -> 255 -> 10 heuristic broke Full Boot
 	// of out-of-region games on Japanese (SCEI) BIOSes by disabling bootsector

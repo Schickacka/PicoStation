@@ -15,9 +15,10 @@ O **PicoMenu** é o menu open-source embarcado dentro do firmware do PicoStation
 | **`✕` (ou botão `Abrir`)** | Abre uma pasta ou abre o menu de **Opções** do arquivo `.cue` selecionado |
 | **`○` (ou botão `Voltar`)** | Volta para a pasta anterior |
 | **`□` (Quadrado)** | Abre o **PicoPlayer** *(disponível na pasta raiz)* |
-| **`SELECT`** | Abre/fecha a tela de **Créditos** e versão *(disponível na pasta raiz)* |
-| **`△` (nos Créditos)** | Abre a tela de **Informações do Sistema** (diagnóstico PS1 + telemetria RP2040) |
-| **`L1 + R1` (nos Créditos)** | Coloca o RP2040 em modo **Bootloader (`RPI-RP2`)** |
+| **`△` (Triângulo)** | Abre a tela de **Configurações** *(disponível na pasta raiz)* |
+| **`SELECT`** | Abre/fecha a tela de **Informações** e Créditos *(disponível na pasta raiz)* |
+| **`△` (em Informações)** | Abre a tela de **Informações do Sistema** (diagnóstico PS1 + telemetria RP2040) |
+| **`L1 + R1` (em Informações)** | Coloca o RP2040 em modo **Bootloader (`RPI-RP2`)** |
 
 > Os botões de **Abrir** (`actopen`) e **Voltar** (`actback`) podem ser invertidos ou remapeados via `config.ini` ou **PicoManager**.
 
@@ -51,9 +52,9 @@ Após o tempo configurado de inatividade no menu (padrão `60` segundos), o Pico
 
 ## Menu de Cheats (`.cht` / GameShark)
 
-Coloque um arquivo `.cht` com o mesmo nome do `.cue` dentro da pasta do jogo (ex.: `Metal Slug X.cht`).
+Coloque um arquivo `.cht` com o mesmo nome do `.cue` dentro da pasta do jogo (ex.: `Meu Jogo.cht`).
 
-- **Todas as chavinhas já abrem ativadas por padrão** (comportamento fiel ao RC5).
+- **Todas as chavinhas já abrem ativadas por padrão** (comportamento fiel ao PM).
 - **Controles no menu de Cheats:**
   - **↑ / ↓:** navega entre os códigos
   - **`START`:** liga / desliga o cheat selecionado
@@ -78,17 +79,22 @@ Coloque um arquivo `.cht` com o mesmo nome do `.cue` dentro da pasta do jogo (ex
 ### Arquivo `SD:/config.ini`
 Exemplo completo das chaves aceitas pelo PicoMenu:
 ```ini
-background = 080828
-frame      = 3141C5
-filelist   = 222662
-cursor     = 4C5EF0
-text       = FFFFFF
-style      = 0        ; 0 = lista + capa à direita | 1 = lista em tela cheia
-wallpaper  = 0        ; 0 = fundo PU-20 anéis azuis | 1 = usa SD:/background.raw
-lang       = 8        ; 0=EN, 1=DE, 2=ES, 3=FR, 4=IT, 8=PT-BR
-actopen    = 14       ; bit do botão Abrir (14 = X, 13 = O)
-actback    = 13       ; bit do botão Voltar (13 = O, 14 = X)
-screensaver = 60      ; segundos para protetor de tela (0 = desligado)
+background     = 080828
+frame          = 3141C5
+filelist       = 222662
+cursor         = 4C5EF0
+text           = FFFFFF
+style          = 0        ; 0 = lista + capa à direita | 1 = apenas lista
+wallpaper      = 0        ; 0 = fundo do tema | 1 = usa SD:/background.raw
+actopen        = 14       ; bit do botão Abrir (14 = X, 13 = O)
+actback        = 13       ; bit do botão Voltar (13 = O, 14 = X)
+lang           = 8        ; 0=EN, 1=DE, 2=ES, 3=FR, 4=IT, 8=PT-BR
+screensaver    = 60       ; segundos para protetor de tela (0 = desligado)
+theme          = 0        ; 0 = PS1 Fat | 1 = PSone Slim | 2 = Midnight/OLED | 3 = Personalizado
+opt_overclock  = 1        ; opção global padrão de Overclock (1 = ON, 0 = OFF)
+opt_edc        = 1        ; opção global padrão de Correção EDC
+opt_bootsector = 0        ; opção global padrão de Correção Bootsector (ON padrão em BIOS SCEI)
+save_target    = 0        ; 0 = SD (config.ini) | 1 = Memory Card (Slot 1)
 ```
 
 ---
@@ -113,3 +119,17 @@ cp build/picostation-menu.bin ./picostation-menu.bin
 ---
 
 [← Firmware](PicoStation-Firmware.md) | [Índice da Wiki](README.md) | [Próximo: PicoPlayer & SoundScope →](PicoPlayer.md)
+
+## Tela de Configurações (`△`) & Save no Memory Card (`PicoMenu 2.5`)
+
+- **Interface em duas colunas (`config | valor`):** acessível diretamente pelo botão **`△`** na tela principal, com proteção contra saída acidental caso haja alterações não salvas e suporte integrado ao **Protetor de Tela** sobre a janela.
+- **Opções disponíveis:**
+  - **Tema:** `PS1 Fat` (anéis azuis PU-20), `PSone Slim` (gradiente prata-pérola com grade chanfrada 3D e cursor contrastado), `Midnight/OLED` e `Personalizado`;
+  - **Estilo da lista:** `Lista + Capa` ou `Apenas Lista`;
+  - **Wallpaper:** exibido apenas quando `SD:/background.raw` existe;
+  - **Protetor de Tela:** `Desligado (0)`, `30s`, `60s`, `120s`, `300s`;
+  - **Confirmar/Voltar:** `Padrão Ocidental (X/O)` ↔ `Padrão Oriental (O/X)`;
+  - **Padrões globais de execução:** `Overclock` *(ocultado automaticamente em firmwares Stock sem `_OC`)*, `Correção EDC` e `Correção Bootsector` (alterações feitas dentro do menu de um jogo específico valem apenas para aquele boot);
+  - **Onde salvar:** `SD (config.ini)` *(padrão, boot instantâneo)* ou `Memory Card (Slot 1)`.
+- **Memory Card Virtual (`PICO-00001`) e Save físico (`BIPICO-00001`):** no boot, o PicoMenu envia `sendGameID("PICO-00001")` em menos de `2 ms` (deixando o canal montado em segundo plano em **PSXMemCard / SD2PSX / MemCard PRO / OWMC**). Quando **`Onde salvar`** está em **`SD (config.ini)`**, o boot pula leituras ao Memory Card para abrir instantaneamente; quando está em **`Memory Card (Slot 1)`** (ou quando o console é ligado **sem cartão SD**), o menu carrega e persiste tudo em um save PS1 válido de **1 bloco (`8 KB`, `PicoStation Config`)** com ícone 16×16 colorido e verificação CRC32.
+- **Gravação atômica em `SD:/config.ini` (`EXTENDED_SAVE_CFG`):** ao salvar no SD, o firmware Core 1 grava em `config.tmp`, executa `f_sync()`, verifica e renomeia atomicamente para `config.ini` (com `rev` e `crc32` compatíveis com o **PicoManager 2.4**).

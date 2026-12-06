@@ -45,6 +45,12 @@ project(${PROJECT_NAME})
 
 pico_sdk_init()
 
+# Use SPI Flash CLKDIV=4 (67.8 MHz @ 271.2 MHz sysclk) instead of default 2 (135.6 MHz)
+# so standalone USB flashing boots reliably on all RP2040/clone flash chips (PU-18/PU-8).
+if(TARGET bs2_default)
+    target_compile_definitions(bs2_default PRIVATE PICO_FLASH_SPI_CLKDIV=4)
+endif()
+
 set(CMAKE_BUILD_TYPE Release)
 
 function(addBinaryFileWithSize target name sizeName path)
@@ -98,7 +104,7 @@ target_compile_definitions(
     MAXINDEX=2
 )
 
-# The official RC5 release keeps the 0xbeef SubQ CRC placeholder. Enabling
+# The official PM release keeps the 0xbeef SubQ CRC placeholder. Enabling
 # this is experimental and should only be used for hardware validation.
 option(PICOSTATION_SUBQ_CRC "Enable experimental SubQ CRC-16 generation" OFF)
 if(PICOSTATION_SUBQ_CRC)
@@ -145,6 +151,7 @@ target_sources(
     src/pico_audio.cpp
     src/picostation.cpp
     src/subq.cpp
+    src/pm_cfg_crc.c
     src/directory_listing.cpp
     src/si5351.c
     third_party/cueparser/cueparser.c

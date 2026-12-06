@@ -27,7 +27,7 @@
 #include <stdint.h>
 
 #include "gpu.h"
-#include "rc5_config.h"
+#include "pm_config.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -215,6 +215,9 @@ void pu20DrawVortexBackground(DMAChain *chain, uint32_t frame);
 /* Procedural PU-20 radial background (any resolution). */
 void pu20DrawShellBackground(DMAChain *chain, int w, int h, uint32_t frame);
 
+/* Procedural PSone Slim (PM-41) bright silver-gray radial background. */
+void pu20DrawSlimBackground(DMAChain *chain, int w, int h, uint32_t frame);
+
 /* Panel background only (gradient + 1px border), for custom 640x480 titles. */
 void pu20DrawTitlePanelRect(DMAChain *chain, int x, int y, int w, int h);
 
@@ -232,7 +235,7 @@ void pu20DrawLargeTextColor(DMAChain *chain, int x, int y, const char *text,
                             int maxX, Pu20Rgb color);
 
 
-/* RC5 text with a 1px dark shadow (Sony-like bold labels). */
+/* PM text with a 1px dark shadow (Sony-like bold labels). */
 void pu20DrawTextShadow(DMAChain *chain, const TextureInfo *font,
                         int x, int y, const char *str, int maxX,
                         Pu20Rgb color);

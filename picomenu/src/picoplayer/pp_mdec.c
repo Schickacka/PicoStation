@@ -14,7 +14,7 @@
 #include "psxproject/spu.h"
 #include "psxproject/system.h"
 #include "gpu.h"
-#include "rc5_config.h"
+#include "pm_config.h"
 #endif
 
 /* ========================================================================= */

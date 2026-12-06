@@ -6,7 +6,7 @@
 #include "psxproject/cdrom.h"
 #include "psxproject/delay.h"
 
-// Exact RC5 PicoStation custom Mechacon command IDs (sent via CDROM_CMD_TEST 0x19, subcmd 0x50)
+// Exact PM PicoStation custom Mechacon command IDs (sent via CDROM_CMD_TEST 0x19, subcmd 0x50)
 typedef enum {
     PICO_CMD_NONE              = 0x0,
     PICO_CMD_GOTO_ROOT         = 0x1,
@@ -39,10 +39,11 @@ typedef enum {
     PICO_EXT_GET_BG          = 4, // arg 8
     PICO_EXT_OVERCLOCK       = 5, // arg 10 (off) / 11 (on)
     PICO_EXT_HARD_RESET      = 6, // arg 13 -> RP2040 pulses PS1 Pin::RESET for clean Full Boot
-    PICO_EXT_GET_SYSINFO     = 7  // arg 14 -> RP2040 fills SYS1 telemetry at PICO_LBA_SYSINFO
+    PICO_EXT_GET_SYSINFO     = 7, // arg 14 -> RP2040 fills SYS1 telemetry at PICO_LBA_SYSINFO
+    PICO_EXT_SAVE_CFG        = 8  // arg 16/17 -> PicoMenu persist config hook
 } PicoExtendedCmd;
 
-// Exact RC5 virtual LBAs (drive sector = 4650 + LBA)
+// Exact PM virtual LBAs (drive sector = 4650 + LBA)
 #define PICO_LBA_LISTING      100 // sector 4750 ("LST1")
 #define PICO_LBA_CFG          150 // sector 4800 ("CFG1" / "DEAD")
 #define PICO_LBA_SYSINFO      160 // sector 4810 ("SYS1" RP2040 telemetry)

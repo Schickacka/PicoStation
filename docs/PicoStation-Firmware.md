@@ -17,17 +17,17 @@ O RP2040 opera a `271.2 MHz` dividindo o trabalho de forma determinística entre
   - Monitora os botões físicos de **Reset** (toque curto = reset do jogo atual; segurar >1 s = volta ao PicoMenu) e **Tampa (`DOOR`)** (troca de disco em jogos multi-CD).
 - **Core 1 (Leitura SD, decodificação e streaming I2S):**
   - Mantém o **cache de 32 setores (`CACHED_SECS = 32`)** para jogos PS1, com busca rápida O(1) (`FatFS CLMT` tanto em **FAT32** quanto em arquivos contíguos **exFAT `NoFatChain`**).
-  - Gerencia abertura *lazy* de faixas em jogos multi-trilha (ex.: *Tomb Raider* com 57 faixas monta em milissegundos).
+  - Gerencia abertura *lazy* de faixas em jogos multi-trilha (ex.: jogos CDDA com dezenas de faixas montam em milissegundos).
   - Injeta a assinatura de região **ModChip (`SCEX`)** por máquina de estado dedicada no **PIO1** (zero jitter mesmo sob carga de SD).
   - Alimenta o barramento **I2S** do PlayStation 1 via **DMA** em sincronia com `LRCK` e `BCLK`.
   - Quando o **PicoPlayer** está ativo, reutiliza os setores ociosos do cache (`~141 KB`) como arena determinística (zero fragmentação de heap) e decodifica **MP3 (`libhelix-mp3` em SRAM)** ou **WAV PCM** em tempo real.
-  - Disponibiliza telemetria em tempo real ao **PicoMenu** (`EXTENDED_GET_SYSINFO`): versão do firmware, placa-mãe alvo, status de overclock, região SCEX, clock real do RP2040 (MHz), uso real de RAM e Flash, temperatura interna via sensor `ADC4` (°C) e sistema de arquivos/ocupação do cartão microSD (`FAT16`/`FAT32`/`exFAT`).
+  - Disponibiliza telemetria em tempo real ao **PicoMenu** (`EXTENDED_GET_SYSINFO`): versão do firmware, placa-mãe alvo, status de overclock, região SCEX, clock real do RP2040 (MHz), uso real de RAM e Flash, temperatura interna via sensor `ADC4` (°C) e sistema de arquivos/ocupação do cartão microSD (`FAT16`/`FAT32`/`exFAT`), além de persistência atômica de `SD:/config.ini` via `EXTENDED_SAVE_CFG` (`config.tmp` → `f_sync` → `f_rename`).
 
 ---
 
 ## Como escolher entre as 16 variantes `.uf2`
 
-Cada release traz 16 arquivos `.uf2` pré-compilados, organizados em duas pastas (`PU8/` e `PU18/`):
+Cada release disponibiliza um arquivo compactado (`PicoStation_Release_2.4_Firmwares.zip`) contendo os **16 arquivos `.uf2`**, organizados em duas pastas (`PU8/` e `PU18/`), além do bootloader SD opcional `bootloaderpicostation.uf2` (licença `0BSD`):
 
 | Parâmetro | Opções | Explicação |
 |---|---|---|
@@ -35,7 +35,7 @@ Cada release traz 16 arquivos `.uf2` pré-compilados, organizados em duas pastas
 | **Overclock do Mechacon** | *(padrão)* / `_OC` | Use `_OC` **somente** se você tiver feito a modificação de clock do Mechacon ligada ao `GPIO 3`. Se não instalou esse fio, use a versão **sem `_OC`**. |
 | **Região (`SCEX`)** | `SCEA`, `SCEE`, `SCEI`, `Generic` | Deve corresponder à **região da BIOS do seu console**:<br>• `SCEA` = NTSC-U (América)<br>• `SCEE` = PAL (Europa)<br>• `SCEI` = NTSC-J (Japão)<br>• `Generic` = envia todas as regiões (ideal se não souber qual BIOS está instalada). |
 
-> **Dica:** para consoles com BIOS Japonesa (`SCEI`), escolher a variante regional (`_SCEI`) acelera a autenticação do disco em relação à `Generic`.
+> **Licenças regionais e estabilidade USB:** a partir da **Release 2.4**, todos os `.uf2` são compilados com `PICO_FLASH_SPI_CLKDIV=4` no `boot2` para inicializar de forma estável mesmo gravados direto via USB em `PU-8` e `PU-18`. As variantes `SCEA` e `SCEE` embutem as telas de licença regionais autênticas (`LICENSEA.DAT` / `LICENSEE.DAT`), enquanto `SCEI` e `Generic` utilizam `LICENSEJ.DAT` por compatibilidade com BIOS japonesas.
 
 ---
 
@@ -45,18 +45,23 @@ Cada release traz 16 arquivos `.uf2` pré-compilados, organizados em duas pastas
 1. Desligue o PlayStation 1 da tomada.
 2. Segure o botão **`BOOTSEL`** do Raspberry Pi Pico e conecte o cabo USB no computador.
 3. Solte o botão: aparecerá uma unidade removível chamada **`RPI-RP2`**.
-4. Copie o arquivo `.uf2` escolhido para dentro de **`RPI-RP2`**.
+4. Copie o arquivo `.uf2` escolhido (ou o `bootloaderpicostation.uf2` caso queira atualizar futuros firmwares pelo cartão SD) para dentro de **`RPI-RP2`**.
 5. O Pico reinicia automaticamente e o firmware já está gravado!
 
 ### Método 2 — Entrar em Bootloader pelo próprio PicoMenu
-1. Na tela raiz do **PicoMenu**, aperte **`SELECT`** para abrir os **Créditos**.
+1. Na tela raiz do **PicoMenu**, aperte **`SELECT`** para abrir **Informações**.
 2. Aperte **`L1 + R1`** para colocar o RP2040 em modo **Bootloader (`RPI-RP2`)** sem precisar abrir o console para apertar o botão físico `BOOTSEL` (basta ter acesso ao cabo USB).
+
+### Método 3 — Atualização automática via cartão SD (`SD:/UPDATE/`)
+1. Grave o **`bootloaderpicostation.uf2`** (incluso na Release, baseado em `pico-sdcard-bootloader` sob licença `0BSD`) **uma única vez** via USB (`BOOTSEL`).
+2. Sempre que sair uma nova versão, copie apenas o arquivo `.uf2` do seu modelo para a pasta **`SD:/UPDATE/`** no cartão microSD e ligue o console.
+3. O bootloader valida a imagem, atualiza o firmware em ~2 segundos, apaga o `.uf2` de `UPDATE/` e reinicia direto no PicoMenu.
 
 ---
 
 ## Recomendações elétricas, soldagem e microSD
 
-- **Cartão microSD:** prefira cartões originais de marca confiável (**SanDisk Ultra/Extreme**, **Samsung EVO/PRO**, **Kingston Canvas**), formatados em **FAT32** ou **exFAT** (cluster `32 KB` ou `64 KB`).
+- **Cartão microSD:** prefira cartões originais de marca confiável (**SanDisk Ultra/Extreme**, **Samsung EVO/PRO**, **Kingston Canvas**), formatados em **MBR + alinhamento 4 MiB + FAT32 (`32 KB` de cluster, ou `64 KB` ≥ 128 GB)** — o botão **Formatar SD** do **PicoManager 2.4** faz isso automaticamente.
 - **Comprimento dos fios:** mantenha todos os fios os mais curtos possível — especialmente `BCLK`, `LRCK`, `DATA`, sinais SPI do leitor microSD e `GPIO 3` (`MECHACON_CLK`).
 - **Bitola:** `28–30 AWG` para linhas de sinal e `24–26 AWG` para alimentação (`3.3V` e `GND`), com aterramento sólido próximo à placa.
 - **Módulo microSD:** use leitor passivo de **3.3V direto** (sem regulador 5V→3.3V nem conversor de nível em série).
@@ -72,12 +77,10 @@ Cada release traz 16 arquivos `.uf2` pré-compilados, organizados em duas pastas
 - [Raspberry Pi Pico SDK 2.1.1](https://github.com/raspberrypi/pico-sdk)
 
 ### Compilação da matriz completa (16 `.uf2`)
-```sh
-git submodule update --init --recursive
-./tools/build_release_matrix.sh Release_2.3
-```
-Os 16 arquivos `.uf2` serão gerados em `releases/Release_2.3/PU8/` e `releases/Release_2.3/PU18/`.
+Configure o CMake para cada combinação de `PICOSTATION_MAINBOARD` (`PU8`/`PU18`), `PICOSTATION_OVERCLOCK` (`OFF`/`ON`), `PICOSTATION_SCEX_REGION` (`0`..`3`) e `PICOSTATION_MENU_BIN` (`picostation-menu-scea.bin`, `picostation-menu-scee.bin`, `picostation-menu.bin`), gerando os 16 `.uf2` em `releases/Release_2.4/PU8/` e `releases/Release_2.4/PU18/`.
 
 ---
+
+Subrevisões PU-18: `docs/PU-18-SUBREVISIONS.md`. Comparativo PU8/PU18: `docs/MOTHERBOARDS-PU8-PU18.md`.
 
 [← Voltar ao Índice da Wiki](README.md) | [Próximo: PicoMenu →](PicoMenu.md)

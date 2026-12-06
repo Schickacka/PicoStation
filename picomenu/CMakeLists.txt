@@ -39,12 +39,16 @@ add_executable(
     ${PROJECT_NAME}
     src/gpu.c
     src/main.c
-    src/rc5_lang.c
-    src/rc5_config.c
-    src/rc5_ui.c
-    src/rc5_cheats.c
-    src/rc5_boot.c
-    src/rc5_sysinfo.c
+    src/pm_lang.c
+    src/pm_config.c
+    src/pm_ui.c
+    src/pm_cheats.c
+    src/pm_boot.c
+    src/pm_sysinfo.c
+    src/pm_settings.c
+    src/pm_memcard.c
+    src/pm_memcard_core.c
+    src/pm_crc32.c
     src/picoplayer/pu20_skin.c
     src/picoplayer/pp_iso_scan.c
     src/picoplayer/pp_mdec.c
@@ -65,12 +69,12 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     "${PROJECT_SOURCE_DIR}/src/picoplayer"
 )
 
-# Embed RC5 8bpp Latin-1 13px font, 4bpp logo, cheat engine hook, and SPU VAG SFX
-addBinaryFile(${PROJECT_NAME} rc5FontTexture     "${PROJECT_SOURCE_DIR}/assets/rc5/rc5_font_tex.dat")
-addBinaryFile(${PROJECT_NAME} rc5FontPalette     "${PROJECT_SOURCE_DIR}/assets/rc5/rc5_font_pal.dat")
-addBinaryFile(${PROJECT_NAME} rc5LogoTexture     "${PROJECT_SOURCE_DIR}/assets/rc5/rc5_logo_tex.dat")
-addBinaryFile(${PROJECT_NAME} rc5LogoPalette     "${PROJECT_SOURCE_DIR}/assets/rc5/rc5_logo_pal.dat")
-addBinaryFile(${PROJECT_NAME} rc5CheatEngineBlob "${PROJECT_SOURCE_DIR}/assets/rc5/rc5_cheat_engine.dat")
+# Embed PM 8bpp Latin-1 13px font, 4bpp logo, cheat engine hook, and SPU VAG SFX
+addBinaryFile(${PROJECT_NAME} pmFontTexture     "${PROJECT_SOURCE_DIR}/assets/pm/pm_font_tex.dat")
+addBinaryFile(${PROJECT_NAME} pmFontPalette     "${PROJECT_SOURCE_DIR}/assets/pm/pm_font_pal.dat")
+addBinaryFile(${PROJECT_NAME} pmLogoTexture     "${PROJECT_SOURCE_DIR}/assets/pm/pm_logo_tex.dat")
+addBinaryFile(${PROJECT_NAME} pmLogoPalette     "${PROJECT_SOURCE_DIR}/assets/pm/pm_logo_pal.dat")
+addBinaryFile(${PROJECT_NAME} pmCheatEngineBlob "${PROJECT_SOURCE_DIR}/assets/pm/pm_cheat_engine.dat")
 addBinaryFile(${PROJECT_NAME} click_sfx          "${PROJECT_SOURCE_DIR}/assets/click.vag")
 addBinaryFile(${PROJECT_NAME} slide_sfx          "${PROJECT_SOURCE_DIR}/assets/slide.vag")
 

@@ -14,7 +14,7 @@
 #include "picoplayer.h"
 #include "pp_iso_scan.h"
 #include "pp_mdec.h"
-#include "rc5_proto.h"
+#include "pm_proto.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -26,8 +26,8 @@
 #include "controller.h"
 #include "file_manager.h"
 #include "gpu.h"
-#include "rc5_config.h"
-#include "rc5_ui.h"
+#include "pm_config.h"
+#include "pm_ui.h"
 
 #include "ps1/cdrom.h"
 #include "ps1/gpucmd.h"
@@ -1342,7 +1342,7 @@ static void ppSolid(DMAChain *chain, int x, int y, int w, int h, Pu20Rgb c) {
     rgb.r = c.r;
     rgb.g = c.g;
     rgb.b = c.b;
-    rc5DrawSolidRect(chain, x, y, w, h, rgb);
+    pmDrawSolidRect(chain, x, y, w, h, rgb);
 }
 
 static int ppTrackClut(int track) {
@@ -1367,7 +1367,7 @@ static int ppGridTrack(int index) {
 
 static void ppCentered(DMAChain *chain, const TextureInfo *font, int cx,
                        int y, const char *text, Pu20Rgb color) {
-    int width = rc5MeasureString(text);
+    int width = pmMeasureString(text);
     int x     = cx - width / 2;
 
     pu20DrawTextShadow(chain, font, x, y, text, 640, color);
@@ -3964,11 +3964,11 @@ static void ppPopulateVideoCatalog(void) {
     s_pp.focus        = (s_videoCount > 0) ? PP_FOCUS_GRID : PP_FOCUS_MENU;
 }
 
-extern void rc5DrawLoadingProgress(const char *title, int current, int total, int found);
-extern DMAChain *rc5GetScratchChain(void);
+extern void pmDrawLoadingProgress(const char *title, int current, int total, int found);
+extern DMAChain *pmGetScratchChain(void);
 
 static void ppScanProgressMenuCb(int probed, int total, int found) {
-    rc5DrawLoadingProgress("PicoPlayer", probed, total, found);
+    pmDrawLoadingProgress("PicoPlayer", probed, total, found);
 }
 
 static void ppScanProgressPlayerCb(int probed, int total, int found) {
@@ -3976,7 +3976,7 @@ static void ppScanProgressPlayerCb(int probed, int total, int found) {
      * (111,161,238,126) with unlockFB=true using main's scratch DMAChain.
      * Only draw the outer panel once (probed==0 || total==0); subsequent ticks
      * update ONLY the bar fill + counter row on VBlank -> ZERO flicker! */
-    DMAChain *ch = rc5GetScratchChain();
+    DMAChain *ch = pmGetScratchChain();
     if (!ch) return;
     waitForDMADone();
     waitForGP0Ready();
@@ -4219,7 +4219,7 @@ static void ppOpenMediaBrowser(void) {
     ppUnmountToMenuMode();
 
     s_browserDepth = 0;
-    uint16_t cnt = rc5LoadDirectoryListing(PICO_CMD_GOTO_ROOT, 0);
+    uint16_t cnt = pmLoadDirectoryListing(PICO_CMD_GOTO_ROOT, 0);
     s_pp.videoMode   = false;
     s_pp.browserMode = true;
     s_pp.playing     = false;
@@ -4244,7 +4244,7 @@ static void ppBrowserActivate(int itemIdx) {
     } else if (type == 1u) {
         /* Enter subdirectory */
         if (s_browserDepth < 16u) s_browserDepth++;
-        uint16_t cnt = rc5LoadDirectoryListing(PICO_CMD_GOTO_DIRECTORY, raw);
+        uint16_t cnt = pmLoadDirectoryListing(PICO_CMD_GOTO_DIRECTORY, raw);
         ppPopulateBrowserFromFileManager(cnt);
         s_vis.bgDirty = true;
     } else {
@@ -4260,7 +4260,7 @@ static void ppBrowserBack(void) {
     if (!s_pp.browserMode) return;
     if (s_browserDepth > 0u) {
         s_browserDepth--;
-        uint16_t cnt = rc5LoadDirectoryListing(PICO_CMD_GOTO_PARENT, 0);
+        uint16_t cnt = pmLoadDirectoryListing(PICO_CMD_GOTO_PARENT, 0);
         ppPopulateBrowserFromFileManager(cnt);
         s_vis.bgDirty = true;
     } else {

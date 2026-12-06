@@ -51,7 +51,7 @@
 #endif
 
 void initControllerBus(void) {
-     // Match official RC5 FUN_8001c39c (250000 bps, 8 data bits, DSR IRQ enabled)
+     // Match official PM FUN_8001c39c (250000 bps, 8 data bits, DSR IRQ enabled)
      // without SIO_CTRL_RESET so /DTR and /SCK never glitch on menu entry, then
      // drain any stale RX bytes and clear SIO0 + INTC IRQ latches in order.
      SIO_MODE(0) = 0
@@ -76,7 +76,7 @@ bool waitForAcknowledge(int timeout) {
      // interface to the interrupt controller.
      for (; timeout > 0; timeout -= 10) {
          if (IRQ_STAT & (1 << IRQ_SIO0)) {
-             // Exact RC5 FUN_8001c400 order: acknowledge SIO0 FIRST so DSR IRQ
+             // Exact PM FUN_8001c400 order: acknowledge SIO0 FIRST so DSR IRQ
              // deasserts, THEN clear IRQ_STAT so it cannot immediately re-latch!
              SIO_CTRL(0) |= SIO_CTRL_ACKNOWLEDGE;
              IRQ_STAT     = ~(1 << IRQ_SIO0);
@@ -215,7 +215,7 @@ bool waitForAcknowledge(int timeout) {
      return buttons;
 }
 
-// Poll both Port 0 and Port 1 (matching RC5 FUN_8001c80c: Digital, DualShock, NeGcon, Mouse)
+// Poll both Port 0 and Port 1 (matching PM FUN_8001c80c: Digital, DualShock, NeGcon, Mouse)
 uint16_t getButtons(uint16_t openMask, uint16_t backMask) {
     static uint16_t s_lastPortButtons[2] = { 0, 0 };
     static uint8_t  s_missCount[2] = { 0, 0 };
@@ -285,7 +285,7 @@ uint16_t getButtons(uint16_t openMask, uint16_t backMask) {
 void sendPacketNoAcknowledge(
     DeviceAddress address, const uint8_t *request, int reqLength
 ) {
-    // Exact RC5 FUN_8001cda8 timing (60 us/byte, DTR pre/post 10 us, DTR 150 us)
+    // Exact PM FUN_8001cda8 timing (60 us/byte, DTR pre/post 10 us, DTR 150 us)
     // for 100% compatibility with OWMC, MemCard PRO, MemCard PRO 2, and SD2PSX!
     bool reenable = disableInterrupts();
 
@@ -364,7 +364,7 @@ void sendGameID(const char *str, uint8_t card) {
     size_t  strLen = strlen(str);
     if (strLen > 59) strLen = 59;
 
-    // Exact RC5 FUN_8001cef0 wire format:
+    // Exact PM FUN_8001cef0 wire format:
     //   [0x21, 0x00, strlen(str)+1, str..., '\0'] sent unconditionally to Port 0 & Port 1!
     request[0] = CMD_GAME_ID_SEND; // 0x21
     request[1] = 0x00;

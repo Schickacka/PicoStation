@@ -26,6 +26,7 @@ enum class FileListingStates {
     GET_BG,
     GET_CHEAT,
     GET_SYSINFO,
+    SAVE_CFG,
     PP_SCAN_SD,
     PP_MOUNT_SD,
     PP_EXIT,
@@ -69,6 +70,10 @@ struct PWMSettings {
 extern pseudoatomic<bool> g_coreReady[2];
 extern volatile bool g_ioQuiesce;
 extern volatile bool g_ioIdleAck;
+
+extern volatile uint8_t g_saveCfgBuf[512];
+extern volatile uint32_t g_saveCfgLen;
+extern volatile bool g_savingCfg;
 
 extern unsigned int g_soctOffset;
 extern unsigned int g_subqOffset;

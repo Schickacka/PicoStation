@@ -117,7 +117,7 @@
 	 info->v      = (uint8_t)  (y % 256);
 	 info->width  = (uint16_t) width;
 	 info->height = (uint16_t) height;
-	 GPU_GP0      = 0x01000000u; // Flush GPU texture cache (matches RC5 FUN_8001077c)
+	 GPU_GP0      = 0x01000000u; // Flush GPU texture cache (matches PM FUN_8001077c)
  }
  
  void uploadIndexedTexture(
@@ -144,6 +144,6 @@
 	 info->v      = (uint8_t)  (y % 256);
 	 info->width  = (uint16_t) width;
 	 info->height = (uint16_t) height;
-	 GPU_GP0      = 0x01000000u; // Flush GPU texture cache (matches RC5 FUN_8001077c)
+	 GPU_GP0      = 0x01000000u; // Flush GPU texture cache (matches PM FUN_8001077c)
  }
  

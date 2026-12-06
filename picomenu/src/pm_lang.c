@@ -1,6 +1,6 @@
-#include "rc5_lang.h"
+#include "pm_lang.h"
 
-// Note: strings use Latin-1 hex escapes so accented characters match rc5FontSprites exactly:
+// Note: strings use Latin-1 hex escapes so accented characters match pmFontSprites exactly:
 //   \xe0=à  \xe1=á  \xe2=â  \xe3=ã  \xe7=ç  \xe9=é  \xea=ê  \xed=í  \xf3=ó  \xf4=ô  \xf5=õ  \xfa=ú
 //   \xd6=Ö  \xfc=ü  \x8c=SELECT  \x96=START  \x97=L2  \x98=R2
 
@@ -174,7 +174,7 @@ static const MenuStrings s_langIt = {
     .exitToBios      = "Exit to BIOS"
 };
 
-// 100% translated PT-BR (lang=8 in official RC5 config.ini) — translates every string RC5 left in English!
+// 100% translated PT-BR (lang=8 in official PM config.ini) — translates every string PM left in English!
 static const MenuStrings s_langPtBr = {
     .loading         = "Aguarde, carregando...",
     .of              = "de",
@@ -209,16 +209,20 @@ static const MenuStrings s_langPtBr = {
     .exitToBios      = "Saindo para a BIOS"
 };
 
+static int s_langId = 8;
 const MenuStrings *g_lang = &s_langPtBr; // Default PT-BR (overridden by config.ini lang=0..10 if set)
 
-void rc5LangSelect(int langId) {
+void pmLangSelect(int langId) {
+    s_langId = langId;
     switch (langId) {
         case 0:  g_lang = &s_langEn;   break;
         case 1:  g_lang = &s_langDe;   break;
         case 2:  g_lang = &s_langEs;   break;
         case 3:  g_lang = &s_langFr;   break;
         case 5:  g_lang = &s_langIt;   break;
-        case 8:  g_lang = &s_langPtBr; break; // Official RC5 Portuguese (BR) ID!
-        default: g_lang = &s_langPtBr; break;
+        case 8:  g_lang = &s_langPtBr; break; // Official PM Portuguese (BR) ID!
+        default: g_lang = &s_langPtBr; s_langId = 8; break;
     }
 }
+
+int pmLangCurrent(void) { return s_langId; }

@@ -1,15 +1,15 @@
-#include "rc5_cheats.h"
-#include "rc5_config.h"
-#include "rc5_lang.h"
-#include "rc5_proto.h"
-#include "rc5_ui.h"
+#include "pm_cheats.h"
+#include "pm_config.h"
+#include "pm_lang.h"
+#include "pm_proto.h"
+#include "pm_ui.h"
 #include "controller.h"
 #include "psxproject/cdrom.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-extern const uint8_t rc5CheatEngineBlob[];
+extern const uint8_t pmCheatEngineBlob[];
 
 #define MAX_CHEATS      128
 #define MAX_CHEAT_CODES 256
@@ -99,7 +99,7 @@ static void parseCheatFile(char *text) {
                 it->name[sizeof(it->name) - 1] = '\0';
                 it->firstCode = (uint8_t)s_codeCount;
                 it->numCodes  = 0;
-                it->enabled   = 1; // Match official RC5: all cheats start enabled by default
+                it->enabled   = 1; // Match official PM: all cheats start enabled by default
             } else if (s_itemCount > 0 && s_codeCount < MAX_CHEAT_CODES && len >= 12) {
                 uint32_t wAddr = parseHexStr(line, 8);
                 const char *valStr = line + 8;
@@ -152,7 +152,7 @@ static void parseCheatFile(char *text) {
     }
 }
 
-void rc5CheatsReset(void) {
+void pmCheatsReset(void) {
     s_itemCount = 0;
     s_codeCount = 0;
     s_d5Trigger = 0;
@@ -162,7 +162,7 @@ void rc5CheatsReset(void) {
     s_holdCnt   = 0;
 }
 
-bool rc5CheatsHasEnabled(void) {
+bool pmCheatsHasEnabled(void) {
     if (!s_items) return false;
     for (int i = 0; i < s_itemCount; i++) {
         if (s_items[i].enabled && s_items[i].numCodes > 0) return true;
@@ -170,9 +170,9 @@ bool rc5CheatsHasEnabled(void) {
     return false;
 }
 
-// Exact RC5 cheat engine installer (FUN_8001697c + FUN_8001fb50)
-void rc5CheatsInstallToRam(void) {
-    if (!rc5CheatsHasEnabled() || s_engineInstalled) return;
+// Exact PM cheat engine installer (FUN_8001697c + FUN_8001fb50)
+void pmCheatsInstallToRam(void) {
+    if (!pmCheatsHasEnabled() || s_engineInstalled) return;
 
     // Clear 0x8000C400..0x8000CFFF table
     uint8_t *tableBase = (uint8_t *)0x8000C400u;
@@ -209,8 +209,8 @@ void rc5CheatsInstallToRam(void) {
         }
     }
 
-    // Copy 924-byte RC5 GameShark hook blob to 0x8000C000 and chain into BIOS VBlank hook
-    memcpy((void *)0x8000C000u, rc5CheatEngineBlob, 0x39C);
+    // Copy 924-byte PM GameShark hook blob to 0x8000C000 and chain into BIOS VBlank hook
+    memcpy((void *)0x8000C000u, pmCheatEngineBlob, 0x39C);
     uint32_t b4 = *(volatile uint32_t *)0x800000B4u;
     uint32_t tablePtr = (*(volatile uint32_t *)(0x80000000u | ((b4 & 0xFFFFu) + 4u))) & 0xFFFFu;
     volatile uint32_t *hookSlot = (volatile uint32_t *)(0x80000000u | (tablePtr + 0x5Cu));
@@ -222,7 +222,7 @@ void rc5CheatsInstallToRam(void) {
     s_engineInstalled = true;
 }
 
-int rc5CheatsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
+int pmCheatsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
                            uint16_t buttons, uint16_t prevButtons,
                            uint16_t fileIndex, Sound *sfxClick, Sound *sfxSlide) {
     uint16_t pressed = (uint16_t)(~prevButtons & buttons);
@@ -236,20 +236,20 @@ int rc5CheatsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
         s_holdCnt = 0;
     }
 
-    // Modal frame (exact RC5 geometry: 15,25 150x176 outer; 20,30 140x143 inner)
-    rc5DrawBox(chain, 15, 25, 150, 176, true, g_cfg.bg, false);
-    rc5DrawBox(chain, 20, 30, 140, 143, true, g_cfg.filelist, false);
+    // Modal frame (exact PM geometry: 15,25 150x176 outer; 20,30 140x143 inner)
+    pmDrawBox(chain, 15, 25, 150, 176, true, g_cfg.bg, false);
+    pmDrawBox(chain, 20, 30, 140, 143, true, g_cfg.filelist, false);
 
     // Back button closes cheats modal
     if ((!(g_cfg.backMask & buttons)) && (g_cfg.backMask & prevButtons)) {
         sound_playOnChannel(sfxSlide, SFX_VOL, SFX_VOL, 1);
         picoSendCommand(PICO_CMD_NONE, 0);
-        rc5CheatsReset();
+        pmCheatsReset();
         return 1;
     }
 
     if (s_loadState == 0) {
-        rc5PrintString(chain, font, 30, 40, g_lang->loading, 158);
+        pmPrintString(chain, font, 30, 40, g_lang->loading, 158);
         if (!ensureCheatBuffers()) {
             s_loadState = 3;
             return 0;
@@ -262,7 +262,7 @@ int rc5CheatsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
     }
 
     if (s_loadState == 1) {
-        rc5PrintString(chain, font, 30, 40, g_lang->loading, 158);
+        pmPrintString(chain, font, 30, 40, g_lang->loading, 158);
         memset(s_secBuf, 0, sizeof(s_secBuf));
         startCDROMRead(PICO_LBA_CHEAT_BASE + (uint32_t)s_curPart, s_secBuf, 1, 2340, true, true);
         if (!waitingForInt5) {
@@ -293,10 +293,10 @@ int rc5CheatsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
     }
 
     if (s_loadState == 3) {
-        rc5PrintString(chain, font, 24, 40, g_lang->cheatNotFound, 158);
+        pmPrintString(chain, font, 24, 40, g_lang->cheatNotFound, 158);
         char foot[64];
         snprintf(foot, sizeof(foot), "\t\t %c %s", (char)g_cfg.backGlyph, g_lang->back);
-        rc5PrintString(chain, font, 20, 178, foot, 160);
+        pmPrintString(chain, font, 20, 178, foot, 160);
         return 0;
     }
 
@@ -335,18 +335,18 @@ int rc5CheatsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
         int idx = start + i;
         int rowY = 30 + i * 13;
         if (idx == s_selected) {
-            rc5DrawSolidRect(chain, 20, rowY, 140, 13, g_cfg.cursor);
+            pmDrawSolidRect(chain, 20, rowY, 140, 13, g_cfg.cursor);
         }
         char line[64];
         snprintf(line, sizeof(line), "%c %s",
                  s_items[idx].enabled ? (char)0x8A : (char)0x8B,
                  s_items[idx].name);
-        rc5PrintString(chain, font, 22, rowY, line, 158);
+        pmPrintString(chain, font, 22, rowY, line, 158);
     }
 
     char help[96];
     snprintf(help, sizeof(help), g_lang->cheatHelpFmt,
              (char)g_cfg.openGlyph, (char)g_cfg.backGlyph, g_lang->back);
-    rc5PrintString(chain, font, 20, 175, help, 165);
+    pmPrintString(chain, font, 20, 175, help, 165);
     return 0;
 }

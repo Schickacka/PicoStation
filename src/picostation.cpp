@@ -47,6 +47,9 @@ volatile int picostation::g_targetPlaybackSpeed = 1;  // core0: r/w
 pseudoatomic<bool> picostation::g_coreReady[2];
 volatile bool picostation::g_ioQuiesce = false;
 volatile bool picostation::g_ioIdleAck = false;
+volatile uint8_t picostation::g_saveCfgBuf[512];
+volatile uint32_t picostation::g_saveCfgLen = 0;
+volatile bool picostation::g_savingCfg = false;
 
 volatile unsigned int picostation::g_audioCtrlMode = audioControlModes::NORMAL;
 volatile bool picostation::g_audioMuted = false;

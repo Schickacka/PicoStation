@@ -54,7 +54,7 @@ void picoplayer_enter_game_video(uint16_t rawFileIndex, const char *gameLabel);
 
 /* Shared SD directory loader implemented in main.c (reused by PicoPlayer's
  * TRIANGLE game/media browser so no listing protocol code is duplicated). */
-uint16_t rc5LoadDirectoryListing(uint8_t cmd, uint16_t arg);
+uint16_t pmLoadDirectoryListing(uint8_t cmd, uint16_t arg);
 
 /*
  * Advances one video frame, handles input and appends the whole PU-20 UI to

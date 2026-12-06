@@ -1,0 +1,507 @@
+#include "pm_settings.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "pm_config.h"
+#include "pm_crc32.h"
+#include "pm_memcard.h"
+#include "pm_sysinfo.h"
+#include "pm_ui.h"
+#include "controller.h"
+#include "gpu.h"
+#include "pm_lang.h"
+#include "pm_proto.h"
+
+/* ---- themes ---- */
+static const RgbColor kThemePs1Fat[5]    = {{0x08,0x08,0x28},{0x31,0x41,0xC5},{0x22,0x26,0x62},{0xFF,0xFF,0xFF},{0x4C,0x5E,0xF0}};
+static const RgbColor kThemePsoneSlim[5] = {{0xDC,0xE0,0xE6},{0x2C,0x64,0xD4},{0xEC,0xF0,0xF6},{0x10,0x18,0x2C},{0x96,0xC4,0xFF}};
+static const RgbColor kThemeMidnight[5]  = {{0x00,0x00,0x00},{0x2A,0x34,0x58},{0x0C,0x0C,0x12},{0xF0,0xF0,0xF0},{0x5A,0x6C,0xFF}};
+
+static RgbColor pmSettingsBaseCursor(void) {
+    if (g_cfg.cursorVMax > 0) {
+        HsvColor baseHsv = g_cfg.cursorHsv;
+        baseHsv.v = g_cfg.cursorVMax;
+        RgbColor out;
+        pmHsvToRgb(&baseHsv, &out);
+        return out;
+    }
+    return g_cfg.cursor;
+}
+
+void pmApplyTheme(uint8_t theme) {
+    const RgbColor *pal = NULL;
+    switch (theme) {
+        case PM_THEME_PSONE_SLIM:      pal = kThemePsoneSlim; break;
+        case PM_THEME_MIDNIGHT_OLED:   pal = kThemeMidnight; break;
+        case PM_THEME_CUSTOM:          pal = NULL; break; /* keep custom colors */
+        default:                        pal = kThemePs1Fat; break;
+    }
+    if (pal) {
+        g_cfg.bg       = pal[0];
+        g_cfg.frame    = pal[1];
+        g_cfg.filelist = pal[2];
+        g_cfg.text     = pal[3];
+        g_cfg.cursor   = pal[4];
+        pmRgbToHsv(&g_cfg.cursor, &g_cfg.cursorHsv);
+        g_cfg.cursorVMax = g_cfg.cursorHsv.v;
+        g_cfg.cursorDir = -1;
+    }
+    g_cfg.theme = theme;
+}
+
+static const uint16_t kScreensaverSecs[5] = {0, 30, 60, 120, 300};
+void pmScreensaverFromIndex(uint8_t idx, uint16_t *secOut) { *secOut = kScreensaverSecs[idx > 4 ? 4 : idx]; }
+uint8_t pmScreensaverToIndex(uint16_t sec) {
+    for (uint8_t i = 0; i < 5; i++) if (kScreensaverSecs[i] == sec) return i;
+    return 2;
+}
+
+/* ---- canonical ini ---- */
+static void putRgb(char *out, int cap, int *n, const char *key, RgbColor c) {
+    *n += snprintf(out + *n, (size_t)(cap - *n), "%s=%02X%02X%02X\n", key, c.r, c.g, c.b);
+}
+int pmCfgCanonicalBody(char *out, int cap) {
+    int n = 0;
+    out[0] = 0;
+    putRgb(out, cap, &n, "background", g_cfg.bg);
+    putRgb(out, cap, &n, "frame", g_cfg.frame);
+    putRgb(out, cap, &n, "filelist", g_cfg.filelist);
+    putRgb(out, cap, &n, "cursor", pmSettingsBaseCursor());
+    putRgb(out, cap, &n, "text", g_cfg.text);
+    n += snprintf(out + n, (size_t)(cap - n), "style=%u\n", g_cfg.style ? 1u : 0u);
+    n += snprintf(out + n, (size_t)(cap - n), "wallpaper=%u\n", g_cfg.wallpaper ? 1u : 0u);
+    n += snprintf(out + n, (size_t)(cap - n), "actopen=%u\n", g_cfg.openMask & BUTTON_MASK_X ? 14u :
+                                                              (g_cfg.openMask & BUTTON_MASK_CIRCLE ? 13u : 14u));
+    n += snprintf(out + n, (size_t)(cap - n), "actback=%u\n", g_cfg.backMask & BUTTON_MASK_CIRCLE ? 13u :
+                                                              (g_cfg.backMask & BUTTON_MASK_X ? 14u : 13u));
+    n += snprintf(out + n, (size_t)(cap - n), "lang=%d\n", pmLangCurrent());
+    n += snprintf(out + n, (size_t)(cap - n), "screensaver=%u\n", (unsigned)g_cfg.screensaverSec);
+    n += snprintf(out + n, (size_t)(cap - n), "theme=%u\n", (unsigned)g_cfg.theme);
+    n += snprintf(out + n, (size_t)(cap - n), "opt_overclock=%u\n", g_cfg.optOverclock ? 1u : 0u);
+    n += snprintf(out + n, (size_t)(cap - n), "opt_edc=%u\n", g_cfg.optEdc ? 1u : 0u);
+    n += snprintf(out + n, (size_t)(cap - n), "opt_bootsector=%u\n", g_cfg.optBootsector ? 1u : 0u);
+    n += snprintf(out + n, (size_t)(cap - n), "save_target=%u\n", (unsigned)g_cfg.saveTarget);
+    if (n > cap) n = cap;
+    return n;
+}
+
+uint32_t pmCfgComputeCrc32(void) {
+    char body[768];
+    int n = pmCfgCanonicalBody(body, (int)sizeof(body));
+    return pmCrc32((const uint8_t *)body, (size_t)n);
+}
+
+int pmCfgToIni(char *out, int cap, uint32_t rev) {
+    int n = pmCfgCanonicalBody(out, cap);
+    uint32_t crc = pmCrc32((const uint8_t *)out, (size_t)n);
+    n += snprintf(out + n, (size_t)(cap - n), "rev=%lu\n", (unsigned long)rev);
+    n += snprintf(out + n, (size_t)(cap - n), "crc32=0x%08lX\n", (unsigned long)crc);
+    if (n > cap) n = cap;
+    return n;
+}
+
+void pmCfgFillPayload(void *payloadOut) {
+    PicoCfgPayload *p = (PicoCfgPayload *)payloadOut;
+    memset(p, 0, sizeof(*p));
+    p->magic = PICO_CFG_MAGIC;
+    p->rev = g_cfg.rev;
+    p->theme = g_cfg.theme;
+    p->style = g_cfg.style ? 1u : 0u;
+    p->wallpaper = g_cfg.wallpaper ? 1u : 0u;
+    p->screensaverIdx = pmScreensaverToIndex(g_cfg.screensaverSec);
+    p->actopen = (g_cfg.openMask & BUTTON_MASK_CIRCLE) ? 13u : 14u;
+    p->actback = (g_cfg.backMask & BUTTON_MASK_X) ? 14u : 13u;
+    p->optOverclock = g_cfg.optOverclock ? 1u : 0u;
+    p->optEdc = g_cfg.optEdc ? 1u : 0u;
+    p->optBootsector = g_cfg.optBootsector ? 1u : 0u;
+    p->saveTarget = g_cfg.saveTarget;
+    p->lang = (uint8_t)pmLangCurrent();
+    p->bg[0]=g_cfg.bg.r; p->bg[1]=g_cfg.bg.g; p->bg[2]=g_cfg.bg.b;
+    p->frame[0]=g_cfg.frame.r; p->frame[1]=g_cfg.frame.g; p->frame[2]=g_cfg.frame.b;
+    p->filelist[0]=g_cfg.filelist.r; p->filelist[1]=g_cfg.filelist.g; p->filelist[2]=g_cfg.filelist.b;
+    p->text[0]=g_cfg.text.r; p->text[1]=g_cfg.text.g; p->text[2]=g_cfg.text.b;
+    { RgbColor bc = pmSettingsBaseCursor(); p->cursor[0]=bc.r; p->cursor[1]=bc.g; p->cursor[2]=bc.b; }
+    memcpy(p->gameId, MC_SAVE_GAMEID, sizeof(p->gameId) < 12 ? sizeof(p->gameId) : 12);
+    /* crc32 matches SD canonical semantics for sync comparison */
+    p->crc32 = pmCfgComputeCrc32();
+    /* memcard payload integrity is checked separately in pm_memcard.c over this struct minus crc32;
+       re-store transport crc here */
+    p->crc32 = pmCrc32((const uint8_t *)p, sizeof(PicoCfgPayload) - sizeof(uint32_t));
+}
+
+static const char *s_lastSaveStatus = NULL;
+
+static void pmSendSaveCfgToSd(const char *ini, int iniLen) {
+    /* stream canonical config.ini (~350 B) as 16-bit LE words, then atomic commit on RP2040 Core 1 */
+    picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)(PICO_EXT_SAVE_CFG << 1));        /* begin */
+    for (int i = 0; i < iniLen; i += 2) {
+        uint8_t lo = (uint8_t)ini[i];
+        uint8_t hi = (uint8_t)((i + 1 < iniLen) ? ini[i + 1] : '\n');
+        picoSendCommand(PICO_CMD_IO_DATA, (uint16_t)(lo | ((uint16_t)hi << 8)));
+    }
+    picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)((PICO_EXT_SAVE_CFG << 1) | 1)); /* commit */
+}
+
+bool pmSettingsSave(void) {
+    uint32_t oldRev = g_cfg.rev;
+    uint32_t newRev = oldRev + 1u;
+
+    if (g_cfg.saveTarget == PM_SAVE_MC) {
+        bool mcPresent = pmMcPresent();
+        if (!mcPresent) {
+            s_lastSaveStatus = "Nenhum Memory Card no Slot 1!";
+            g_cfg.rev = oldRev;
+            return false;
+        }
+        PicoCfgPayload p;
+        g_cfg.rev = newRev;
+        pmCfgFillPayload(&p);
+        p.crc32 = pmCrc32((const uint8_t *)&p, sizeof(PicoCfgPayload) - sizeof(uint32_t));
+        bool mcOk = pmMcWriteSave(&p);
+        if (!mcOk) {
+            s_lastSaveStatus = "Erro ao gravar Memory Card!";
+            g_cfg.rev = oldRev;
+            return false;
+        }
+        /* Persist save_target=1 in SD:/config.ini so next boot knows to load from MC. */
+        if (pmSysInfoIsSdPresent()) {
+            char ini[1024];
+            int iniLen = pmCfgToIni(ini, (int)sizeof(ini), newRev);
+            pmSendSaveCfgToSd(ini, iniLen);
+        }
+        g_cfg.rev = newRev;
+        g_cfg.crc32 = pmCfgComputeCrc32();
+        s_lastSaveStatus = "Configura\xe7\xf5""es salvas!";
+        return true;
+    }
+
+    /* PM_SAVE_SD */
+    if (!pmSysInfoIsSdPresent()) {
+        s_lastSaveStatus = "Sem cart\xe3""o SD!";
+        g_cfg.rev = oldRev;
+        return false;
+    }
+    g_cfg.saveTarget = PM_SAVE_SD;
+    char ini[1024];
+    int iniLen = pmCfgToIni(ini, (int)sizeof(ini), newRev);
+    pmSendSaveCfgToSd(ini, iniLen);
+    g_cfg.rev = newRev;
+    g_cfg.crc32 = pmCfgComputeCrc32();
+    s_lastSaveStatus = "Configura\xe7\xf5""es salvas!";
+    return true;
+}
+
+/* ---- Settings screen ---- */
+#define SETTINGS_W 300
+#define SETTINGS_H 204
+
+static const char *kThemeNames[4] = {"PS1 Fat", "PSone Slim", "Midnight/OLED", "Personalizado"};
+static const char *kSaveNames[2]  = {"SD (config.ini)", "Memory Card (Slot 1)"};
+static const char *kSsNames[5]    = {"Desligado (0)", "30s", "60s", "120s", "300s"};
+
+static void pmSettingsCopyCustomColors(RgbColor dst[5], const MenuConfig *src) {
+    dst[0] = src->bg; dst[1] = src->frame; dst[2] = src->filelist; dst[3] = src->text; dst[4] = src->cursor;
+}
+
+bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
+                              uint16_t buttons, uint16_t prevButtons,
+                              void (*sfxClick)(void), void (*sfxSlide)(void)) {
+    uint16_t pressed = (uint16_t)(~prevButtons & buttons);
+    static int sel = 0;
+    static bool init = false;
+    static bool s_dirty = false;
+    static bool s_confirmExit = false;
+    static int  s_confirmSel = 0;
+    static bool s_ignoreBackUntilRelease = false;
+    static MenuConfig s_snap;
+    static RgbColor s_customPal[5];
+    static const char *s_statusMsg = NULL;
+    static bool s_pendingSave = false;
+    static bool s_pendingExitAfterSave = false;
+
+    if (!init) {
+        sel = 0;
+        s_dirty = false;
+        s_confirmExit = false;
+        s_confirmSel = 0;
+        s_ignoreBackUntilRelease = false;
+        if (!pmSysInfoIsSdPresent()) {
+            g_cfg.saveTarget = PM_SAVE_MC;
+        }
+        s_snap = g_cfg;
+        s_snap.cursor = pmSettingsBaseCursor();
+        pmSettingsCopyCustomColors(s_customPal, &s_snap);
+        s_statusMsg = NULL;
+        s_pendingSave = false;
+        s_pendingExitAfterSave = false;
+        init = true;
+    }
+
+    if (s_pendingSave) {
+        s_pendingSave = false;
+        bool savedOk = pmSettingsSave();
+        s_statusMsg = s_lastSaveStatus ? s_lastSaveStatus
+                                       : (savedOk ? "Configura\xe7\xf5""es salvas!" : "Erro ao gravar Memory Card!");
+        if (savedOk) {
+            s_snap = g_cfg;
+            s_snap.cursor = pmSettingsBaseCursor();
+            s_dirty = false;
+            if (s_pendingExitAfterSave) {
+                s_pendingExitAfterSave = false;
+                init = false;
+                return false;
+            }
+        } else {
+            s_pendingExitAfterSave = false;
+        }
+    }
+
+    bool wallpaperOpt = g_cfg.wallpaperAvailable;
+    bool showOc = pmSysInfoIsOverclockBuild();
+
+    /* Dynamic row indices:
+     * theme, style, [wallpaper], screensaver, btn, [overclock], edc, bootsector, save_target, save, back */
+    int r = 0;
+    int idxTheme = r++;
+    int idxStyle = r++;
+    int idxWall  = wallpaperOpt ? r++ : -1;
+    int idxSs    = r++;
+    int idxBtn   = r++;
+    int idxOc    = showOc ? r++ : -1;
+    int idxEdc   = r++;
+    int idxBs    = r++;
+    int idxSaveTarget = r++;
+    int idxSave  = r++;
+    int idxBack  = r++;
+    int rowCount = r;
+
+    if (sel >= rowCount) sel = rowCount - 1;
+    if (sel < 0) sel = 0;
+
+    int boxX = 10, boxY = 18;
+    pmDrawBox(chain, boxX, boxY, SETTINGS_W, SETTINGS_H, true, g_cfg.filelist, false);
+    pmPrintString(chain, font, boxX + 6, boxY + 4, "Configura\xe7\xf5""es / Settings", boxX + SETTINGS_W - 4);
+
+    if (s_ignoreBackUntilRelease) {
+        if ((buttons & g_cfg.backMask) == 0u) {
+            s_ignoreBackUntilRelease = false;
+        }
+    }
+    bool openPressed = (pressed & g_cfg.openMask) != 0;
+    bool backPressed = !s_ignoreBackUntilRelease &&
+                       ((g_cfg.backMask & buttons) == 0u) && ((g_cfg.backMask & prevButtons) != 0u);
+
+    if (s_confirmExit) {
+        if (pressed & BUTTON_MASK_DOWN) {
+            s_confirmSel = (s_confirmSel + 1) % 3;
+            if (sfxClick) sfxClick();
+        } else if (pressed & BUTTON_MASK_UP) {
+            s_confirmSel = (s_confirmSel > 0) ? s_confirmSel - 1 : 2;
+            if (sfxClick) sfxClick();
+        } else if (backPressed) {
+            if (sfxSlide) sfxSlide();
+            s_confirmExit = false;
+        } else if (openPressed) {
+            if (sfxSlide) sfxSlide();
+            if (s_confirmSel == 0) {
+                s_confirmExit = false;
+                s_statusMsg = "Salvando...";
+                s_pendingSave = true;
+                s_pendingExitAfterSave = true;
+            } else if (s_confirmSel == 1) {
+                g_cfg = s_snap;
+                pmRgbToHsv(&g_cfg.cursor, &g_cfg.cursorHsv);
+                g_cfg.cursorVMax = g_cfg.cursorHsv.v;
+                g_cfg.cursorDir = -1;
+                s_dirty = false;
+                init = false;
+                return false;
+            } else {
+                s_confirmExit = false;
+            }
+        }
+    } else {
+        /* input */
+        if (pressed & BUTTON_MASK_DOWN) { sel = (sel + 1) % rowCount; if (sfxClick) sfxClick(); }
+        else if (pressed & BUTTON_MASK_UP) { sel = (sel > 0) ? sel - 1 : rowCount - 1; if (sfxClick) sfxClick(); }
+
+        if (backPressed) {
+            if (sfxSlide) sfxSlide();
+            if (s_dirty) {
+                s_confirmExit = true;
+                s_confirmSel = 0;
+            } else {
+                init = false;
+                return false;
+            }
+        } else if (openPressed || (pressed & BUTTON_MASK_RIGHT) || (pressed & BUTTON_MASK_LEFT)) {
+            int dir = (pressed & BUTTON_MASK_LEFT) ? -1 : 1;
+            bool changed = false;
+            if (sel == idxTheme) {
+                if (g_cfg.theme == PM_THEME_CUSTOM) pmSettingsCopyCustomColors(s_customPal, &g_cfg);
+                int t = (int)g_cfg.theme + dir; if (t < 0) t = 3; if (t > 3) t = 0;
+                if (t == PM_THEME_CUSTOM) {
+                    g_cfg.bg = s_customPal[0]; g_cfg.frame = s_customPal[1];
+                    g_cfg.filelist = s_customPal[2]; g_cfg.text = s_customPal[3]; g_cfg.cursor = s_customPal[4];
+                    pmRgbToHsv(&g_cfg.cursor, &g_cfg.cursorHsv);
+                    g_cfg.cursorVMax = g_cfg.cursorHsv.v; g_cfg.cursorDir = -1;
+                }
+                pmApplyTheme((uint8_t)t);
+                changed = true;
+            } else if (sel == idxStyle) {
+                g_cfg.style = g_cfg.style ? 0u : 1u;
+                changed = true;
+            } else if (wallpaperOpt && sel == idxWall) {
+                g_cfg.wallpaper = !g_cfg.wallpaper;
+                if (g_cfg.wallpaper && !g_cfg.hasWallpaperTex) {
+                    waitForDMADone();
+                    waitForGP0Ready();
+                    pmWallpaperLoad();
+                }
+                changed = true;
+            } else if (sel == idxSs) {
+                uint8_t i = pmScreensaverToIndex(g_cfg.screensaverSec);
+                i = (uint8_t)((i + dir + 5) % 5);
+                pmScreensaverFromIndex(i, &g_cfg.screensaverSec);
+                changed = true;
+            } else if (sel == idxBtn) {
+                bool confirmX = (g_cfg.openMask & BUTTON_MASK_X) != 0;
+                if (confirmX) { g_cfg.openMask = BUTTON_MASK_CIRCLE; g_cfg.backMask = BUTTON_MASK_X; g_cfg.openGlyph = 0x94; g_cfg.backGlyph = 0x91; }
+                else          { g_cfg.openMask = BUTTON_MASK_X;      g_cfg.backMask = BUTTON_MASK_CIRCLE; g_cfg.openGlyph = 0x91; g_cfg.backGlyph = 0x94; }
+                s_ignoreBackUntilRelease = true;
+                changed = true;
+            } else if (showOc && sel == idxOc) {
+                g_cfg.optOverclock = !g_cfg.optOverclock;
+                changed = true;
+            } else if (sel == idxEdc) {
+                g_cfg.optEdc = !g_cfg.optEdc;
+                changed = true;
+            } else if (sel == idxBs) {
+                g_cfg.optBootsector = !g_cfg.optBootsector;
+                changed = true;
+            } else if (sel == idxSaveTarget) {
+                if (pmSysInfoIsSdPresent()) {
+                    g_cfg.saveTarget = (g_cfg.saveTarget == PM_SAVE_MC) ? PM_SAVE_SD : PM_SAVE_MC;
+                    changed = true;
+                }
+            } else if (sel == idxSave && openPressed) {
+                if (sfxSlide) sfxSlide();
+                s_statusMsg = "Salvando...";
+                s_pendingSave = true;
+                s_pendingExitAfterSave = false;
+            } else if (sel == idxBack && openPressed) {
+                if (sfxSlide) sfxSlide();
+                if (s_dirty) {
+                    s_confirmExit = true;
+                    s_confirmSel = 0;
+                } else {
+                    init = false;
+                    return false;
+                }
+            }
+            if (changed) {
+                s_dirty = true;
+                s_statusMsg = NULL;
+                if (sfxClick) sfxClick();
+            }
+        }
+    }
+
+    /* draw rows (aligned config | valor two-column layout) */
+    int y = boxY + 20;
+    int colDivX = boxX + 144;
+    int tableTopY = y - 1;
+    bool confirmX = (g_cfg.openMask & BUTTON_MASK_X) != 0;
+    const char *btn = confirmX ? "Padr\xe3""o Ocidental (X/O)" : "Padr\xe3""o Oriental (O/X)";
+    const char *styleStr = g_cfg.style ? "Apenas Lista" : "Lista + Capa";
+
+    #define ROW(idx, label, val) do { \
+        if (idx == sel) pmDrawSolidRect(chain, boxX+4, y-1, SETTINGS_W-8, 13, g_cfg.cursor); \
+        pmPrintString(chain, font, boxX+8, y, label, colDivX-4); \
+        pmPrintString(chain, font, colDivX+6, y, val, boxX+SETTINGS_W-4); \
+        y += 14; } while(0)
+
+    ROW(idxTheme, "Tema", kThemeNames[g_cfg.theme & 3]);
+    ROW(idxStyle, "Estilo da lista", styleStr);
+    if (wallpaperOpt) { ROW(idxWall, "Wallpaper", g_cfg.wallpaper ? "ON" : "OFF"); }
+    ROW(idxSs, "Protetor de Tela", kSsNames[pmScreensaverToIndex(g_cfg.screensaverSec)]);
+    ROW(idxBtn, "Confirmar/Voltar", btn);
+    if (showOc) { ROW(idxOc, "Overclock", g_cfg.optOverclock ? "ON" : "OFF"); }
+    ROW(idxEdc, "Corre\xe7\xe3""o EDC", g_cfg.optEdc ? "ON" : "OFF");
+    ROW(idxBs, "Corre\xe7\xe3""o Bootsector", g_cfg.optBootsector ? "ON" : "OFF");
+    ROW(idxSaveTarget, "Onde salvar", kSaveNames[g_cfg.saveTarget == PM_SAVE_MC ? 1 : 0]);
+    pmDrawSolidRect(chain, colDivX, tableTopY, 1, (y - 1) - tableTopY, g_cfg.frame);
+    pmDrawSolidRect(chain, boxX + 6, y + 1, SETTINGS_W - 12, 1, g_cfg.frame);
+    y += 4;
+    if (idxSave == sel) pmDrawSolidRect(chain, boxX+4, y-1, SETTINGS_W-8, 13, g_cfg.cursor);
+    pmPrintString(chain, font, boxX+8, y, "Salvar", boxX+SETTINGS_W-4); y += 14;
+    if (idxBack == sel) pmDrawSolidRect(chain, boxX+4, y-1, SETTINGS_W-8, 13, g_cfg.cursor);
+    pmPrintString(chain, font, boxX+8, y, "Voltar", boxX+SETTINGS_W-4); y += 14;
+    #undef ROW
+
+    {
+        if (s_statusMsg) {
+            pmPrintString(chain, font, boxX+8, boxY+SETTINGS_H-15, s_statusMsg, boxX+SETTINGS_W-4);
+        } else if (s_dirty) {
+            pmPrintString(chain, font, boxX+8, boxY+SETTINGS_H-15, "Altera\xe7\xf5""es n\xe3""o salvas", boxX+SETTINGS_W-4);
+        }
+    }
+
+    if (s_confirmExit) {
+        static const char *kConfirmOpts[3] = {
+            "Sim (Salvar)",
+            "N\xe3""o (Descartar)",
+            "Cancelar"
+        };
+        int cw = 188, ch = 76;
+        int cx = (320 - cw) / 2;
+        int cy = (240 - ch) / 2;
+        pmDrawBox(chain, cx, cy, cw, ch, true, g_cfg.bg, false);
+        pmPrintString(chain, font, cx + 10, cy + 6, "Salvar altera\xe7\xf5""es?", cx + cw - 6);
+        for (int i = 0; i < 3; i++) {
+            int oy = cy + 24 + i * 15;
+            if (i == s_confirmSel) {
+                pmDrawSolidRect(chain, cx + 6, oy - 1, cw - 12, 13, g_cfg.cursor);
+            }
+            pmPrintString(chain, font, cx + 12, oy, kConfirmOpts[i], cx + cw - 6);
+        }
+    }
+    return true;
+}
+
+bool pmSettingsSyncOnBoot(DMAChain *chain, const TextureInfo *font, uint16_t buttons, uint16_t prevButtons) {
+    (void)chain; (void)font; (void)buttons; (void)prevButtons;
+    /* When save_target == PM_SAVE_MC (or no SD/config.ini), Memory Card is authoritative. */
+    PicoCfgPayload mc;
+    if (pmMcReadSave(&mc)) {
+        if (mc.magic == PICO_CFG_MAGIC) {
+            /* adopt MC settings while keeping save_target=PM_SAVE_MC */
+            g_cfg.rev = mc.rev;
+            g_cfg.theme = mc.theme; if (g_cfg.theme > 3) g_cfg.theme = 0;
+            g_cfg.style = mc.style ? 1u : 0u;
+            g_cfg.wallpaper = mc.wallpaper ? true : false;
+            uint16_t ss; pmScreensaverFromIndex(mc.screensaverIdx, &ss); g_cfg.screensaverSec = ss;
+            g_cfg.openMask = (mc.actopen == 13u) ? BUTTON_MASK_CIRCLE : BUTTON_MASK_X;
+            g_cfg.backMask = (mc.actback == 14u) ? BUTTON_MASK_X : BUTTON_MASK_CIRCLE;
+            g_cfg.openGlyph = (g_cfg.openMask == BUTTON_MASK_X) ? 0x91 : 0x94;
+            g_cfg.backGlyph = (g_cfg.backMask == BUTTON_MASK_CIRCLE) ? 0x94 : 0x91;
+            g_cfg.optOverclock = mc.optOverclock != 0;
+            g_cfg.optEdc = mc.optEdc != 0;
+            g_cfg.optBootsector = mc.optBootsector != 0;
+            g_cfg.saveTarget = PM_SAVE_MC;
+            pmLangSelect((int)mc.lang);
+            g_cfg.bg = (RgbColor){mc.bg[0],mc.bg[1],mc.bg[2]};
+            g_cfg.frame = (RgbColor){mc.frame[0],mc.frame[1],mc.frame[2]};
+            g_cfg.filelist = (RgbColor){mc.filelist[0],mc.filelist[1],mc.filelist[2]};
+            g_cfg.text = (RgbColor){mc.text[0],mc.text[1],mc.text[2]};
+            g_cfg.cursor = (RgbColor){mc.cursor[0],mc.cursor[1],mc.cursor[2]};
+            pmApplyTheme(g_cfg.theme);
+            return true;
+        }
+    }
+    if (!pmSysInfoIsSdPresent()) {
+        g_cfg.saveTarget = PM_SAVE_MC;
+    }
+    return false;
+}

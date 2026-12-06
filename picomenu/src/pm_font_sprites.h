@@ -1,10 +1,10 @@
 #pragma once
 #include <stdint.h>
 
-typedef struct { uint8_t x, y, width, height; } Rc5SpriteInfo;
+typedef struct { uint8_t x, y, width, height; } PmSpriteInfo;
 
 // Exact 13px Latin-1 + PlayStation button icon sprite table (0x21..0xFF)
-static const Rc5SpriteInfo rc5FontSprites[223] = {
+static const PmSpriteInfo pmFontSprites[223] = {
     {  6,   0,  2, 13}, // 0x21
     { 12,   0,  4, 13}, // 0x22
     { 18,   0,  6, 13}, // 0x23

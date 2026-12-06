@@ -12,8 +12,8 @@
 #include <string.h>
 
 #include "gpu.h"
-#include "rc5_config.h"
-#include "rc5_ui.h"
+#include "pm_config.h"
+#include "pm_ui.h"
 #include "ps1/gpucmd.h"
 #include "ps1/registers.h"
 #include "pu20_font.h"
@@ -628,7 +628,7 @@ void pu20DrawText(DMAChain *chain, const TextureInfo *font, int x, int y,
     g_cfg.text.r = color.r;
     g_cfg.text.g = color.g;
     g_cfg.text.b = color.b;
-    rc5PrintString(chain, font, x, y, str, maxX);
+    pmPrintString(chain, font, x, y, str, maxX);
     g_cfg.text = saved;
 }
 
@@ -792,7 +792,7 @@ void pu20DrawHeader(DMAChain *chain, const TextureInfo *font, const char *title,
         pu20DrawText(chain, font, 8, 2, title, 220, titleColor);
 
         if (clockText) {
-            int w = rc5MeasureString(clockText);
+            int w = pmMeasureString(clockText);
             pu20DrawText(chain, font, 288 - w, 2, clockText, 286,
                          pu20AccentGold);
         }
@@ -1555,7 +1555,7 @@ void pu20DrawMenuButton(DMAChain *chain, const TextureInfo *font,
     fillRect(chain, x, y, w, h, fill);
 
     if (label && font) {
-        textWidth = rc5MeasureString(label);
+        textWidth = pmMeasureString(label);
         textX     = x + (w - textWidth) / 2;
         if (textX < x + 1) textX = x + 1;
         pu20DrawTextShadow(chain, font, textX, y + (h - 13) / 2, label,
@@ -1701,6 +1701,63 @@ void pu20DrawShellBackground(DMAChain *chain, int w, int h, uint32_t frame) {
     {
         int r0 = maxR / rings + 1;
         fillCircle(chain, cx, cy, r0, (Pu20Rgb){ 131, 131, 255 }, segs);
+    }
+}
+
+void pu20DrawSlimBackground(DMAChain *chain, int w, int h, uint32_t frame) {
+    /* Authentic PSone (SCPH-101 / PM-41) pearl-silver gradient + 3D beveled tile grid */
+    (void) frame;
+    const Pu20Rgb gradTop    = { 0xE8, 0xEC, 0xF2 };
+    const Pu20Rgb gradBot    = { 0xC4, 0xCB, 0xD6 };
+    const Pu20Rgb tileTopA   = { 0xDF, 0xE4, 0xEC };
+    const Pu20Rgb tileBotA   = { 0xCD, 0xD4, 0xE0 };
+    const Pu20Rgb tileTopB   = { 0xD4, 0xDB, 0xE5 };
+    const Pu20Rgb tileBotB   = { 0xC2, 0xCA, 0xD6 };
+    const Pu20Rgb bevelHi    = { 0xF2, 0xF5, 0xFA };
+    const Pu20Rgb bevelLo    = { 0xB2, 0xBA, 0xC6 };
+    const Pu20Rgb stripBlue  = { 0x4A, 0x7C, 0xE0 };
+    const Pu20Rgb stripLight = { 0x90, 0xB4, 0xF4 };
+    const int tile = 20;
+
+    uint32_t *tp = allocatePacket(chain, 1);
+    tp[0] = gp0_texpage(0, false, true);
+
+    /* Base vertical pearl-silver Gouraud gradient */
+    gQuad(chain, 0, 0, w, h, gradTop, gradTop, gradBot, gradBot, false);
+
+    /* Subtle alternating pearl squares blended vertically to keep the gradient depth */
+    for (int y = 0; y < h; y += tile) {
+        int th = (y + tile <= h) ? tile : (h - y);
+        int t = (h > 1) ? ((y * 255) / (h - 1)) : 0;
+        Pu20Rgb colA, colB;
+        pu20Blend(&tileTopA, &tileBotA, t, &colA);
+        pu20Blend(&tileTopB, &tileBotB, t, &colB);
+        int rowParity = (y / tile) & 1;
+        for (int x = 0; x < w; x += tile) {
+            int tw = (x + tile <= w) ? tile : (w - x);
+            int parity = ((x / tile) ^ rowParity) & 1;
+            fillRect(chain, x, y, tw, th, parity ? colA : colB);
+        }
+    }
+
+    /* Crisp 1px top/left light bevel and 1px bottom/right soft shadow */
+    for (int y = 0; y < h; y += tile) {
+        int th = (y + tile <= h) ? tile : (h - y);
+        fillRect(chain, 0, y, w, 1, bevelHi);
+        if (th > 1) fillRect(chain, 0, y + th - 1, w, 1, bevelLo);
+    }
+    for (int x = 0; x < w; x += tile) {
+        int tw = (x + tile <= w) ? tile : (w - x);
+        fillRect(chain, x, 0, 1, h, bevelHi);
+        if (tw > 1) fillRect(chain, x + tw - 1, 0, 1, h, bevelLo);
+    }
+
+    /* Subtle PSone cool royal-blue top & bottom chrome accent strips */
+    fillRect(chain, 0, 0, w, 2, stripBlue);
+    fillRect(chain, 0, 2, w, 1, stripLight);
+    if (h >= 3) {
+        fillRect(chain, 0, h - 3, w, 1, stripLight);
+        fillRect(chain, 0, h - 2, w, 2, stripBlue);
     }
 }
 

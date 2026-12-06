@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-// All UI strings (encoded in Windows-1252 / Latin-1 to match rc5FontSprites 0x21..0xFF)
+// All UI strings (encoded in Windows-1252 / Latin-1 to match pmFontSprites 0x21..0xFF)
 typedef struct {
     const char *loading;
     const char *of;
@@ -39,4 +39,5 @@ typedef struct {
 
 extern const MenuStrings *g_lang;
 
-void rc5LangSelect(int langId);
+void pmLangSelect(int langId);
+int pmLangCurrent(void);

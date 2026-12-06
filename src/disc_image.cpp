@@ -26,7 +26,7 @@
 extern const uint8_t  loaderImage[];
 extern const uint32_t loaderImageSize;
 
-// The official RC5 firmware ships the 0xbeef placeholder. The real CRC is
+// The official PM firmware ships the 0xbeef placeholder. The real CRC is
 // implemented below but kept opt-in until it has hardware validation, so a
 // normal source build stays behavior-compatible with the official release.
 #ifndef PICOSTATION_SUBQ_CRC
@@ -420,7 +420,7 @@ picostation::SubQ::Data __time_critical_func(picostation::DiscImage::generateSub
         subqdata.raw[10] = static_cast<uint8_t>(crc >> 8);
         subqdata.raw[11] = static_cast<uint8_t>(crc & 0xFF);
 #else
-        // Official RC5 behavior. Enable PICOSTATION_SUBQ_CRC=1 only for testing.
+        // Official PM behavior. Enable PICOSTATION_SUBQ_CRC=1 only for testing.
         subqdata.crc = 0xbeef;
 #endif
     }

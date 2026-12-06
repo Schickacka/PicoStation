@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "directory_listing.h"
+#include "pm_cfg_crc.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -590,6 +591,60 @@ void __time_critical_func(DirectoryListing::openCfg)(void)
 	f_open(&cfg_fp, "config.ini", FA_READ);
 }
 
+
+// ---- EXTENDED_SAVE_CFG: atomic SD config.ini write on Core 1 ----
+
+void DirectoryListing::saveCfg(void)
+{
+    // snapshot + clear streaming state on EVERY path (success + error)
+    uint32_t len = picostation::g_saveCfgLen;
+    picostation::g_savingCfg = false;
+    picostation::g_saveCfgLen = 0;
+    __dmb();
+
+    if (!sd_present) { return; }
+    if (len == 0u || len > 512u || len > sizeof(picostation::g_saveCfgBuf)) { return; }
+
+    static uint8_t buf[sizeof(picostation::g_saveCfgBuf) + 1];
+    for (uint32_t i = 0; i < len; i++) buf[i] = picostation::g_saveCfgBuf[i];
+    buf[len] = 0;
+
+    // size + CRC32 validate BEFORE touching SD; no partial data ever reaches config.ini
+    if (!pmValidateCfgCrc(buf, len)) { return; }
+
+    const char *tmp = "config.tmp";
+    const char *dst = "config.ini";
+
+    // close any read handle on config.ini BEFORE unlink/rename
+    if (cfg_fp.obj.fs) { f_close(&cfg_fp); }
+
+    FIL fp;
+    if (f_open(&fp, tmp, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) { return; }
+    UINT bw = 0;
+    FRESULT wr = f_write(&fp, buf, len, &bw);
+    FRESULT sy = f_sync(&fp);
+    FRESULT cl = f_close(&fp);
+    if (wr != FR_OK || bw != len || sy != FR_OK || cl != FR_OK) { f_unlink(tmp); return; }
+
+    FILINFO fi;
+    if (f_stat(tmp, &fi) != FR_OK || (uint32_t)fi.fsize != len) { f_unlink(tmp); return; }
+
+    // re-close any read handle on dst before replace (safety)
+    if (cfg_fp.obj.fs) { f_close(&cfg_fp); }
+
+    // only replace config.ini after tmp fully written + synced + verified
+    f_unlink(dst);
+    if (f_rename(tmp, dst) != FR_OK) { f_unlink(tmp); return; }
+
+    // ensure streaming state cleared; refresh read cache
+    picostation::g_savingCfg = false;
+    picostation::g_saveCfgLen = 0;
+    __dmb();
+    if (cfg_fp.obj.fs) { f_close(&cfg_fp); }
+    f_open(&cfg_fp, dst, FA_READ);
+    f_close(&cfg_fp);
+}
+
 uint16_t* __time_critical_func(DirectoryListing::readCfg)(void)
 {
 	UINT readed = 0;
@@ -851,7 +906,7 @@ void __time_critical_func(DirectoryListing::openSysInfo)(void)
     s_sysInfo.sdTotalMB = s_cachedSdTotalMB;
     s_sysInfo.sdUsedMB  = s_cachedSdUsedMB;
 
-    strncpy(s_sysInfo.fwVersion, "2.3", sizeof(s_sysInfo.fwVersion) - 1u);
+    strncpy(s_sysInfo.fwVersion, "2.4", sizeof(s_sysInfo.fwVersion) - 1u);
 }
 
 uint16_t* __time_critical_func(DirectoryListing::readSysInfo)(void)

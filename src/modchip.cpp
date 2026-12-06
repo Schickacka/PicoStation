@@ -31,7 +31,7 @@ constexpr uint32_t c_scexDefaultBitTimeUs =
 #else
     4000;
 #endif
-// Silence inserted between two SCEX strings (90 ms, matching official RC5
+// Silence inserted between two SCEX strings (90 ms, matching official PM
 // PU8_OC/PU18_OC 0x15f8f = 89999 us and PSNee's 80..100 ms window).
 constexpr uint32_t c_scexInterStringDelayUs = 90000;
 // Number of consecutive "wobble groove" samples required before injecting.
@@ -50,7 +50,7 @@ constexpr float c_scexPioClkdivPerUs = 271.2f / 20.0f;
 #define PICOSTATION_SCEX_REGION 3
 #endif
 constexpr int c_scexRegion = PICOSTATION_SCEX_REGION;
-// Match official RC5 (6 strings for Universal = SCEA/SCEE/SCEI x2 so HC05 always
+// Match official PM (6 strings for Universal = SCEA/SCEE/SCEI x2 so HC05 always
 // captures 2 consecutive strings of its region; 3 strings for regional builds).
 constexpr int c_scexRepetitions = (c_scexRegion == 3) ? 6 : 3;
 
@@ -160,7 +160,7 @@ void __time_critical_func(picostation::ModChip::sendLicenseString)(const int sec
         reset();
     }
 
-    // Match official RC5 PU8_OC/PU18_OC gating: do NOT gate on sledStopped
+    // Match official PM PU8_OC/PU18_OC gating: do NOT gate on sledStopped
     // (brief HC05 wobble micro-seeks during Lead-In otherwise abort SCEX or
     // reset hysteresis). Never abort an active 44-bit SCEX string mid-byte;
     // only check gating in IDLE and during the 90 ms INTER_STRING_GAP.
@@ -207,7 +207,7 @@ void __time_critical_func(picostation::ModChip::sendLicenseString)(const int sec
         case State::SENDING_STRING:
         {
             // Wait for the active 44-bit string to finish shifting out cleanly
-            // (matching official RC5 UART1 behavior — never cut a string mid-byte).
+            // (matching official PM UART1 behavior — never cut a string mid-byte).
             const uint32_t txStallMask = 1u << (PIO_FDEBUG_TXSTALL_LSB + SM::SCEX);
             if ((PIOInstance::SCEX->fdebug & txStallMask) == 0)
             {

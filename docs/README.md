@@ -5,9 +5,13 @@ Bem-vindo à documentação completa do ecossistema **PicoStation**. Use o índi
 | Componente | O que você encontra neste guia |
 |---|---|
 | [**PicoStation Firmware**](PicoStation-Firmware.md) | Arquitetura RP2040 (Core 0/Core 1/PIO), telemetria de hardware/SD, matriz das 16 variantes `.uf2`, instalação via USB `BOOTSEL`, cuidados elétricos (`PU-8`/`PU-18` e `GPIO 3`), cartão SD e como compilar |
-| [**PicoMenu**](PicoMenu.md) | Navegação e controles no PS1, `Fast Boot` vs `Full Boot`, opções (`Overclock`, `EDC`, `Bootsector`, `Abrir no PicoPlayer`), **Cheats GameShark (`.cht`)**, **Informações do Sistema**, **Protetor de Tela**, capas `.cov`, `background.raw`, `config.ini`, idiomas e acessórios (`OWMC`/`MemCard PRO`/`BlueRetro`) |
+| [**PicoMenu**](PicoMenu.md) | Navegação e controles no PS1, **Tela de Configurações (`△`)**, tema `PSone Slim`, `Fast Boot` vs `Full Boot`, opções (`Overclock`, `EDC`, `Bootsector`, `Abrir no PicoPlayer`), **Cheats GameShark (`.cht`)**, **Informações do Sistema**, **Protetor de Tela**, capas `.cov`, `background.raw`, `config.ini`, save no Memory Card (`BIPICO-00001`) e acessórios (`OWMC`/`MemCard PRO`/`SD2PSX`/`BlueRetro`) |
 | [**PicoPlayer & SoundScope**](PicoPlayer.md) | Player nativo estilo PU-20: **Áudio (`MP3`/`WAV`)** em `SD:/PicoPlayer/` com `index.pp`, **Vídeos FMV/MDEC em hardware** (PiP e Tela Cheia, STR/BS/SMJ/IKI, XA-ADPCM e AKAO SPU-ADPCM) e os **22 visualizadores** do SoundScope |
-| [**PicoManager**](PicoManager.md) | Guia do aplicativo desktop (Windows, Linux e macOS): gerenciamento de jogos/capas, importação e conversão de áudio de alta fidelidade (`VBR V0`, `320k CBR`, `WAV`), geração do `index.pp` e configuração do `config.ini` (incluindo protetor de tela) |
+| [**RP2040 + PS1 expansion**](RP2040-PS1-EXPANSION.md) | `RP2040` poderio, `PicoStation`, QoL, ODE `PU7..PM41(2)`, `PU8`+`PU18` |
+| [**PU-8 subrevisões**](PU-8-SUBREVISIONS.md) | Todas `1-658-467-11..-42`, EARLY/LATE, `X302`, `IC304`, `CXD8514Q/CXD8561Q`, `PU8`, `_OC` |
+| [**PU-18 subrevisões**](PU-18-SUBREVISIONS.md) | Todas `1-664-537-11..-82`, diferenças, DRAM, `IC304/701`, `PU-8`+`PU-18`, `_OC`, PicoStation |
+| [**Motherboards PU-8 + PU-18**](MOTHERBOARDS-PU8-PU18.md) | Comparativo `PU8`/`PU18`, subrevisões, pinagem, FFC20 |
+| [**PicoManager**](PicoManager.md) | Guia do aplicativo desktop (Windows, Linux e macOS): utilitário **Formatar SD** (`FAT32 32/64 KB`), gerenciamento de jogos/capas, importação e conversão de áudio de alta fidelidade (`VBR V0`, `320k CBR`, `WAV`), geração do `index.pp` e configuração do `config.ini` |
 
 ---
 

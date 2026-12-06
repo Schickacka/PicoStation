@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-PicoManager Core — Open-source SD Card Manager & Audio Encoder for PicoStation 2.3.
+PicoManager Core — Open-source SD Card Manager & Audio Encoder for PicoStation 2.4.
 
 Features:
 - PS1 ISO9660 GameID extraction from .cue/.bin (SYSTEM.CNF -> SLUS-00748)
 - Cover (.cov 128x128 8bpp), Cheat (.cht), and LibCrypt (.lsd) auto-installer
 - Custom PNG/JPG -> .cov (16,896 B) and background.raw (77,312 B) converters
-- config.ini reader/writer (100% compatible with PicoMenu RC5 & Release 2.0 PU-20)
+- config.ini reader/writer (100% compatible with PicoMenu PM & Release 2.0 PU-20)
 - PicoPlayer Audio Encoder (LAME MP3 320 CBR / VBR V0 & WAV 44.1 kHz 16-bit Stereo)
   with free zero-key online ID3 auto-tagging (iTunes Search + MusicBrainz)
 """
@@ -88,7 +88,7 @@ def find_ffmpeg() -> Optional[str]:
 def find_ffprobe() -> Optional[str]:
     return _find_media_tool("ffprobe")
 
-# Languages matching picomenu/src/rc5_lang.c
+# Languages matching picomenu/src/pm_lang.c
 LANGUAGES: List[Tuple[int, str]] = [
     (8, "Português (BR)"),
     (0, "English"),
@@ -98,7 +98,7 @@ LANGUAGES: List[Tuple[int, str]] = [
     (5, "Italiano"),
 ]
 
-# Controller bit indices matching picomenu/src/controller.h & rc5_config.c
+# Controller bit indices matching picomenu/src/controller.h & pm_config.c
 # (Square is reserved for PicoPlayer; Start is excluded from Open/Back)
 BUTTON_OPTIONS: List[Tuple[int, str]] = [
     (14, "× (Cruz)"),
@@ -114,7 +114,7 @@ PU20_PRESET = {
     "text":       "FFFFFF",
 }
 
-RC5_CLASSIC_PRESET = {
+PM_CLASSIC_PRESET = {
     "background": "000020",
     "frame":      "FFFFFF",
     "filelist":   "000040",
@@ -136,6 +136,14 @@ class MenuConfigData:
     actback: int = 13       # Circle
     lang: int = 8           # PT-BR
     screensaver: int = 60   # Segundos para protetor de tela DVD (0 = desligado)
+    # PicoStation Release 2.4 hybrid-save keys (backward compatible; old config.ini OK)
+    theme: int = 0          # 0 PS1 Fat,1 PSone Slim,2 Midnight/OLED,3 Personalizado
+    opt_overclock: int = 1  # Opção padrão de boot: Overclock
+    opt_edc: int = 1        # Opção padrão de boot: Correção EDC
+    opt_bootsector: int = 1 # Opção padrão de boot: Correção Bootsector
+    save_target: int = 0    # 0 SD(config.ini), 1 Memory Card Slot1
+    rev: int = 0            # Contador monotônico para sync SD<->MC<->PicoManager
+    crc32: int = 0          # CRC32 (IEEE) do corpo canônico (sem rev/crc32)
 
 
 @dataclass
@@ -280,7 +288,7 @@ def convert_image_to_wallpaper(src_image: Path, dst_raw: Path) -> None:
         r, g, b = palette[i * 3], palette[i * 3 + 1], palette[i * 3 + 2]
         struct.pack_into("<H", clut, i * 2, _rgb888_to_ps1_rgb555(r, g, b))
     raw = pal_img.tobytes()
-    # Split into 256x240 left strip + 64x240 right strip (matching rc5WallpaperLoad)
+    # Split into 256x240 left strip + 64x240 right strip (matching pmWallpaperLoad)
     left = bytearray(256 * 240)
     right = bytearray(64 * 240)
     for y in range(240):
@@ -600,12 +608,14 @@ def load_config_ini(sd_root: Path) -> MenuConfigData:
                 hv = v.lstrip("#").upper()
                 if len(hv) == 6 and all(c in "0123456789ABCDEF" for c in hv):
                     setattr(cfg, kl, hv)
-            elif kl in ("style", "wallpaper", "actopen", "actback", "lang", "screensaver"):
+            elif kl in ("style", "wallpaper", "actopen", "actback", "lang", "screensaver",
+                        "theme", "opt_overclock", "opt_edc", "opt_bootsector", "save_target",
+                        "rev", "crc32"):
                 try:
                     val = int(v, 0)
                     if kl == "screensaver":
                         if val < 0:
-                            continue  # Reject negative values (matches firmware rc5_config.c)
+                            continue  # Reject negative values (matches firmware pm_config.c)
                         val = 0 if val == 0 else max(10, min(3600, val))
                     setattr(cfg, kl, val)
                 except ValueError:
@@ -615,9 +625,11 @@ def load_config_ini(sd_root: Path) -> MenuConfigData:
     return cfg
 
 
-def save_config_ini(sd_root: Path, cfg: MenuConfigData) -> Path:
-    path = sd_root / "config.ini"
-    content = (
+def _cfg_canonical_body(cfg: MenuConfigData) -> str:
+    """Canonical key=value body (stable order) used for CRC32 + sync.
+
+    Matches PicoMenu pmCfgCanonicalBody ordering. rev/crc32 excluded."""
+    return (
         f"background={cfg.background.upper()}\n"
         f"frame={cfg.frame.upper()}\n"
         f"filelist={cfg.filelist.upper()}\n"
@@ -629,7 +641,33 @@ def save_config_ini(sd_root: Path, cfg: MenuConfigData) -> Path:
         f"actback={cfg.actback}\n"
         f"lang={cfg.lang}\n"
         f"screensaver={cfg.screensaver}\n"
+        f"theme={cfg.theme}\n"
+        f"opt_overclock={cfg.opt_overclock}\n"
+        f"opt_edc={cfg.opt_edc}\n"
+        f"opt_bootsector={cfg.opt_bootsector}\n"
+        f"save_target={cfg.save_target}\n"
     )
+
+
+def _cfg_crc32(cfg: MenuConfigData) -> int:
+    import zlib
+    return zlib.crc32(_cfg_canonical_body(cfg).encode("utf-8")) & 0xFFFFFFFF
+
+
+def save_config_ini(sd_root: Path, cfg: MenuConfigData) -> Path:
+    """Write canonical config.ini; increments monotonic `rev`; stores `crc32`.
+
+    Backward compatible: PicoMenu/PicoStation ignore unknown keys; old keys preserved."""
+    path = sd_root / "config.ini"
+    try:
+        on_disk = load_config_ini(sd_root)
+        cfg.rev = max(int(cfg.rev), int(on_disk.rev)) + 1
+    except OSError:
+        cfg.rev = int(cfg.rev) + 1
+    body = _cfg_canonical_body(cfg)
+    crc = _cfg_crc32(cfg)
+    cfg.crc32 = crc
+    content = body + f"rev={cfg.rev}\n" + f"crc32=0x{crc:08X}\n"
     path.write_text(content, encoding="utf-8")
     return path
 

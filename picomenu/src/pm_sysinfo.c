@@ -1,4 +1,4 @@
-#include "rc5_sysinfo.h"
+#include "pm_sysinfo.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -7,13 +7,13 @@
 #include "ps1/registers.h"
 #include "psxproject/cdrom.h"
 #include "psxproject/delay.h"
-#include "rc5_config.h"
-#include "rc5_lang.h"
-#include "rc5_proto.h"
-#include "rc5_ui.h"
+#include "pm_config.h"
+#include "pm_lang.h"
+#include "pm_proto.h"
+#include "pm_ui.h"
 
-#define PICOSTATION_VER_SHORT "2.3"
-#define PICOMENU_VER_SHORT    "2.4"
+#define PICOSTATION_VER_SHORT "2.4"
+#define PICOMENU_VER_SHORT    "2.5"
 #define PICOPLAYER_VER_SHORT  "2.0"
 
 typedef struct __attribute__((packed)) {
@@ -200,17 +200,29 @@ static void fetchPicoTelemetry(void) {
         }
         delayMicroseconds(5000);
     }
-    /* Always disarm MenuDataKind::SYSINFO / PROCESS_FILES cleanly (matches rc5ConfigLoad) */
+    /* Always disarm MenuDataKind::SYSINFO / PROCESS_FILES cleanly (matches pmConfigLoad) */
     picoSendCommand(PICO_CMD_NONE, 0);
 #endif
 }
 
-void rc5SysInfoOpen(void) {
+void pmSysInfoProbeEarly(void) {
+    fetchPicoTelemetry();
+}
+
+bool pmSysInfoIsOverclockBuild(void) {
+    return s_sys.hasPicoInfo && (s_sys.pico.overclockBuild != 0u);
+}
+
+bool pmSysInfoIsSdPresent(void) {
+    return !s_sys.hasPicoInfo || (s_sys.pico.sdPresent != 0u);
+}
+
+void pmSysInfoOpen(void) {
     probePs1HardwareOnce();
     fetchPicoTelemetry();
 }
 
-void rc5SysInfoRefreshLive(void) {
+void pmSysInfoRefreshLive(void) {
     if (!cdromBusy) {
         fetchPicoTelemetry();
     }
@@ -226,20 +238,20 @@ static void formatSizeMB(uint32_t mb, char *out, size_t outSize) {
     }
 }
 
-void rc5SysInfoDraw(DMAChain *chain, const TextureInfo *fontTex, const TextureInfo *logoTex) {
+void pmSysInfoDraw(DMAChain *chain, const TextureInfo *fontTex, const TextureInfo *logoTex) {
     /* Strict 2-column tabular layout (no cascading columns!) */
     const int col1X   = 14;
     const int col1Max = 162;
     const int col2X   = 166;
     const int col2Max = 308;
 
-    rc5DrawTexture(chain, logoTex, 96, 8);
-    rc5DrawBox(chain, 8, 34, 304, 176, true, g_cfg.filelist, true);
+    pmDrawTexture(chain, logoTex, 96, 8);
+    pmDrawBox(chain, 8, 34, 304, 176, true, g_cfg.filelist, true);
 
     static const RgbColor kTitleBg = { 28, 52, 108 };
     static const RgbColor kDivCol  = { 72, 104, 168 };
-    rc5DrawSolidRect(chain, 10, 36, 300, 15, kTitleBg);
-    rc5PrintString(chain, fontTex, 14, 37, g_lang->sysInfoTitle, 306);
+    pmDrawSolidRect(chain, 10, 36, 300, 15, kTitleBg);
+    pmPrintString(chain, fontTex, 14, 37, g_lang->sysInfoTitle, 306);
 
     int y = 53;
     char c1[64];
@@ -248,30 +260,30 @@ void rc5SysInfoDraw(DMAChain *chain, const TextureInfo *fontTex, const TextureIn
     /* --- Section 1: PlayStation 1 Hardware (100% direct silicon reads) --- */
     snprintf(c1, sizeof(c1), "BIOS: %s", s_sys.biosVerDate);
     snprintf(c2, sizeof(c2), "Regi\xe3""o: %s", s_sys.consoleRegion);
-    rc5PrintString(chain, fontTex, col1X, y, c1, col1Max);
-    rc5PrintString(chain, fontTex, col2X, y, c2, col2Max);
+    pmPrintString(chain, fontTex, col1X, y, c1, col1Max);
+    pmPrintString(chain, fontTex, col2X, y, c2, col2Max);
     y += 13;
 
     snprintf(c1, sizeof(c1), "BIOS CRC32: %08X", (unsigned)s_sys.biosCrc32);
     snprintf(c2, sizeof(c2), "V\xed""deo: %s", s_sys.videoMode);
-    rc5PrintString(chain, fontTex, col1X, y, c1, col1Max);
-    rc5PrintString(chain, fontTex, col2X, y, c2, col2Max);
+    pmPrintString(chain, fontTex, col1X, y, c1, col1Max);
+    pmPrintString(chain, fontTex, col2X, y, c2, col2Max);
     y += 13;
 
     snprintf(c1, sizeof(c1), "GPU: %s", s_sys.gpuRev);
     snprintf(c2, sizeof(c2), "RAM: 2MB / VRAM: 1MB");
-    rc5PrintString(chain, fontTex, col1X, y, c1, col1Max);
-    rc5PrintString(chain, fontTex, col2X, y, c2, col2Max);
+    pmPrintString(chain, fontTex, col1X, y, c1, col1Max);
+    pmPrintString(chain, fontTex, col2X, y, c2, col2Max);
     y += 13;
 
     snprintf(c1, sizeof(c1), "HC05: %s", s_sys.mechaconVer);
     snprintf(c2, sizeof(c2), "CPU: R3000A 33.8MHz");
-    rc5PrintString(chain, fontTex, col1X, y, c1, col1Max);
-    rc5PrintString(chain, fontTex, col2X, y, c2, col2Max);
+    pmPrintString(chain, fontTex, col1X, y, c1, col1Max);
+    pmPrintString(chain, fontTex, col2X, y, c2, col2Max);
     y += 15;
 
     /* Clean horizontal divider */
-    rc5DrawSolidRect(chain, 14, y, 292, 1, kDivCol);
+    pmDrawSolidRect(chain, 14, y, 292, 1, kDivCol);
     y += 4;
 
     /* --- Section 2: PicoStation / RP2040 Telemetry --- */
@@ -292,14 +304,14 @@ void rc5SysInfoDraw(DMAChain *chain, const TextureInfo *fontTex, const TextureIn
                  p->fwVersion[0] ? p->fwVersion : PICOSTATION_VER_SHORT);
         snprintf(c2, sizeof(c2), "Menu %s / Player %s",
                  PICOMENU_VER_SHORT, PICOPLAYER_VER_SHORT);
-        rc5PrintString(chain, fontTex, col1X, y, c1, col1Max);
-        rc5PrintString(chain, fontTex, col2X, y, c2, col2Max);
+        pmPrintString(chain, fontTex, col1X, y, c1, col1Max);
+        pmPrintString(chain, fontTex, col2X, y, c2, col2Max);
         y += 13;
 
         snprintf(c1, sizeof(c1), "Perfil: %s %s (%s)", board, oc, scex);
         snprintf(c2, sizeof(c2), "Chip: %s @ %uMHz", chip, (unsigned)p->cpuClockMhz);
-        rc5PrintString(chain, fontTex, col1X, y, c1, col1Max);
-        rc5PrintString(chain, fontTex, col2X, y, c2, col2Max);
+        pmPrintString(chain, fontTex, col1X, y, c1, col1Max);
+        pmPrintString(chain, fontTex, col2X, y, c2, col2Max);
         y += 13;
 
         if (p->structVer >= 2u && p->ramTotalKB > 0u && p->flashTotalKB > 0u) {
@@ -311,8 +323,8 @@ void rc5SysInfoDraw(DMAChain *chain, const TextureInfo *fontTex, const TextureIn
                      (unsigned)ramPct, (unsigned)p->ramUsedKB, (unsigned)p->ramTotalKB);
             snprintf(c2, sizeof(c2), "Flash: %u%% (%u/%uKB)",
                      (unsigned)flPct, (unsigned)p->flashUsedKB, (unsigned)p->flashTotalKB);
-            rc5PrintString(chain, fontTex, col1X, y, c1, col1Max);
-            rc5PrintString(chain, fontTex, col2X, y, c2, col2Max);
+            pmPrintString(chain, fontTex, col1X, y, c1, col1Max);
+            pmPrintString(chain, fontTex, col2X, y, c2, col2Max);
             y += 13;
         }
 
@@ -320,14 +332,14 @@ void rc5SysInfoDraw(DMAChain *chain, const TextureInfo *fontTex, const TextureIn
         snprintf(c1, sizeof(c1), "Temp.: %s%d.%d C",
                  (p->tempDeciC < 0) ? "-" : "", tAbs / 10, tAbs % 10);
         snprintf(c2, sizeof(c2), "LibCrypt: SBI/LSD");
-        rc5PrintString(chain, fontTex, col1X, y, c1, col1Max);
-        rc5PrintString(chain, fontTex, col2X, y, c2, col2Max);
+        pmPrintString(chain, fontTex, col1X, y, c1, col1Max);
+        pmPrintString(chain, fontTex, col2X, y, c2, col2Max);
         y += 13;
 
         snprintf(c1, sizeof(c1), "SCEX: %s", (p->flags & 1u) ? "Open-Drain" : "Push-Pull");
         snprintf(c2, sizeof(c2), "SubQ CRC: %s", (p->flags & 2u) ? "Ativo" : "Padr\xe3""o");
-        rc5PrintString(chain, fontTex, col1X, y, c1, col1Max);
-        rc5PrintString(chain, fontTex, col2X, y, c2, col2Max);
+        pmPrintString(chain, fontTex, col1X, y, c1, col1Max);
+        pmPrintString(chain, fontTex, col2X, y, c2, col2Max);
         y += 14;
 
         char sdLine[80];
@@ -347,23 +359,23 @@ void rc5SysInfoDraw(DMAChain *chain, const TextureInfo *fontTex, const TextureIn
         } else {
             snprintf(sdLine, sizeof(sdLine), "SD: %s", g_lang->noSdCard);
         }
-        rc5PrintString(chain, fontTex, col1X, y, sdLine, col2Max);
+        pmPrintString(chain, fontTex, col1X, y, sdLine, col2Max);
     } else {
         snprintf(c1, sizeof(c1), "Firmware: %s", PICOSTATION_VER_SHORT);
         snprintf(c2, sizeof(c2), "Menu %s / Player %s",
                  PICOMENU_VER_SHORT, PICOPLAYER_VER_SHORT);
-        rc5PrintString(chain, fontTex, col1X, y, c1, col1Max);
-        rc5PrintString(chain, fontTex, col2X, y, c2, col2Max);
+        pmPrintString(chain, fontTex, col1X, y, c1, col1Max);
+        pmPrintString(chain, fontTex, col2X, y, c2, col2Max);
         y += 16;
-        rc5PrintString(chain, fontTex, col1X, y, "Telemetria RP2040: Indispon\xed""vel (Emulador)", col2Max);
+        pmPrintString(chain, fontTex, col1X, y, "Telemetria RP2040: Indispon\xed""vel (Emulador)", col2Max);
         y += 16;
         snprintf(c1, sizeof(c1), "LibCrypt: SBI/LSD");
         snprintf(c2, sizeof(c2), "MDEC: BS v1/v2/v3 + XA");
-        rc5PrintString(chain, fontTex, col1X, y, c1, col1Max);
-        rc5PrintString(chain, fontTex, col2X, y, c2, col2Max);
+        pmPrintString(chain, fontTex, col1X, y, c1, col1Max);
+        pmPrintString(chain, fontTex, col2X, y, c2, col2Max);
     }
 
     char foot[64];
     snprintf(foot, sizeof(foot), "\x8c %s", g_lang->back);
-    rc5PrintString(chain, fontTex, 10, 215, foot, 312);
+    pmPrintString(chain, fontTex, 10, 215, foot, 312);
 }

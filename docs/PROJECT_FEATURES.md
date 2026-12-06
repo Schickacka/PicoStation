@@ -3,10 +3,10 @@
 > **Regra de ouro:** Sempre consultar este arquivo antes de propor ou implementar novos recursos, para nunca duplicar ou esquecer nada que já existe no projeto. Atualizar este documento a cada nova funcionalidade concluída.
 
 **Versões atuais:**
-- **PicoStation Firmware (RP2040):** `Release 2.3`
-- **PicoMenu (PS1 Loader):** `Release 2.4`
+- **PicoStation Firmware (RP2040):** `Release 2.4`
+- **PicoMenu (PS1 Loader):** `Release 2.5` (Settings + Hybrid Save)
 - **PicoPlayer (Audio + MDEC/STR Video):** `Release 2.0`
-- **PicoManager (Desktop):** `2.3`
+- **PicoManager (Desktop):** `2.4`
 
 ---
 
@@ -16,11 +16,12 @@
 - **Core 0 / Core 1 split:** Core 0 controla reset, velocidade 1×/2×, sled/mechacon, SOCT e SubQ; Core 1 controla I2S DMA (`pio0`), leitura SD (FatFS SPI1) e modchip SCEX (`pio1`).
 - **Suporte nativo a `.CUE` / multi-BIN** (via `cueparser`), além de `.ISO`.
 - **LibCrypt nativo em hardware (`.sbi` e `.lsd`):** `DiscImage::loadSbi()` (`src/disc_image.cpp`) carrega automaticamente o `.sbi` (Redump) ou `.lsd` ao lado do `.cue`, ordena em memória e faz busca binária `O(log N)` para emular falha de CRC do SubQ (`CRCF=0` no CXD2510Q/CXD2545Q em `src/subq.cpp`). **Zero necessidade de patch PPF destrutivo.**
-- **Modchip SCEX em hardware (`pio1`, `src/modchip.cpp`):** suporta compilação para `SCEA` (0), `SCEE` (1), `SCEI` (2) e `Universal` (3), com temporização escalada automaticamente sob overclock (`_OC`) e suporte a open-drain.
+- **Modchip SCEX em hardware (`pio1`, `src/modchip.cpp`) e licenças regionais:** suporta `SCEA` (`LICENSEA.DAT`), `SCEE` (`LICENSEE.DAT`), `SCEI` (`LICENSEJ.DAT`) e `Generic` (`LICENSEJ.DAT`), com temporização escalada automaticamente sob overclock (`_OC`) e suporte a open-drain.
 - **Bootsector patching & EDC bypass (`src/disc_image.cpp`, `EXTENDED_SKIP_BOOTSECTOR`, `EXTENDED_SKIP_EDC`):** permite rodar jogos de qualquer região em consoles japoneses (`SCEI`), americanos ou europeus.
 - **Overclock dinâmico do Mechacon / RP2040 (`_OC` + `EXTENDED_OVERCLOCK`):** suporte a perfis `PU-7`, `PU-8`, `PU-18`, `PU-20`, `PU-22`, `PM-41`, com overclock opcional configurável.
 - **Hard Reset controlado pelo RP2040 (`EXTENDED_HARD_RESET`):** pulsa `Pin::RESET` do PS1 para Full Boot limpo.
 - **Troca de disco / Multi-Disc:** suportado nativamente pelo PicoStation (incluindo sensor de tampa `Pin::DOOR` e botões de expansão).
+- **Estabilidade USB & Bootloader SD (`CMakeLists.txt`, `tools/picostation-sdcard-bootloader-main/bootloaderpicostation.uf2`):** `PICO_FLASH_SPI_CLKDIV=4` no `bs2_default` para boot direto confiável via USB em `PU-8`/`PU-18` mantendo total compatibilidade com atualizações em `SD:/UPDATE/` via `bootloaderpicostation.uf2` (`0BSD`). Persistência atômica `EXTENDED_SAVE_CFG` (`config.tmp` → `f_sync` → `f_rename`). `CACHED_SECS=32` inalterado.
 - **Bootloader USB por comando do menu (`PICO_CMD_BOOTLOADER`, arg `0xBEEF`):** entra direto em modo BOOTSEL do RP2040 sem abrir o console.
 - **Telemetria do Sistema (`EXTENDED_GET_SYSINFO`, LBA virtual `160` / setor `4810`):** envia ao PicoMenu versão do firmware, placa-mãe alvo, status de overclock, região SCEX, clock real do RP2040 (MHz), **uso real de RAM (estática+heap+stack / 264 KB)** e **armazenamento Flash (binário / 2048 KB)**, temperatura interna do chip via ADC4 (em 0,1 °C), tipo de sistema de arquivos do SD (`FAT16`/`FAT32`/`exFAT`) e uso real em `% (GB usados de GB totais)` (FAT32 via FSInfo, exFAT via Allocation Bitmap).
 
@@ -36,11 +37,11 @@
 ### Navegação & Boot
 - **Navegação de arquivos e subpastas aninhadas** com ordenação, scroll suave de nomes longos (marquee), contador `X de Y` e suporte a `config.ini` + `background.raw` (wallpaper customizado).
 - **Capas de jogos assíncronas (`.cov` 128×128 8bpp)** para pastas e arquivos `.cue`.
-- **Tradução completa multi-idioma (`rc5_lang.c`):** padrão **PT-BR** (`lang=8`), mais EN, DE, ES, FR, IT.
+- **Tradução completa multi-idioma (`pm_lang.c`):** padrão **PT-BR** (`lang=8`), mais EN, DE, ES, FR, IT.
 - **Menu de Opções por jogo (`OVERLAY_OPTIONS`):**
   - **Inicialização Rápida** (Fast Boot — envia GameID `0x21` p/ MemCard PRO / SD2PSX + LoadExec);
   - **Inicialização Normal** (Full Boot — hard reset na BIOS Sony);
-  - **Códigos de Trapaça** (Cheat Engine RC5 com `.cht`, ON/OFF individual ou em lote);
+  - **Códigos de Trapaça** (Cheat Engine PM com `.cht`, ON/OFF individual ou em lote);
   - **Abrir no PicoPlayer** (monta o `.cue` sem resetar o PS1 e abre o PicoPlayer 2.0 direto no modo Vídeos do Disco);
   - Toggles por sessão: **Overclock**, **Correção EDC** e **Correção Bootsector**.
 - **Atalhos da tela principal:**
@@ -50,6 +51,8 @@
 - **Tela de Créditos & Informações do Sistema:** *(atualizado agora)*
   - Dentro de **Créditos**: `SELECT` volta ao menu, `TRIÂNGULO` abre **Informações do Sistema**, `L1+R1` aciona o **Atualizador / Bootloader RP2040**;
   - **Informações do Sistema:** lê e exibe em tempo real **Versão/Data/Modelo/CRC32 da BIOS do PS1**, região e modo de vídeo (`NTSC 60Hz`/`PAL 50Hz`), **revisão da GPU (`GPUv0`/`GPUv2`)**, **data/versão do Mechacon HC05**, RAM/VRAM + toda a telemetria do RP2040 (placa, overclock, SCEX, clock MHz, temperatura °C e uso do SD).
+- **Tela de Configurações (`pm_settings.c`, `△` na tela principal, `OVERLAY_SETTINGS`):** layout alinhado `config | valor`; Tema (`PS1 Fat`, `PSone Slim` com grade 3D e pulso de cursor contrastado, `Midnight/OLED`, `Personalizado`), Estilo da lista `0/1`, **Wallpaper (só se `SD:/background.raw` existir)**, Protetor de Tela `0/30/60/120/300`, Confirmar/Voltar `X/O`↔`O/X`, padrões globais (`opt_overclock` oculto sem `_OC` / `opt_edc` / `opt_bootsector`), Onde salvar (`SD (config.ini)` padrão boot rápido / `Memory Card (Slot 1)` com fallback automático sem SD).
+- **Save no Memory Card (Slot 1, `pm_memcard.c`):** 1 bloco 8 KB PS1 `SC`, ícone 16×16 colorido, título `PicoStation Config`, Serial/Game ID `BIPICO-00001`, compatível com PSXMemCard / SD2PSX / MemCard PRO / OWMC, retry no cold-boot sem SD; gravação atômica de `config.ini` via `EXTENDED_SAVE_CFG`.
 - **Protetor de Tela Anti-Burn-in (DVD Bounce):** após inatividade configurável no `config.ini` (`screensaver=60`, padrão **60 segundos**, configurável via PicoManager; `0` = desligado), escurece para preto puro (`RGB 0,0,0`) e anima o **logo oficial colorido do PlayStation** (cores originais intactas!) quicando com direção aleatorizada nas bordas da tela estilo DVD. Qualquer botão acorda instantaneamente o menu.
 
 ---
@@ -76,3 +79,4 @@
 
 ## 4. PicoManager (`picomanager/`)
 - Aplicativo desktop multiplataforma (Python) para organizar o cartão SD: jogos `.cue`/`.bin`, extração de Game ID, download/conversão de capas `.cov`, cheats `.cht`, `config.ini`, wallpapers e catálogo de áudio `/PicoPlayer/`.
+- **Release 2.4:** utilitário **Formatar SD** (`sd_format.py`) com elevação sob demanda (escudo UAC Windows + FAT32 > 32 GB, `pkexec` Linux, `diskutil` macOS) no padrão **MBR + 4 MiB + FAT32 32/64 KB**; `config.ini` com `theme`, `opt_overclock`, `opt_edc`, `opt_bootsector`, `save_target`, **`rev` monotônico + `crc32`**, compatível com `config.ini` antigos.

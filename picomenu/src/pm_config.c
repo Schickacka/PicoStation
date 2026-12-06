@@ -1,6 +1,7 @@
-#include "rc5_config.h"
-#include "rc5_lang.h"
-#include "rc5_proto.h"
+#include "pm_config.h"
+#include "pm_cfg_crc.h"
+#include "pm_lang.h"
+#include "pm_proto.h"
 #include "controller.h"
 #include "psxproject/cdrom.h"
 #include "psxproject/delay.h"
@@ -13,7 +14,7 @@ MenuConfig g_cfg;
 // Sector buffer + dynamically allocated 77312-byte wallpaper staging buffer (keeps .psexe tiny!)
 static uint8_t s_cfgSecBuf[2352] __attribute__((aligned(4)));
 
-void rc5RgbToHsv(const RgbColor *rgb, HsvColor *hsv) {
+void pmRgbToHsv(const RgbColor *rgb, HsvColor *hsv) {
     uint16_t mn = rgb->r < rgb->g ? rgb->r : rgb->g;
     if (rgb->b < mn) mn = rgb->b;
     uint16_t mx = rgb->r > rgb->g ? rgb->r : rgb->g;
@@ -40,7 +41,7 @@ void rc5RgbToHsv(const RgbColor *rgb, HsvColor *hsv) {
     hsv->h = hue;
 }
 
-void rc5HsvToRgb(const HsvColor *hsv, RgbColor *rgb) {
+void pmHsvToRgb(const HsvColor *hsv, RgbColor *rgb) {
     if (hsv->s == 0) {
         rgb->r = rgb->g = rgb->b = hsv->v;
         return;
@@ -60,17 +61,20 @@ void rc5HsvToRgb(const HsvColor *hsv, RgbColor *rgb) {
     }
 }
 
-void rc5StepCursorAnimation(void) {
+void pmStepCursorAnimation(void) {
+    int lum = (int)g_cfg.text.r + (int)g_cfg.text.g + (int)g_cfg.text.b;
+    int minV = (lum < 384) ? (((int)g_cfg.cursorVMax * 78) / 100) : 0x2E;
+    if (minV < 0x2E) minV = 0x2E;
     int nextV = (int)g_cfg.cursorHsv.v + (int)g_cfg.cursorDir;
     if (nextV >= (int)g_cfg.cursorVMax) {
         nextV = g_cfg.cursorVMax;
         g_cfg.cursorDir = -1;
-    } else if (nextV <= 0x2E) {
-        nextV = 0x2E;
+    } else if (nextV <= minV) {
+        nextV = minV;
         g_cfg.cursorDir = 1;
     }
     g_cfg.cursorHsv.v = (uint8_t)nextV;
-    rc5HsvToRgb(&g_cfg.cursorHsv, &g_cfg.cursor);
+    pmHsvToRgb(&g_cfg.cursorHsv, &g_cfg.cursor);
 }
 
 static void applyButtonRemap(uint32_t bitIndex, bool isBack) {
@@ -94,7 +98,176 @@ static void applyButtonRemap(uint32_t bitIndex, bool isBack) {
     }
 }
 
-static bool parseKeyNumber(const char *text, const char *key, uint32_t *outVal) {
+
+void pmConfigInitDefaults(void) {
+    // PU-20 BIOS Shell Skin palette (overridable via config.ini)
+    g_cfg.bg        = (RgbColor){0x08, 0x08, 0x28};
+    g_cfg.frame     = (RgbColor){0x31, 0x41, 0xC5};
+    g_cfg.filelist  = (RgbColor){0x22, 0x26, 0x62};
+    g_cfg.text      = (RgbColor){0xFF, 0xFF, 0xFF};
+    g_cfg.cursor    = (RgbColor){0x4C, 0x5E, 0xF0};
+    g_cfg.style     = 0;
+    g_cfg.wallpaper = false;
+    g_cfg.openMask  = BUTTON_MASK_X;
+    g_cfg.openGlyph = 0x91;
+    g_cfg.backMask  = BUTTON_MASK_CIRCLE;
+    g_cfg.backGlyph = 0x94;
+    g_cfg.optOverclock   = true;
+    g_cfg.optEdc         = true;
+    g_cfg.optBootsector  = true;
+    g_cfg.screensaverSec = 60u;
+    g_cfg.theme          = 0u;
+    g_cfg.saveTarget     = 0u; /* SD (config.ini) */
+    g_cfg.rev            = 0u;
+    g_cfg.crc32          = 0u;
+    g_cfg.wallpaperAvailable = false;
+    g_cfg.sdConfigFound = false;
+    g_cfg.hasWallpaperTex = false;
+
+    // Exact PM BIOS region check at 0xBFC7FF52: disable bootsector fix on A/D/E BIOS, keep ON for J (I)
+    uint8_t biosRegion = *(const volatile uint8_t *)0xBFC7FF52u;
+    if (biosRegion == 'A' || biosRegion == 'D' || biosRegion == 'E') {
+        g_cfg.optBootsector = false;
+    }
+
+    pmRgbToHsv(&g_cfg.cursor, &g_cfg.cursorHsv);
+    g_cfg.cursorVMax = g_cfg.cursorHsv.v;
+    g_cfg.cursorDir = -1;
+}
+
+void pmConfigLoad(void) {
+    picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)(PICO_EXT_GET_CFG << 1));
+    for (int attempt = 0; attempt < 5; attempt++) {
+        memset(s_cfgSecBuf, 0, sizeof(s_cfgSecBuf));
+        startCDROMRead(PICO_LBA_CFG, s_cfgSecBuf, 1, 2340, true, true);
+        if (!waitingForInt5) {
+            break;
+        }
+        const uint8_t *hdr = s_cfgSecBuf + 12;
+        if (memcmp(hdr, "DEAD", 4) == 0) {
+            break;
+        }
+        if (memcmp(hdr, "CFG1", 4) == 0) {
+            g_cfg.sdConfigFound = true;
+            // Exact PM layout: payload starts at offset +276 after "CFG1" (0x8003784c - 0x8003772c = 0x120 = 12 + 276)
+            char *cfgText = (char *)(s_cfgSecBuf + 12 + 276);
+            s_cfgSecBuf[2340 - 1] = '\0';
+            uint32_t v = 0;
+            if (pmParseKeyNumber(cfgText, "background", &v)) {
+                g_cfg.bg = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
+            }
+            if (pmParseKeyNumber(cfgText, "frame", &v)) {
+                g_cfg.frame = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
+            }
+            if (pmParseKeyNumber(cfgText, "filelist", &v)) {
+                g_cfg.filelist = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
+            }
+            if (pmParseKeyNumber(cfgText, "cursor", &v)) {
+                g_cfg.cursor = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
+            }
+            if (pmParseKeyNumber(cfgText, "text", &v)) {
+                g_cfg.text = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
+            }
+            if (pmParseKeyNumber(cfgText, "style", &v)) {
+                g_cfg.style = (v == 1) ? 1 : 0;
+            }
+            if (pmParseKeyNumber(cfgText, "wallpaper", &v)) {
+                g_cfg.wallpaper = (v == 1);
+            }
+            if (pmParseKeyNumber(cfgText, "actopen", &v)) {
+                applyButtonRemap(v, false);
+            }
+            if (pmParseKeyNumber(cfgText, "actback", &v)) {
+                applyButtonRemap(v, true);
+            }
+            if (pmParseKeyNumber(cfgText, "lang", &v)) {
+                pmLangSelect((int)v);
+            }
+            if (pmParseKeyNumber(cfgText, "screensaver", &v)) {
+                if (v == 0u) g_cfg.screensaverSec = 0u;
+                else if (v < 10u) g_cfg.screensaverSec = 10u;
+                else if (v > 3600u) g_cfg.screensaverSec = 3600u;
+                else g_cfg.screensaverSec = (uint16_t)v;
+            }
+            /* PicoStation Release 2.4 hybrid-save keys (backward compatible). */
+            if (pmParseKeyNumber(cfgText, "theme", &v)) { if (v <= 3u) g_cfg.theme = (uint8_t)v; }
+            if (pmParseKeyNumber(cfgText, "opt_overclock", &v)) g_cfg.optOverclock = (v != 0u);
+            if (pmParseKeyNumber(cfgText, "opt_edc", &v)) g_cfg.optEdc = (v != 0u);
+            if (pmParseKeyNumber(cfgText, "opt_bootsector", &v)) g_cfg.optBootsector = (v != 0u);
+            if (pmParseKeyNumber(cfgText, "save_target", &v)) { g_cfg.saveTarget = (v == 1u) ? 1u : 0u; }
+            if (pmParseKeyNumber(cfgText, "rev", &v)) g_cfg.rev = v;
+            if (pmParseKeyNumber(cfgText, "crc32", &v)) g_cfg.crc32 = v;
+            break;
+        }
+    }
+    picoSendCommand(PICO_CMD_NONE, 0);
+    extern void pmApplyTheme(uint8_t); /* pm_settings.c */
+    pmApplyTheme(g_cfg.theme);
+    pmRgbToHsv(&g_cfg.cursor, &g_cfg.cursorHsv);
+    g_cfg.cursorVMax = g_cfg.cursorHsv.v;
+    g_cfg.cursorDir = -1;
+}
+
+void pmDetectWallpaper(void);
+void pmWallpaperLoad(void) {
+    if (!g_cfg.wallpaper) return;
+    g_cfg.hasWallpaperTex = false;
+
+    uint8_t *bgRawBuf = (uint8_t *)malloc(34u * 2316u);
+    if (!bgRawBuf) return;
+
+    picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)(PICO_EXT_GET_BG << 1));
+    uint32_t part = 0;
+    int retries = 20;
+    while (part < 34) {
+        memset(s_cfgSecBuf, 0, sizeof(s_cfgSecBuf));
+        startCDROMRead(PICO_LBA_BG_BASE + part, s_cfgSecBuf, 1, 2340, true, true);
+        const uint8_t *hdr = s_cfgSecBuf + 12;
+        if (memcmp(hdr, "DEAD", 4) == 0 || memcmp(hdr, "PART", 4) != 0) {
+            break;
+        }
+        uint16_t gotPart = (uint16_t)(hdr[4] | ((uint16_t)hdr[5] << 8));
+        uint16_t gotLen  = (uint16_t)(hdr[6] | ((uint16_t)hdr[7] << 8));
+        if (gotPart == part) {
+            if (gotLen > 2316) gotLen = 2316;
+            memcpy(bgRawBuf + part * 2316u, hdr + 8, gotLen);
+            if (part == 33) {
+                // Upload 320x240 8bpp wallpaper: first 512 B = CLUT, next 256x240 left, next 64x240 right
+                uploadIndexedTexture(&g_cfg.bgTexLeft, bgRawBuf + 512, bgRawBuf,
+                                     256, 256, 256, 496, 256, 240, GP0_COLOR_8BPP);
+                // Right strip shares the exact same CLUT!
+                sendVRAMData(bgRawBuf + 512 + (256 * 240), 512, 256, 64 / 2, 240);
+                waitForDMADone();
+                g_cfg.bgTexRight.u      = 0;
+                g_cfg.bgTexRight.v      = 0;
+                g_cfg.bgTexRight.width  = 64;
+                g_cfg.bgTexRight.height = 240;
+                g_cfg.bgTexRight.page   = gp0_page(512 / 64, 256 / 256, GP0_BLEND_SEMITRANS, GP0_COLOR_8BPP);
+                g_cfg.bgTexRight.clut   = g_cfg.bgTexLeft.clut;
+                g_cfg.hasWallpaperTex   = true;
+                break;
+            }
+            part++;
+        } else {
+            if (--retries < 0) break;
+        }
+    }
+    free(bgRawBuf);
+    picoSendCommand(PICO_CMD_NONE, 0);
+}
+
+/* Probe SD:/background.raw presence (independent of wallpaper flag). */
+void pmDetectWallpaper(void) {
+    picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)(PICO_EXT_GET_BG << 1));
+    memset(s_cfgSecBuf, 0, sizeof(s_cfgSecBuf));
+    startCDROMRead(PICO_LBA_BG_BASE, s_cfgSecBuf, 1, 2340, true, true);
+    const uint8_t *hdr = s_cfgSecBuf + 12;
+    bool present = (!waitingForInt5) && (memcmp(hdr, "PART", 4) == 0);
+    picoSendCommand(PICO_CMD_NONE, 0);
+    g_cfg.wallpaperAvailable = present;
+}
+
+bool pmParseKeyNumber(const char *text, const char *key, uint32_t *outVal) {
     size_t klen = strlen(key);
     const char *p = text;
     while (*p) {
@@ -150,141 +323,3 @@ static bool parseKeyNumber(const char *text, const char *key, uint32_t *outVal) 
     return false;
 }
 
-void rc5ConfigInitDefaults(void) {
-    // PU-20 BIOS Shell Skin palette (overridable via config.ini)
-    g_cfg.bg        = (RgbColor){0x08, 0x08, 0x28};
-    g_cfg.frame     = (RgbColor){0x31, 0x41, 0xC5};
-    g_cfg.filelist  = (RgbColor){0x22, 0x26, 0x62};
-    g_cfg.text      = (RgbColor){0xFF, 0xFF, 0xFF};
-    g_cfg.cursor    = (RgbColor){0x4C, 0x5E, 0xF0};
-    g_cfg.style     = 0;
-    g_cfg.wallpaper = false;
-    g_cfg.openMask  = BUTTON_MASK_X;
-    g_cfg.openGlyph = 0x91;
-    g_cfg.backMask  = BUTTON_MASK_CIRCLE;
-    g_cfg.backGlyph = 0x94;
-    g_cfg.optOverclock   = true;
-    g_cfg.optEdc         = true;
-    g_cfg.optBootsector  = true;
-    g_cfg.screensaverSec = 60u;
-    g_cfg.hasWallpaperTex = false;
-
-    // Exact RC5 BIOS region check at 0xBFC7FF52: disable bootsector fix on A/D/E BIOS, keep ON for J (I)
-    uint8_t biosRegion = *(const volatile uint8_t *)0xBFC7FF52u;
-    if (biosRegion == 'A' || biosRegion == 'D' || biosRegion == 'E') {
-        g_cfg.optBootsector = false;
-    }
-
-    rc5RgbToHsv(&g_cfg.cursor, &g_cfg.cursorHsv);
-    g_cfg.cursorVMax = g_cfg.cursorHsv.v;
-    g_cfg.cursorDir = -1;
-}
-
-void rc5ConfigLoad(void) {
-    picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)(PICO_EXT_GET_CFG << 1));
-    for (int attempt = 0; attempt < 5; attempt++) {
-        memset(s_cfgSecBuf, 0, sizeof(s_cfgSecBuf));
-        startCDROMRead(PICO_LBA_CFG, s_cfgSecBuf, 1, 2340, true, true);
-        if (!waitingForInt5) {
-            break;
-        }
-        const uint8_t *hdr = s_cfgSecBuf + 12;
-        if (memcmp(hdr, "DEAD", 4) == 0) {
-            break;
-        }
-        if (memcmp(hdr, "CFG1", 4) == 0) {
-            // Exact RC5 layout: payload starts at offset +276 after "CFG1" (0x8003784c - 0x8003772c = 0x120 = 12 + 276)
-            char *cfgText = (char *)(s_cfgSecBuf + 12 + 276);
-            s_cfgSecBuf[2340 - 1] = '\0';
-            uint32_t v = 0;
-            if (parseKeyNumber(cfgText, "background", &v)) {
-                g_cfg.bg = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
-            }
-            if (parseKeyNumber(cfgText, "frame", &v)) {
-                g_cfg.frame = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
-            }
-            if (parseKeyNumber(cfgText, "filelist", &v)) {
-                g_cfg.filelist = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
-            }
-            if (parseKeyNumber(cfgText, "cursor", &v)) {
-                g_cfg.cursor = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
-            }
-            if (parseKeyNumber(cfgText, "text", &v)) {
-                g_cfg.text = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
-            }
-            if (parseKeyNumber(cfgText, "style", &v)) {
-                g_cfg.style = (v == 1) ? 1 : 0;
-            }
-            if (parseKeyNumber(cfgText, "wallpaper", &v)) {
-                g_cfg.wallpaper = (v == 1);
-            }
-            if (parseKeyNumber(cfgText, "actopen", &v)) {
-                applyButtonRemap(v, false);
-            }
-            if (parseKeyNumber(cfgText, "actback", &v)) {
-                applyButtonRemap(v, true);
-            }
-            if (parseKeyNumber(cfgText, "lang", &v)) {
-                rc5LangSelect((int)v);
-            }
-            if (parseKeyNumber(cfgText, "screensaver", &v)) {
-                if (v == 0u) g_cfg.screensaverSec = 0u;
-                else if (v < 10u) g_cfg.screensaverSec = 10u;
-                else if (v > 3600u) g_cfg.screensaverSec = 3600u;
-                else g_cfg.screensaverSec = (uint16_t)v;
-            }
-            break;
-        }
-    }
-    picoSendCommand(PICO_CMD_NONE, 0);
-    rc5RgbToHsv(&g_cfg.cursor, &g_cfg.cursorHsv);
-    g_cfg.cursorVMax = g_cfg.cursorHsv.v;
-    g_cfg.cursorDir = -1;
-}
-
-void rc5WallpaperLoad(void) {
-    if (!g_cfg.wallpaper) return;
-    g_cfg.hasWallpaperTex = false;
-
-    uint8_t *bgRawBuf = (uint8_t *)malloc(34u * 2316u);
-    if (!bgRawBuf) return;
-
-    picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)(PICO_EXT_GET_BG << 1));
-    uint32_t part = 0;
-    int retries = 20;
-    while (part < 34) {
-        memset(s_cfgSecBuf, 0, sizeof(s_cfgSecBuf));
-        startCDROMRead(PICO_LBA_BG_BASE + part, s_cfgSecBuf, 1, 2340, true, true);
-        const uint8_t *hdr = s_cfgSecBuf + 12;
-        if (memcmp(hdr, "DEAD", 4) == 0 || memcmp(hdr, "PART", 4) != 0) {
-            break;
-        }
-        uint16_t gotPart = (uint16_t)(hdr[4] | ((uint16_t)hdr[5] << 8));
-        uint16_t gotLen  = (uint16_t)(hdr[6] | ((uint16_t)hdr[7] << 8));
-        if (gotPart == part) {
-            if (gotLen > 2316) gotLen = 2316;
-            memcpy(bgRawBuf + part * 2316u, hdr + 8, gotLen);
-            if (part == 33) {
-                // Upload 320x240 8bpp wallpaper: first 512 B = CLUT, next 256x240 left, next 64x240 right
-                uploadIndexedTexture(&g_cfg.bgTexLeft, bgRawBuf + 512, bgRawBuf,
-                                     256, 256, 256, 496, 256, 240, GP0_COLOR_8BPP);
-                // Right strip shares the exact same CLUT!
-                sendVRAMData(bgRawBuf + 512 + (256 * 240), 512, 256, 64 / 2, 240);
-                waitForDMADone();
-                g_cfg.bgTexRight.u      = 0;
-                g_cfg.bgTexRight.v      = 0;
-                g_cfg.bgTexRight.width  = 64;
-                g_cfg.bgTexRight.height = 240;
-                g_cfg.bgTexRight.page   = gp0_page(512 / 64, 256 / 256, GP0_BLEND_SEMITRANS, GP0_COLOR_8BPP);
-                g_cfg.bgTexRight.clut   = g_cfg.bgTexLeft.clut;
-                g_cfg.hasWallpaperTex   = true;
-                break;
-            }
-            part++;
-        } else {
-            if (--retries < 0) break;
-        }
-    }
-    free(bgRawBuf);
-    picoSendCommand(PICO_CMD_NONE, 0);
-}

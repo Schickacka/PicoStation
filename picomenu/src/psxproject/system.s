@@ -236,34 +236,34 @@ delayMicrosecondsBusy:
 	jr    $ra
 	nop
 
-.section .text.rc5SetConfRetStub, "ax", @progbits
-.global rc5SetConfRetStub
-.type rc5SetConfRetStub, @function
+.section .text.pmSetConfRetStub, "ax", @progbits
+.global pmSetConfRetStub
+.type pmSetConfRetStub, @function
 
-rc5SetConfRetStub:
-	# Exact RC5 0x80020040 stub placed temporarily at 0x80000488 during SetConf
+pmSetConfRetStub:
+	# Exact PM 0x80020040 stub placed temporarily at 0x80000488 during SetConf
 	# so BIOS SetConf returns cleanly to our caller instead of launching shell!
 	lw    $ra, 20($sp)
 	addiu $sp, $sp, 24
 	jr    $ra
 	nop
 
-.section .text.rc5DummyReturn, "ax", @progbits
-.global rc5DummyReturn
-.type rc5DummyReturn, @function
+.section .text.pmDummyReturn, "ax", @progbits
+.global pmDummyReturn
+.type pmDummyReturn, @function
 
-rc5DummyReturn:
-	# Exact RC5 0x8001ff90 stub placed temporarily at 0x80000484 around _96_init
+pmDummyReturn:
+	# Exact PM 0x8001ff90 stub placed temporarily at 0x80000484 around _96_init
 	jr    $ra
 	nop
 
-.section .text.rc5LoadExecTrampoline, "ax", @progbits
-.global rc5LoadExecTrampoline
-.global rc5LoadExecTrampolineEnd
-.type rc5LoadExecTrampoline, @function
+.section .text.pmLoadExecTrampoline, "ax", @progbits
+.global pmLoadExecTrampoline
+.global pmLoadExecTrampolineEnd
+.type pmLoadExecTrampoline, @function
 
-rc5LoadExecTrampoline:
-	# Exact RC5 0x800190f8 trampoline relocated to 0x8000FF2C (kernel scratchpad):
+pmLoadExecTrampoline:
+	# Exact PM 0x800190f8 trampoline relocated to 0x8000FF2C (kernel scratchpad):
 	# 1. Zero ALL general-purpose registers $at..$ra (matching cold BIOS state)
 	# 2. Zero user RAM 0x80010000..$sp
 	# 3. Tail-call BIOS A(51h) LoadExec(0xA000B8B0, *(0xA000B948), 0)
@@ -319,4 +319,4 @@ rc5LoadExecTrampoline:
 	li    $t2, 0xa0
 	jr    $t2
 	nop
-rc5LoadExecTrampolineEnd:
+pmLoadExecTrampolineEnd:

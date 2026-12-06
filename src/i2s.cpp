@@ -410,6 +410,14 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 					break;
 				}
 
+				case picostation::FileListingStates::SAVE_CFG:
+				{
+					// Exclusive Core-1 SD access; quiesced above. Atomic config.ini write.
+					picostation::DirectoryListing::saveCfg();
+					commitReady(picostation::MenuDataKind::NONE, true);
+					break;
+				}
+
 				case picostation::FileListingStates::PP_SCAN_SD:
 				{
 					if (!listReadyState.Load())
