@@ -43,9 +43,9 @@ Baixe o executável pronto para o seu sistema na aba [**Releases**](https://gith
 - Seleciona o **idioma** do menu (incluindo **Português do Brasil — `lang = 8`**), layout da lista (`Estilo 0` com capa ou `Estilo 1` tela cheia), tempo do **Protetor de Tela (`screensaver`)** e remapeamento dos botões `Abrir`/`Voltar`.
 - Converte qualquer imagem para **`SD:/background.raw`** (`320×240` 8bpp, `77.312 B`) e ativa `wallpaper = 1` com um clique.
 
-### 4. Utilitário **Formatar SD** (`MBR + 4 MiB + FAT32`)
+### 4. Utilitário **Formatar SD** (`MBR + 4 MiB + exFAT / FAT32`)
 - Botão dedicado na barra superior (com ícone de escudo UAC) que lista **apenas** cartões SD/USB removíveis (bloqueando discos internos/SO) e solicita permissão de administrador **somente ao confirmar a formatação**.
-- Prepara o cartão no padrão recomendado para PicoStation: **MBR (DOS)**, partição alinhada em **`4 MiB` (setor `8192`)**, **`FAT32 LBA`** (incluindo suporte nativo a cartões **acima de 32 GB no Windows** sem depender do limite padrão do sistema) e clusters de **`32 KB`** (ou **`64 KB`** em cartões ≥ 128 GB).
+- Prepara o cartão no padrão recomendado para PicoStation: **MBR (DOS)**, partição alinhada em **`4 MiB` (setor `8192`)**, **`exFAT` (padrão)** ou **`FAT32 LBA`** (incluindo suporte nativo a cartões **acima de 32 GB no Windows** sem depender do limite padrão do sistema), clusters de **`32 KB`** (ou **`64 KB`** em cartões ≥ 128 GB), e verificação automática de `exfatprogs` no Linux ao selecionar `exFAT`.
 
 ---
 

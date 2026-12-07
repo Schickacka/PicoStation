@@ -17,7 +17,7 @@ jobs:
             name: PicoManager-Linux-x86_64
             mode: onefile
             sep: ":"
-            artifact_path: picomanager/dist/PicoManager
+            artifact_path: picomanager/dist/PicoManager_linux.zip
           - os: windows-latest
             name: PicoManager-Windows-x64
             mode: onedir
@@ -27,7 +27,7 @@ jobs:
             name: PicoManager-macOS-arm64
             mode: onefile
             sep: ":"
-            artifact_path: picomanager/dist/PicoManager
+            artifact_path: picomanager/dist/PicoManager-macOS-arm64.zip
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -39,7 +39,7 @@ jobs:
 
       - name: Install Linux Tk deps
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y python3-tk
+        run: sudo apt-get update && sudo apt-get install -y python3-tk zip
 
       - name: Install Python deps
         run: pip install -r picomanager/requirements.txt
@@ -52,10 +52,19 @@ jobs:
           pyinstaller --noconfirm --clean --onedir --windowed --icon=assets/icon.ico --version-file=version_info.txt --add-data "assets/icon.png;assets" --add-data "assets/icon.ico;assets" --name PicoManager app.py
           Compress-Archive -Path dist/PicoManager -DestinationPath dist/PicoManager-Windows-x64.zip -Force
 
-      - name: Build single-file executable (Linux/macOS)
-        if: runner.os != 'Windows'
+      - name: Build single-file executable (Linux) (.zip)
+        if: runner.os == 'Linux'
         working-directory: picomanager
-        run: pyinstaller --noconfirm --clean --onefile --windowed --icon=assets/icon.ico --add-data "assets/icon.png${{ matrix.sep }}assets" --add-data "assets/icon.ico${{ matrix.sep }}assets" --name PicoManager app.py
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed --icon=assets/icon.ico --add-data "assets/icon.png${{ matrix.sep }}assets" --add-data "assets/icon.ico${{ matrix.sep }}assets" --name PicoManager_linux app.py
+          zip -j dist/PicoManager_linux.zip dist/PicoManager_linux
+
+      - name: Build single-file executable (macOS) (.zip)
+        if: runner.os == 'macOS'
+        working-directory: picomanager
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed --icon=assets/icon.ico --add-data "assets/icon.png${{ matrix.sep }}assets" --add-data "assets/icon.ico${{ matrix.sep }}assets" --name PicoManager app.py
+          zip -j dist/PicoManager-macOS-arm64.zip dist/PicoManager
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -74,11 +83,13 @@ jobs:
           python-version: '3.12'
       - name: Install Python deps
         run: pip install -r picomanager/requirements.txt
-      - name: Build macOS arm64 fallback
+      - name: Build macOS arm64 fallback (.zip)
         working-directory: picomanager
-        run: pyinstaller --noconfirm --clean --onefile --windowed --icon=assets/icon.ico --add-data "assets/icon.png:assets" --add-data "assets/icon.ico:assets" --name PicoManager app.py
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed --icon=assets/icon.ico --add-data "assets/icon.png:assets" --add-data "assets/icon.ico:assets" --name PicoManager app.py
+          zip -j dist/PicoManager-macOS-arm64.zip dist/PicoManager
       - name: Upload fallback artifact
         uses: actions/upload-artifact@v4
         with:
           name: PicoManager-macOS-arm64
-          path: picomanager/dist/PicoManager
+          path: picomanager/dist/PicoManager-macOS-arm64.zip

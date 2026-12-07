@@ -151,12 +151,14 @@ static uint32_t ssRand(void) {
     return s_ssRng;
 }
 
+#define SS_MIN_Y 5
+
 static void screensaverStart(void) {
     s_ssRng ^= (s_frame * 2654435761u) ^ ((uint32_t)TIMER_VALUE(1) << 16);
     int maxX = SCREEN_WIDTH  - PM_PSLOGO_W;
     int maxY = SCREEN_HEIGHT - PM_PSLOGO_H;
     int startX = 24 + (int)(ssRand() % (uint32_t)(maxX - 48));
-    int startY = 20 + (int)(ssRand() % (uint32_t)(maxY - 40));
+    int startY = (SS_MIN_Y + 12) + (int)(ssRand() % (uint32_t)(maxY - SS_MIN_Y - 24));
     s_ssX = startX << 8;
     s_ssY = startY << 8;
 
@@ -168,6 +170,7 @@ static void screensaverStart(void) {
 }
 
 static void screensaverStepAndDraw(DMAChain *chain) {
+    const int32_t minY = SS_MIN_Y << 8;
     const int32_t maxX = (SCREEN_WIDTH  - PM_PSLOGO_W) << 8;
     const int32_t maxY = (SCREEN_HEIGHT - PM_PSLOGO_H) << 8;
 
@@ -185,8 +188,8 @@ static void screensaverStepAndDraw(DMAChain *chain) {
         hitX = true;
     }
 
-    if (s_ssY <= 0) {
-        s_ssY = 0;
+    if (s_ssY <= minY) {
+        s_ssY = minY;
         hitY = true;
     } else if (s_ssY >= maxY) {
         s_ssY = maxY;

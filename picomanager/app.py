@@ -125,7 +125,11 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "saved_ok": "Salvo com sucesso!",
         "btn_format_sd": "Formatar SD",
         "fmt_title": "Formatar Cartão SD para PicoStation",
-        "fmt_desc": "Formata um cartão SD/USB removível no padrão recomendado:\nMBR (DOS)  •  Alinhamento 4 MiB  •  FAT32  •  Clusters 32 KB (64 KB ≥ 128 GB)\n\nA elevação de administrador é solicitada apenas ao clicar em Formatar.",
+        "fmt_desc": "Formata um cartão SD/USB removível no padrão recomendado:\nMBR (DOS)  •  Alinhamento 4 MiB  •  exFAT (padrão) ou FAT32  •  32/64 KB\n\nA elevação de administrador é solicitada apenas ao clicar em Formatar.",
+        "fmt_fs_label": "Sistema de arquivos:",
+        "fmt_fs_exfat": "exFAT (Recomendado)",
+        "fmt_fs_fat32": "FAT32",
+        "fmt_exfat_missing": "Pacote 'exfatprogs' ausente no Linux! Para formatar em exFAT, instale com:\n  {cmd}\nou troque para FAT32 abaixo.",
         "fmt_no_disk": "Nenhum cartão SD / USB removível encontrado.",
         "fmt_confirm_title": "Confirmar Formatação",
         "fmt_confirm_body": "TODOS os dados de:\n\n{disk}\n\nserão apagados permanentemente.\nDeseja continuar?",
@@ -202,7 +206,11 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "saved_ok": "Saved successfully!",
         "btn_format_sd": "Format SD",
         "fmt_title": "Format SD Card for PicoStation",
-        "fmt_desc": "Formats a removable SD/USB card with the optimal PicoStation layout:\nMBR (DOS)  •  4 MiB Alignment  •  FAT32  •  32 KB Clusters (64 KB ≥ 128 GB)\n\nAdministrator elevation is requested only when you click Format.",
+        "fmt_desc": "Formats a removable SD/USB card with the optimal PicoStation layout:\nMBR (DOS)  •  4 MiB Alignment  •  exFAT (default) or FAT32  •  32/64 KB\n\nAdministrator elevation is requested only when you click Format.",
+        "fmt_fs_label": "Filesystem:",
+        "fmt_fs_exfat": "exFAT (Recommended)",
+        "fmt_fs_fat32": "FAT32",
+        "fmt_exfat_missing": "'exfatprogs' is not installed on Linux! To format as exFAT, run:\n  {cmd}\nor switch to FAT32 below.",
         "fmt_no_disk": "No removable SD / USB card found.",
         "fmt_confirm_title": "Confirm Format",
         "fmt_confirm_body": "ALL data on:\n\n{disk}\n\nwill be permanently erased.\nContinue?",
@@ -765,8 +773,39 @@ class PicoManagerApp(tk.Tk):
         combo = ttk.Combobox(dlg, textvariable=disk_var, state="readonly", width=56)
         combo.pack(padx=16, pady=(0, 8), fill="x")
 
+        fs_row = ttk.Frame(dlg, style="Panel.TFrame")
+        fs_row.pack(fill="x", padx=16, pady=(0, 8))
+        ttk.Label(fs_row, text=self.t("fmt_fs_label"), style="Panel.TLabel").pack(side="left", padx=(0, 8))
+        fs_exfat_lbl = self.t("fmt_fs_exfat")
+        fs_fat32_lbl = self.t("fmt_fs_fat32")
+        fs_var = tk.StringVar(value=fs_exfat_lbl)
+        fs_combo = ttk.Combobox(
+            fs_row,
+            textvariable=fs_var,
+            values=[fs_exfat_lbl, fs_fat32_lbl],
+            state="readonly",
+            width=24,
+        )
+        fs_combo.pack(side="left")
+
         spec_var = tk.StringVar(value="")
-        ttk.Label(dlg, textvariable=spec_var, style="Dim.TLabel").pack(padx=16, pady=(0, 8), anchor="w")
+        ttk.Label(dlg, textvariable=spec_var, style="Dim.TLabel").pack(padx=16, pady=(0, 6), anchor="w")
+
+        warn_var = tk.StringVar(value="")
+        warn_lbl = ttk.Label(dlg, textvariable=warn_var, style="Panel.TLabel", foreground="#F2B84B", justify="left")
+        warn_lbl.pack(padx=16, pady=(0, 6), anchor="w")
+
+        def current_fs_type() -> str:
+            return "exfat" if fs_var.get() == fs_exfat_lbl else "fat32"
+
+        def refresh_exfat_warning() -> Tuple[bool, str]:
+            if sys.platform.startswith("linux") and current_fs_type() == "exfat":
+                ok_exfat, info = sd_format.check_linux_exfat_support()
+                if not ok_exfat:
+                    warn_var.set(self.t("fmt_exfat_missing").format(cmd=info))
+                    return False, info
+            warn_var.set("")
+            return True, ""
 
         def populate() -> None:
             nonlocal disks
@@ -784,14 +823,20 @@ class PicoManagerApp(tk.Tk):
             else:
                 disk_var.set(self.t("fmt_no_disk"))
                 spec_var.set("")
+                refresh_exfat_warning()
 
         def on_sel(_e=None) -> None:
             dsk = disk_map.get(disk_var.get())
+            fs_lbl = "exFAT" if current_fs_type() == "exfat" else "FAT32"
             if dsk:
                 cl = sd_format.recommend_cluster_kb(dsk.size_bytes)
-                spec_var.set(f"FAT32  •  {cl} KB/cluster  •  MBR  •  4 MiB  •  PICOSTATION")
+                spec_var.set(f"{fs_lbl}  •  {cl} KB/cluster  •  MBR  •  4 MiB  •  PICOSTATION")
+            else:
+                spec_var.set("")
+            refresh_exfat_warning()
 
         combo.bind("<<ComboboxSelected>>", on_sel)
+        fs_combo.bind("<<ComboboxSelected>>", on_sel)
         populate()
 
         btns = ttk.Frame(dlg, style="Panel.TFrame")
@@ -801,6 +846,15 @@ class PicoManagerApp(tk.Tk):
             dsk = disk_map.get(disk_var.get())
             if not dsk:
                 messagebox.showwarning(self.t("fmt_title"), self.t("fmt_no_disk"), parent=dlg)
+                return
+            fs_sel = current_fs_type()
+            ok_exfat, info_cmd = refresh_exfat_warning()
+            if not ok_exfat:
+                messagebox.showwarning(
+                    self.t("fmt_title"),
+                    self.t("fmt_exfat_missing").format(cmd=info_cmd),
+                    parent=dlg,
+                )
                 return
             if not messagebox.askyesno(
                 self.t("fmt_confirm_title"),
@@ -815,7 +869,7 @@ class PicoManagerApp(tk.Tk):
             self.busy = True
 
             def worker() -> None:
-                ok, msg = sd_format.format_sd_for_picostation(dsk, label="PICOSTATION")
+                ok, msg = sd_format.format_sd_for_picostation(dsk, label="PICOSTATION", fs_type=fs_sel)
 
                 def done() -> None:
                     self.busy = False
