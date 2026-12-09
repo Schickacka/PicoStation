@@ -49,21 +49,21 @@ jobs:
         working-directory: picomanager
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --onedir --windowed --icon=assets/icon.ico --version-file=version_info.txt --add-data "assets/icon.png;assets" --add-data "assets/icon.ico;assets" --name PicoManager app.py
+          pyinstaller --noconfirm --clean --onedir --windowed --icon=assets/icon.ico --version-file=version_info.txt --add-data "assets/icon.png;assets" --add-data "assets/icon.ico;assets" --add-data "assets/cheats_db.zip;assets" --name PicoManager app.py
           Compress-Archive -Path dist/PicoManager -DestinationPath dist/PicoManager-Windows-x64.zip -Force
 
       - name: Build single-file executable (Linux) (.zip)
         if: runner.os == 'Linux'
         working-directory: picomanager
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --icon=assets/icon.ico --add-data "assets/icon.png${{ matrix.sep }}assets" --add-data "assets/icon.ico${{ matrix.sep }}assets" --name PicoManager_linux app.py
+          pyinstaller --noconfirm --clean --onefile --windowed --icon=assets/icon.ico --add-data "assets/icon.png${{ matrix.sep }}assets" --add-data "assets/icon.ico${{ matrix.sep }}assets" --add-data "assets/cheats_db.zip${{ matrix.sep }}assets" --name PicoManager_linux app.py
           zip -j dist/PicoManager_linux.zip dist/PicoManager_linux
 
       - name: Build single-file executable (macOS) (.zip)
         if: runner.os == 'macOS'
         working-directory: picomanager
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --icon=assets/icon.ico --add-data "assets/icon.png${{ matrix.sep }}assets" --add-data "assets/icon.ico${{ matrix.sep }}assets" --name PicoManager app.py
+          pyinstaller --noconfirm --clean --onefile --windowed --icon=assets/icon.ico --add-data "assets/icon.png${{ matrix.sep }}assets" --add-data "assets/icon.ico${{ matrix.sep }}assets" --add-data "assets/cheats_db.zip${{ matrix.sep }}assets" --name PicoManager app.py
           zip -j dist/PicoManager-macOS-arm64.zip dist/PicoManager
 
       - name: Upload artifact
@@ -86,7 +86,7 @@ jobs:
       - name: Build macOS arm64 fallback (.zip)
         working-directory: picomanager
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --icon=assets/icon.ico --add-data "assets/icon.png:assets" --add-data "assets/icon.ico:assets" --name PicoManager app.py
+          pyinstaller --noconfirm --clean --onefile --windowed --icon=assets/icon.ico --add-data "assets/icon.png:assets" --add-data "assets/icon.ico:assets" --add-data "assets/cheats_db.zip:assets" --name PicoManager app.py
           zip -j dist/PicoManager-macOS-arm64.zip dist/PicoManager
       - name: Upload fallback artifact
         uses: actions/upload-artifact@v4

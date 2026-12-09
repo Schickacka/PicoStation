@@ -141,9 +141,7 @@ static const int dcttab[48] = {
  *                enough registers)
  **************************************************************************************/
 // about 1ms faster in RAM
-#ifdef PICO_ON_DEVICE
 __attribute__((section(".time_critical.FDCT32")))
-#endif
 void FDCT32(int *buf, int *dest, int offset, int oddBlock, int gb)
 {
     int i, s, tmp, es;

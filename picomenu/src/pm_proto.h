@@ -40,13 +40,17 @@ typedef enum {
     PICO_EXT_OVERCLOCK       = 5, // arg 10 (off) / 11 (on)
     PICO_EXT_HARD_RESET      = 6, // arg 13 -> RP2040 pulses PS1 Pin::RESET for clean Full Boot
     PICO_EXT_GET_SYSINFO     = 7, // arg 14 -> RP2040 fills SYS1 telemetry at PICO_LBA_SYSINFO
-    PICO_EXT_SAVE_CFG        = 8  // arg 16/17 -> PicoMenu persist config hook
+    PICO_EXT_SAVE_CFG        = 8, // arg 16/17 -> PicoMenu persist config hook
+    PICO_EXT_GET_LASTGAME    = 9, // arg 18 -> RP2040 fills LASTGAME at PICO_LBA_LASTGAME
+    PICO_EXT_MOUNT_LASTGAME  = 10,// arg 20 -> RP2040 mounts SD:/lastgame.txt
+    PICO_EXT_SET_LASTCHEATS  = 11 // arg 22/23 -> begin/end 16-byte lastgame cheat bitmask stream
 } PicoExtendedCmd;
 
 // Exact PM virtual LBAs (drive sector = 4650 + LBA)
 #define PICO_LBA_LISTING      100 // sector 4750 ("LST1")
 #define PICO_LBA_CFG          150 // sector 4800 ("CFG1" / "DEAD")
 #define PICO_LBA_SYSINFO      160 // sector 4810 ("SYS1" RP2040 telemetry)
+#define PICO_LBA_LASTGAME     165 // sector 4815 ("LSTG" / "DEAD" last played game)
 #define PICO_LBA_COVER_BASE   200 // sectors 4850..4857 (8 x 2114 B, "PART" / "DEAD")
 #define PICO_LBA_CHEAT_BASE   250 // sectors 4900..4902 (3 x 2048 B, "CHT1" / "CHT0")
 #define PICO_LBA_BG_BASE      300 // sectors 4950..4983 (34 x 2316 B, "PART" / "DEAD")

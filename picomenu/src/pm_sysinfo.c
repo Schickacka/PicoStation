@@ -12,9 +12,9 @@
 #include "pm_proto.h"
 #include "pm_ui.h"
 
-#define PICOSTATION_VER_SHORT "2.4"
+#define PICOSTATION_VER_SHORT "2.5"
 #define PICOMENU_VER_SHORT    "2.5"
-#define PICOPLAYER_VER_SHORT  "2.0"
+#define PICOPLAYER_VER_SHORT  "2.1"
 
 typedef struct __attribute__((packed)) {
     char     magic[4];       /* "SYS1" */

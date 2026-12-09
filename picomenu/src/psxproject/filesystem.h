@@ -24,7 +24,7 @@ typedef struct{
 
 int initFilesystem(void);
 uint32_t getRootDirLba(uint8_t *pvdSector, uint32_t *LBA);
-int parseDirRecord(uint8_t *dataSector, uint8_t *recordLength, DirectoryEntry *directoryEntry);
+int parseDirRecord(uint8_t *dataSector, uint32_t remaining, uint8_t *recordLength, DirectoryEntry *directoryEntry);
 int getRootDirData(void *rootDirData);
 uint32_t getLbaToFile(const char *filename);
 bool getFileInfo(const char *filename, DirectoryEntry *output);

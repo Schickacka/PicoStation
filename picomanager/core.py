@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PicoManager Core — Open-source SD Card Manager & Audio Encoder for PicoStation 2.4.
+PicoManager Core — Open-source SD Card Manager & Audio Encoder for PicoStation 2.5.
 
 Features:
 - PS1 ISO9660 GameID extraction from .cue/.bin (SYSTEM.CNF -> SLUS-00748)
@@ -25,6 +25,7 @@ import tempfile
 import unicodedata
 import urllib.parse
 import urllib.request
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
@@ -137,11 +138,13 @@ class MenuConfigData:
     lang: int = 8           # PT-BR
     screensaver: int = 60   # Segundos para protetor de tela DVD (0 = desligado)
     # PicoStation Release 2.4 hybrid-save keys (backward compatible; old config.ini OK)
-    theme: int = 0          # 0 PS1 Fat,1 PSone Slim,2 Midnight/OLED,3 Personalizado
+    theme: int = 0          # 0 PlayStation,1 PSone,2 Midnight/OLED,3 Personalizado
     opt_overclock: int = 1  # Opção padrão de boot: Overclock
     opt_edc: int = 1        # Opção padrão de boot: Correção EDC
     opt_bootsector: int = 1 # Opção padrão de boot: Correção Bootsector
     save_target: int = 0    # 0 SD(config.ini), 1 Memory Card Slot1
+    autostart: int = 0      # 0 desativado, 3/5/10 segundos para autoinicio do ultimo jogo
+    ppskin: int = 0         # 0 PU-20 (clássico), 1 Studio Prata (claro)
     rev: int = 0            # Contador monotônico para sync SD<->MC<->PicoManager
     crc32: int = 0          # CRC32 (IEEE) do corpo canônico (sem rev/crc32)
 
@@ -367,24 +370,41 @@ def list_storage_drives(include_fixed: bool = False) -> List[Tuple[str, str]]:
 
     if sys_name == "Linux":
         try:
-            res = subprocess.run(
-                ["lsblk", "-J", "-o", "NAME,RM,HOTPLUG,MOUNTPOINT,LABEL,SIZE,TYPE"],
-                capture_output=True, text=True, timeout=5, check=False,
-            )
-            if res.returncode == 0 and res.stdout:
-                data = json.loads(res.stdout)
+            data = None
+            for cols in ("NAME,RM,HOTPLUG,MOUNTPOINTS,LABEL,SIZE,TYPE",
+                         "NAME,RM,HOTPLUG,MOUNTPOINT,LABEL,SIZE,TYPE"):
+                res = subprocess.run(["lsblk", "-J", "-o", cols],
+                                     capture_output=True, text=True, timeout=5, check=False)
+                if res.returncode == 0 and res.stdout:
+                    data = json.loads(res.stdout)
+                    break
+            if data:
                 def _walk(nodes, parent_rm=False):
                     for n in nodes or []:
-                        rm = bool(n.get("rm")) or bool(n.get("hotplug")) or parent_rm
-                        mp = n.get("mountpoint")
-                        if mp and mp not in ("/", "/boot", "/boot/efi", "[SWAP]"):
-                            if include_fixed or rm:
-                                lbl = n.get("label") or Path(mp).name or n.get("name", "")
-                                sz = n.get("size") or ""
-                                tag = "SD/USB" if rm else "Fixo"
-                                drives.append((mp, f"[{tag}] {lbl} ({sz}) — {mp}"))
+                        rm = bool(n.get("rm")) or parent_rm
+                        mps = n.get("mountpoints") or ([n.get("mountpoint")] if n.get("mountpoint") else [])
+                        for mp in mps:
+                            if mp and mp not in ("/", "/boot", "/boot/efi", "[SWAP]"):
+                                if include_fixed or rm:
+                                    lbl = n.get("label") or Path(mp).name or n.get("name", "")
+                                    sz = n.get("size") or ""
+                                    tag = "SD/USB" if rm else "Fixo"
+                                    drives.append((mp, f"[{tag}] {lbl} ({sz}) — {mp}"))
                         _walk(n.get("children"), rm)
                 _walk(data.get("blockdevices"))
+        except Exception:
+            pass
+    elif sys_name == "Darwin":
+        # macOS: mounted external volumes show up in mount(8) as /Volumes/<name>.
+        try:
+            res = subprocess.run(["mount"], capture_output=True, text=True, timeout=5, check=False)
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    if " on /Volumes/" in line:
+                        mp = line.split(" on ", 1)[1].split(" (", 1)[0]
+                        drives.append((mp, f"[SD/USB] {Path(mp).name} — {mp}"))
+                    elif include_fixed and " on / " in line:
+                        drives.append(("/", "[Fixo] / — /"))
         except Exception:
             pass
     elif sys_name == "Windows":
@@ -441,7 +461,7 @@ def list_sd_games(sd_root: Path) -> List[GameEntry]:
                     has_cue_cov=cue_cov,
                     has_folder_cov=folder_cov,
                     has_cht=cue.with_suffix(".cht").is_file(),
-                    has_lsd=cue.with_suffix(".lsd").is_file(),
+                    has_lsd=cue.with_suffix(".lsd").is_file() or cue.with_suffix(".sbi").is_file(),
                 ))
     return games
 
@@ -465,9 +485,61 @@ def detect_default_db_dir() -> Optional[Path]:
     return None
 
 
-def _find_db_file(folder: Path, game_id: str, ext: str) -> Optional[Path]:
+_BUNDLED_CHEATS_CACHE: Optional[Dict[str, bytes]] = None
+
+
+def _get_bundled_cheats_zip() -> Optional[Path]:
+    candidates: List[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "assets" / "cheats_db.zip")
+    candidates.append(Path(__file__).resolve().parent / "assets" / "cheats_db.zip")
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / "assets" / "cheats_db.zip")
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+def get_bundled_cheat_text(game_id: str) -> Optional[str]:
+    """Read PicoMenu-ready .cht text for game_id from bundled DuckStation chtdb zip."""
+    global _BUNDLED_CHEATS_CACHE
+    if _BUNDLED_CHEATS_CACHE is None:
+        zpath = _get_bundled_cheats_zip()
+        cache: Dict[str, bytes] = {}
+        if zpath is not None:
+            try:
+                with zipfile.ZipFile(zpath, "r") as zf:
+                    for name in zf.namelist():
+                        if name.lower().endswith(".cht"):
+                            cache[Path(name).stem.upper()] = zf.read(name)
+            except Exception:
+                cache = {}
+        _BUNDLED_CHEATS_CACHE = cache
+
+    if not _BUNDLED_CHEATS_CACHE or not game_id:
+        return None
+    keys = [game_id.upper()]
+    if "-" in game_id and len(game_id) == 10:
+        p, d = game_id.split("-", 1)
+        if len(d) == 5:
+            keys.append(f"{p.upper()}_{d[:3]}.{d[3:]}")
+    elif "_" in game_id and "." in game_id and len(game_id) == 11:
+        p, rest = game_id.split("_", 1)
+        d = rest.replace(".", "")
+        if len(d) == 5:
+            keys.append(f"{p.upper()}-{d}")
+    for k in keys:
+        data = _BUNDLED_CHEATS_CACHE.get(k)
+        if data:
+            return data.decode("latin-1", errors="replace")
+    return None
+
+
+def _find_db_file(folder: Optional[Path], game_id: str, ext: str) -> Optional[Path]:
     """Finds <GAMEID>.<ext> supporting both SLUS-01279 and SLUS_012.79 naming (case-insensitive)."""
-    if not folder.is_dir():
+    if folder is None or not folder.is_dir():
         return None
     # Build both canonical formats: SLUS-01279 and SLUS_012.79
     candidates = [f"{game_id}{ext}", f"{game_id}{ext.upper()}"]
@@ -485,7 +557,7 @@ def _find_db_file(folder: Path, game_id: str, ext: str) -> Optional[Path]:
 
 def scan_and_populate_sd(
     sd_root: Path,
-    db_root: Path,
+    db_root: Optional[Path] = None,
     cover_style: str = "default",
     folder_cover_style: Optional[str] = "default",
     apply_folder_covers: bool = True,
@@ -513,11 +585,13 @@ def scan_and_populate_sd(
     total = max(1, len(cue_files))
     log(f"Encontrados {len(cue_files)} arquivos .cue no SD Card.")
 
-    cover_dir = db_root / "covers" / cover_style
-    alt_cover_dir = db_root / "covers" / "default"
-    folder_cov_dir = db_root / "covers" / (folder_cover_style or cover_style)
-    cht_dir = db_root / "cht"
-    lsd_dir = db_root / "lsd"
+    has_covers_db = bool(db_root and (db_root / "covers").is_dir())
+    cover_dir = (db_root / "covers" / cover_style) if db_root else None
+    alt_cover_dir = (db_root / "covers" / "default") if db_root else None
+    folder_cov_dir = (db_root / "covers" / (folder_cover_style or cover_style)) if db_root else None
+    cht_dir = (db_root / "cht") if db_root else None
+    lsd_dir = (db_root / "lsd") if db_root else None
+    sbi_dir = (db_root / "sbi") if db_root else None
     done_folders: set[Path] = set()
 
     for idx, cue in enumerate(cue_files):
@@ -529,24 +603,25 @@ def scan_and_populate_sd(
             log(f"[AVISO] Sem SYSTEM.CNF/GameID: {cue.relative_to(sd_root)}")
             continue
 
-        # 1) Cover for .cue (Disc image)
+        # 1) Cover for .cue (Disc image — strictly from /covers)
         src_cov = _find_db_file(cover_dir, game_id, ".cov") or _find_db_file(alt_cover_dir, game_id, ".cov")
-        dst_cov = cue.with_suffix(".cov")
-        if src_cov is not None:
-            if overwrite or not dst_cov.is_file():
-                try:
-                    shutil.copy2(src_cov, dst_cov)
-                    stats.covers_copied += 1
-                    log(f"[DISCO] {game_id} -> {dst_cov.relative_to(sd_root)}")
-                except OSError as e:
-                    stats.errors += 1
-                    log(f"[ERRO] Disco {dst_cov.name}: {e}")
-        else:
-            stats.missing_covers += 1
-            log(f"[FALTA] Capa {game_id}.cov não encontrada para {cue.name}")
+        if has_covers_db:
+            dst_cov = cue.with_suffix(".cov")
+            if src_cov is not None:
+                if overwrite or not dst_cov.is_file():
+                    try:
+                        shutil.copy2(src_cov, dst_cov)
+                        stats.covers_copied += 1
+                        log(f"[DISCO] {game_id} -> {dst_cov.relative_to(sd_root)}")
+                    except OSError as e:
+                        stats.errors += 1
+                        log(f"[ERRO] Disco {dst_cov.name}: {e}")
+            else:
+                stats.missing_covers += 1
+                log(f"[FALTA] Capa {game_id}.cov não encontrada para {cue.name}")
 
-        # 2) Cover for parent game folder (Box/Cover image)
-        if apply_folder_covers and cue.parent != sd_root and cue.parent not in done_folders:
+        # 2) Cover for parent game folder (Box/Cover image — strictly from /covers)
+        if has_covers_db and apply_folder_covers and cue.parent != sd_root and cue.parent not in done_folders:
             done_folders.add(cue.parent)
             f_src = _find_db_file(folder_cov_dir, game_id, ".cov") or src_cov
             f_dst = cue.parent.parent / f"{cue.parent.name}.cov"
@@ -559,31 +634,54 @@ def scan_and_populate_sd(
                     stats.errors += 1
                     log(f"[ERRO] Capa pasta {f_dst.name}: {e}")
 
-        # 3) Cheat (.cht — supports both SLUS-01279.cht and SLUS_012.79.cht)
+        # 3) Cheat (.cht — external db /cht first, else bundled DuckStation chtdb)
         if copy_cheats:
-            src_cht = _find_db_file(cht_dir, game_id, ".cht")
             dst_cht = cue.with_suffix(".cht")
-            if src_cht is not None and (overwrite or not dst_cht.is_file()):
-                try:
-                    shutil.copy2(src_cht, dst_cht)
-                    stats.cheats_copied += 1
-                    log(f"[CHEAT] {game_id} -> {dst_cht.relative_to(sd_root)}")
-                except OSError as e:
-                    stats.errors += 1
-                    log(f"[ERRO] Cheat {dst_cht.name}: {e}")
+            if overwrite or not dst_cht.is_file():
+                src_cht = _find_db_file(cht_dir, game_id, ".cht")
+                if src_cht is not None:
+                    try:
+                        shutil.copy2(src_cht, dst_cht)
+                        stats.cheats_copied += 1
+                        log(f"[CHEAT] {game_id} -> {dst_cht.relative_to(sd_root)}")
+                    except OSError as e:
+                        stats.errors += 1
+                        log(f"[ERRO] Cheat {dst_cht.name}: {e}")
+                else:
+                    bundled_cht = get_bundled_cheat_text(game_id)
+                    if bundled_cht:
+                        try:
+                            dst_cht.write_text(bundled_cht, encoding="latin-1", newline="\n")
+                            stats.cheats_copied += 1
+                            log(f"[CHEAT] {game_id} (chtdb) -> {dst_cht.relative_to(sd_root)}")
+                        except OSError as e:
+                            stats.errors += 1
+                            log(f"[ERRO] Cheat {dst_cht.name}: {e}")
 
-        # 4) LibCrypt (.lsd — supports both SLUS-01279.lsd and SLUS_012.79.lsd)
-        if copy_lsd:
+        # 4) LibCrypt (.lsd in /lsd or .sbi in /sbi — NEVER from /covers)
+        if copy_lsd and db_root is not None:
             src_lsd = _find_db_file(lsd_dir, game_id, ".lsd")
-            dst_lsd = cue.with_suffix(".lsd")
-            if src_lsd is not None and (overwrite or not dst_lsd.is_file()):
-                try:
-                    shutil.copy2(src_lsd, dst_lsd)
-                    stats.lsds_copied += 1
-                    log(f"[LSD] {game_id} -> {dst_lsd.relative_to(sd_root)}")
-                except OSError as e:
-                    stats.errors += 1
-                    log(f"[ERRO] LSD {dst_lsd.name}: {e}")
+            src_sbi = _find_db_file(sbi_dir, game_id, ".sbi") if src_lsd is None else None
+            if src_lsd is not None:
+                dst_lsd = cue.with_suffix(".lsd")
+                if overwrite or not dst_lsd.is_file():
+                    try:
+                        shutil.copy2(src_lsd, dst_lsd)
+                        stats.lsds_copied += 1
+                        log(f"[LSD] {game_id} -> {dst_lsd.relative_to(sd_root)}")
+                    except OSError as e:
+                        stats.errors += 1
+                        log(f"[ERRO] LSD {dst_lsd.name}: {e}")
+            elif src_sbi is not None:
+                dst_sbi = cue.with_suffix(".sbi")
+                if overwrite or not dst_sbi.is_file():
+                    try:
+                        shutil.copy2(src_sbi, dst_sbi)
+                        stats.lsds_copied += 1
+                        log(f"[SBI] {game_id} -> {dst_sbi.relative_to(sd_root)}")
+                    except OSError as e:
+                        stats.errors += 1
+                        log(f"[ERRO] SBI {dst_sbi.name}: {e}")
 
     return stats
 
@@ -591,6 +689,28 @@ def scan_and_populate_sd(
 # ---------------------------------------------------------------------------
 # config.ini Reader / Writer
 # ---------------------------------------------------------------------------
+
+def _clamp_cfg(cfg: MenuConfigData) -> MenuConfigData:
+    """Mirror PicoMenu pm_config.c clamps so Python<->C round-trips are stable."""
+    cfg.theme = cfg.theme if 0 <= int(cfg.theme) <= 3 else 0
+    cfg.style = 1 if cfg.style else 0
+    cfg.wallpaper = 1 if cfg.wallpaper else 0
+    cfg.opt_overclock = 1 if cfg.opt_overclock else 0
+    cfg.opt_edc = 1 if cfg.opt_edc else 0
+    cfg.opt_bootsector = 1 if cfg.opt_bootsector else 0
+    cfg.save_target = 1 if int(cfg.save_target) == 1 else 0
+    if cfg.actopen not in (8, 12, 13, 14, 15):
+        cfg.actopen = 14
+    if cfg.actback not in (8, 12, 13, 14, 15):
+        cfg.actback = 13
+    if cfg.lang not in (0, 1, 2, 3, 5, 8):
+        cfg.lang = 8
+    if cfg.screensaver != 0:
+        cfg.screensaver = max(10, min(3600, int(cfg.screensaver)))
+    cfg.autostart = int(cfg.autostart) if int(cfg.autostart) in (0, 3, 5, 10) else 0
+    cfg.ppskin = 1 if int(getattr(cfg, "ppskin", 0)) == 1 else 0
+    return cfg
+
 
 def load_config_ini(sd_root: Path) -> MenuConfigData:
     cfg = MenuConfigData()
@@ -610,9 +730,9 @@ def load_config_ini(sd_root: Path) -> MenuConfigData:
                     setattr(cfg, kl, hv)
             elif kl in ("style", "wallpaper", "actopen", "actback", "lang", "screensaver",
                         "theme", "opt_overclock", "opt_edc", "opt_bootsector", "save_target",
-                        "rev", "crc32"):
+                        "autostart", "ppskin", "rev", "crc32"):
                 try:
-                    val = int(v, 0)
+                    val = int(v, 0) if not (len(v) > 1 and v[0] == "0" and v[1].isdigit()) else int(v, 10)
                     if kl == "screensaver":
                         if val < 0:
                             continue  # Reject negative values (matches firmware pm_config.c)
@@ -622,7 +742,7 @@ def load_config_ini(sd_root: Path) -> MenuConfigData:
                     pass
     except OSError:
         pass
-    return cfg
+    return _clamp_cfg(cfg)
 
 
 def _cfg_canonical_body(cfg: MenuConfigData) -> str:
@@ -646,6 +766,8 @@ def _cfg_canonical_body(cfg: MenuConfigData) -> str:
         f"opt_edc={cfg.opt_edc}\n"
         f"opt_bootsector={cfg.opt_bootsector}\n"
         f"save_target={cfg.save_target}\n"
+        f"autostart={cfg.autostart}\n"
+        f"ppskin={cfg.ppskin}\n"
     )
 
 
@@ -664,11 +786,18 @@ def save_config_ini(sd_root: Path, cfg: MenuConfigData) -> Path:
         cfg.rev = max(int(cfg.rev), int(on_disk.rev)) + 1
     except OSError:
         cfg.rev = int(cfg.rev) + 1
+    _clamp_cfg(cfg)
     body = _cfg_canonical_body(cfg)
     crc = _cfg_crc32(cfg)
     cfg.crc32 = crc
     content = body + f"rev={cfg.rev}\n" + f"crc32=0x{crc:08X}\n"
-    path.write_text(content, encoding="utf-8")
+    # Atomic + LF-stable write (S4-A7): temp in same dir, fsync, replace.
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(content)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
     return path
 
 
@@ -819,6 +948,7 @@ def _export_album_art_cov(
       2) Falls back to downloading official album art from iTunes when auto_tag_online is enabled.
     """
     if Image is None:
+        log("  [CAPA] Pillow (PIL) não instalado — capa ignorada. Instale com: pip install pillow")
         return False
 
     try:
@@ -853,8 +983,8 @@ def _export_album_art_cov(
                         convert_image_to_cov(dl_img, dst_cov)
                         log(f"  [CAPA] Online -> {dst_cov.name}")
                         return True
-    except Exception:
-        pass
+    except Exception as exc:
+        log(f"  [CAPA] Falha ao gerar capa de {src_file.name}: {exc}")
     return False
 
 

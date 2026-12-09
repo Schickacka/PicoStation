@@ -689,7 +689,7 @@ static void __time_critical_func(st_qword) (BYTE* ptr, QWORD val)	/* Store an 8-
 /*-----------------------------------------------------------------------*/
 
 /* Test if the byte is DBC 1st byte */
-static int __time_critical_func(dbc_1st) (BYTE c)
+static int dbc_1st (BYTE c)
 {
 #if FF_CODE_PAGE == 0		/* Variable code page */
 	if (DbcTbl && c >= DbcTbl[0]) {
@@ -709,7 +709,7 @@ static int __time_critical_func(dbc_1st) (BYTE c)
 
 
 /* Test if the byte is DBC 2nd byte */
-static int __time_critical_func(dbc_2nd) (BYTE c)
+static int dbc_2nd (BYTE c)
 {
 #if FF_CODE_PAGE == 0		/* Variable code page */
 	if (DbcTbl && c >= DbcTbl[4]) {
@@ -733,7 +733,7 @@ static int __time_critical_func(dbc_2nd) (BYTE c)
 #if FF_USE_LFN
 
 /* Get a Unicode code point from the TCHAR string in defined API encodeing */
-static DWORD __time_critical_func(tchar2uni) (	/* Returns a character in UTF-16 encoding (>=0x10000 on surrogate pair, 0xFFFFFFFF on decode error) */
+static DWORD tchar2uni (	/* Returns a character in UTF-16 encoding (>=0x10000 on surrogate pair, 0xFFFFFFFF on decode error) */
 	const TCHAR** str		/* Pointer to pointer to TCHAR string in configured encoding */
 )
 {
@@ -802,7 +802,7 @@ static DWORD __time_critical_func(tchar2uni) (	/* Returns a character in UTF-16 
 
 
 /* Store a Unicode char in defined API encoding */
-static UINT __time_critical_func(put_utf) (	/* Returns number of encoding units written (0:buffer overflow or wrong encoding) */
+static UINT put_utf (	/* Returns number of encoding units written (0:buffer overflow or wrong encoding) */
 	DWORD chr,	/* UTF-16 encoded character (Surrogate pair if >=0x10000) */
 	TCHAR* buf,	/* Output buffer */
 	UINT szb	/* Size of the buffer */
@@ -892,7 +892,7 @@ static UINT __time_critical_func(put_utf) (	/* Returns number of encoding units 
 /* Request/Release grant to access the volume                            */
 /*-----------------------------------------------------------------------*/
 
-static int __time_critical_func(lock_volume) (	/* 1:Ok, 0:timeout */
+static int lock_volume (	/* 1:Ok, 0:timeout */
 	FATFS* fs,				/* Filesystem object to lock */
 	int syslock				/* System lock required */
 )
@@ -917,7 +917,7 @@ static int __time_critical_func(lock_volume) (	/* 1:Ok, 0:timeout */
 }
 
 
-static void __time_critical_func(unlock_volume) (
+static void unlock_volume (
 	FATFS* fs,		/* Filesystem object */
 	FRESULT res		/* Result code to be returned */
 )
@@ -942,7 +942,7 @@ static void __time_critical_func(unlock_volume) (
 /* File shareing control functions                                       */
 /*-----------------------------------------------------------------------*/
 
-static FRESULT __time_critical_func(chk_share) (	/* Check if the file can be accessed */
+static FRESULT chk_share (	/* Check if the file can be accessed */
 	DIR* dp,		/* Directory object pointing the file to be checked */
 	int acc			/* Desired access type (0:Read mode open, 1:Write mode open, 2:Delete or rename) */
 )
@@ -969,7 +969,7 @@ static FRESULT __time_critical_func(chk_share) (	/* Check if the file can be acc
 }
 
 
-static int __time_critical_func(enq_share) (void)	/* Check if an entry is available for a new object */
+static int enq_share (void)	/* Check if an entry is available for a new object */
 {
 	UINT i;
 
@@ -978,7 +978,7 @@ static int __time_critical_func(enq_share) (void)	/* Check if an entry is availa
 }
 
 
-static UINT __time_critical_func(inc_share) (	/* Increment object open counter and returns its index (0:Internal error) */
+static UINT inc_share (	/* Increment object open counter and returns its index (0:Internal error) */
 	DIR* dp,	/* Directory object pointing the file to register or increment */
 	int acc		/* Desired access (0:Read, 1:Write, 2:Delete/Rename) */
 )
@@ -1009,7 +1009,7 @@ static UINT __time_critical_func(inc_share) (	/* Increment object open counter a
 }
 
 
-static FRESULT __time_critical_func(dec_share) (	/* Decrement object open counter */
+static FRESULT dec_share (	/* Decrement object open counter */
 	UINT i			/* Semaphore index (1..) */
 )
 {
@@ -1033,7 +1033,7 @@ static FRESULT __time_critical_func(dec_share) (	/* Decrement object open counte
 }
 
 
-static void __time_critical_func(clear_share) (	/* Clear all lock entries of the volume */
+static void clear_share (	/* Clear all lock entries of the volume */
 	FATFS* fs
 )
 {
@@ -1105,7 +1105,7 @@ static FRESULT __time_critical_func(move_window) (	/* Returns FR_OK or FR_DISK_E
 /* Synchronize filesystem and data on the storage                        */
 /*-----------------------------------------------------------------------*/
 
-static FRESULT __time_critical_func(sync_fs) (	/* Returns FR_OK or FR_DISK_ERR */
+static FRESULT sync_fs (	/* Returns FR_OK or FR_DISK_ERR */
 	FATFS* fs		/* Filesystem object */
 )
 {
@@ -1236,7 +1236,7 @@ static DWORD __time_critical_func(get_fat) (		/* 0xFFFFFFFF:Disk error, 1:Intern
 /* FAT access - Change value of an FAT entry                             */
 /*-----------------------------------------------------------------------*/
 
-static FRESULT __time_critical_func(put_fat) (	/* FR_OK(0):succeeded, !=0:error */
+static FRESULT put_fat (	/* FR_OK(0):succeeded, !=0:error */
 	FATFS* fs,		/* Corresponding filesystem object */
 	DWORD clst,		/* FAT index number (cluster number) to be changed */
 	DWORD val		/* New value to be set to the entry */
@@ -1301,7 +1301,7 @@ static FRESULT __time_critical_func(put_fat) (	/* FR_OK(0):succeeded, !=0:error 
 /* Find a contiguous free cluster block */
 /*--------------------------------------*/
 
-static DWORD __time_critical_func(find_bitmap) (	/* 0:Not found, 2..:Cluster block found, 0xFFFFFFFF:Disk error */
+static DWORD find_bitmap (	/* 0:Not found, 2..:Cluster block found, 0xFFFFFFFF:Disk error */
 	FATFS* fs,	/* Filesystem object */
 	DWORD clst,	/* Cluster number to scan from */
 	DWORD ncl	/* Number of contiguous clusters to find (1..) */
@@ -1341,7 +1341,7 @@ static DWORD __time_critical_func(find_bitmap) (	/* 0:Not found, 2..:Cluster blo
 /* Set/Clear a block of allocation bitmap */
 /*----------------------------------------*/
 
-static FRESULT __time_critical_func(change_bitmap) (
+static FRESULT change_bitmap (
 	FATFS* fs,	/* Filesystem object */
 	DWORD clst,	/* Cluster number to change from */
 	DWORD ncl,	/* Number of clusters to be changed */
@@ -1377,7 +1377,7 @@ static FRESULT __time_critical_func(change_bitmap) (
 /* Fill the first fragment of the FAT chain    */
 /*---------------------------------------------*/
 
-static FRESULT __time_critical_func(fill_first_frag) (
+static FRESULT fill_first_frag (
 	FFOBJID* obj	/* Pointer to the corresponding object */
 )
 {
@@ -1400,7 +1400,7 @@ static FRESULT __time_critical_func(fill_first_frag) (
 /* Fill the last fragment of the FAT chain     */
 /*---------------------------------------------*/
 
-static FRESULT __time_critical_func(fill_last_frag) (
+static FRESULT fill_last_frag (
 	FFOBJID* obj,	/* Pointer to the corresponding object */
 	DWORD lcl,		/* Last cluster of the fragment */
 	DWORD term		/* Value to set the last FAT entry */
@@ -1426,7 +1426,7 @@ static FRESULT __time_critical_func(fill_last_frag) (
 /* FAT handling - Remove a cluster chain                                 */
 /*-----------------------------------------------------------------------*/
 
-static FRESULT __time_critical_func(remove_chain) (	/* FR_OK(0):succeeded, !=0:error */
+static FRESULT remove_chain (	/* FR_OK(0):succeeded, !=0:error */
 	FFOBJID* obj,		/* Corresponding object */
 	DWORD clst,			/* Cluster to remove a chain from */
 	DWORD pclst			/* Previous cluster of clst (0 if entire chain) */
@@ -1521,7 +1521,7 @@ static FRESULT __time_critical_func(remove_chain) (	/* FR_OK(0):succeeded, !=0:e
 /* FAT handling - Stretch a chain or Create a new chain                  */
 /*-----------------------------------------------------------------------*/
 
-static DWORD __time_critical_func(create_chain) (	/* 0:No free cluster, 1:Internal error, 0xFFFFFFFF:Disk error, >=2:New cluster# */
+static DWORD create_chain (	/* 0:No free cluster, 1:Internal error, 0xFFFFFFFF:Disk error, >=2:New cluster# */
 	FFOBJID* obj,		/* Corresponding object */
 	DWORD clst			/* Cluster# to stretch, 0:Create a new chain */
 )
@@ -1655,7 +1655,7 @@ static DWORD __time_critical_func(clmt_clust) (	/* <2:Error, >=2:Cluster number 
 /*-----------------------------------------------------------------------*/
 
 #if !FF_FS_READONLY
-static FRESULT __time_critical_func(dir_clear) (	/* Returns FR_OK or FR_DISK_ERR */
+static FRESULT dir_clear (	/* Returns FR_OK or FR_DISK_ERR */
 	FATFS *fs,		/* Filesystem object */
 	DWORD clst		/* Directory table to clear */
 )
@@ -1694,7 +1694,7 @@ static FRESULT __time_critical_func(dir_clear) (	/* Returns FR_OK or FR_DISK_ERR
 /* Directory handling - Set directory index                              */
 /*-----------------------------------------------------------------------*/
 
-static FRESULT __time_critical_func(dir_sdi) (	/* FR_OK(0):succeeded, !=0:error */
+static FRESULT dir_sdi (	/* FR_OK(0):succeeded, !=0:error */
 	DIR* dp,		/* Pointer to directory object */
 	DWORD ofs		/* Offset of directory table */
 )
@@ -1742,7 +1742,7 @@ static FRESULT __time_critical_func(dir_sdi) (	/* FR_OK(0):succeeded, !=0:error 
 /* Directory handling - Move directory table index next                  */
 /*-----------------------------------------------------------------------*/
 
-static FRESULT __time_critical_func(dir_next) (	/* FR_OK(0):succeeded, FR_NO_FILE:End of table, FR_DENIED:Could not stretch */
+static FRESULT dir_next (	/* FR_OK(0):succeeded, FR_NO_FILE:End of table, FR_DENIED:Could not stretch */
 	DIR* dp,				/* Pointer to the directory object */
 	int stretch				/* 0: Do not stretch table, 1: Stretch table if needed */
 )
@@ -1803,7 +1803,7 @@ static FRESULT __time_critical_func(dir_next) (	/* FR_OK(0):succeeded, FR_NO_FIL
 /* Directory handling - Reserve a block of directory entries             */
 /*-----------------------------------------------------------------------*/
 
-static FRESULT __time_critical_func(dir_alloc) (	/* FR_OK(0):succeeded, !=0:error */
+static FRESULT dir_alloc (	/* FR_OK(0):succeeded, !=0:error */
 	DIR* dp,				/* Pointer to the directory object */
 	UINT n_ent				/* Number of contiguous entries to allocate */
 )
@@ -1845,7 +1845,7 @@ static FRESULT __time_critical_func(dir_alloc) (	/* FR_OK(0):succeeded, !=0:erro
 /* FAT: Directory handling - Load/Store start cluster number             */
 /*-----------------------------------------------------------------------*/
 
-static DWORD __time_critical_func(ld_clust) (	/* Returns the top cluster value of the SFN entry */
+static DWORD ld_clust (	/* Returns the top cluster value of the SFN entry */
 	FATFS* fs,			/* Pointer to the fs object */
 	const BYTE* dir		/* Pointer to the key entry */
 )
@@ -1862,7 +1862,7 @@ static DWORD __time_critical_func(ld_clust) (	/* Returns the top cluster value o
 
 
 #if !FF_FS_READONLY
-static void __time_critical_func(st_clust) (
+static void st_clust (
 	FATFS* fs,	/* Pointer to the fs object */
 	BYTE* dir,	/* Pointer to the key entry */
 	DWORD cl	/* Value to be set */
@@ -1882,7 +1882,7 @@ static void __time_critical_func(st_clust) (
 /* FAT-LFN: Compare a part of file name with an LFN entry */
 /*--------------------------------------------------------*/
 
-static int __time_critical_func(cmp_lfn) (		/* 1:matched, 0:not matched */
+static int cmp_lfn (		/* 1:matched, 0:not matched */
 	const WCHAR* lfnbuf,	/* Pointer to the LFN working buffer to be compared */
 	BYTE* dir				/* Pointer to the directory entry containing the part of LFN */
 )
@@ -1918,7 +1918,7 @@ static int __time_critical_func(cmp_lfn) (		/* 1:matched, 0:not matched */
 /* FAT-LFN: Pick a part of file name from an LFN entry */
 /*-----------------------------------------------------*/
 
-static int __time_critical_func(pick_lfn) (	/* 1:succeeded, 0:buffer overflow or invalid LFN entry */
+static int pick_lfn (	/* 1:succeeded, 0:buffer overflow or invalid LFN entry */
 	WCHAR* lfnbuf,		/* Pointer to the LFN working buffer */
 	BYTE* dir			/* Pointer to the LFN entry */
 )
@@ -1956,7 +1956,7 @@ static int __time_critical_func(pick_lfn) (	/* 1:succeeded, 0:buffer overflow or
 /* FAT-LFN: Create an entry of LFN entries */
 /*-----------------------------------------*/
 
-static void __time_critical_func(put_lfn) (
+static void put_lfn (
 	const WCHAR* lfn,	/* Pointer to the LFN */
 	BYTE* dir,			/* Pointer to the LFN entry to be created */
 	BYTE ord,			/* LFN order (1-20) */
@@ -1993,7 +1993,7 @@ static void __time_critical_func(put_lfn) (
 /* FAT-LFN: Create a Numbered SFN                                        */
 /*-----------------------------------------------------------------------*/
 
-static void __time_critical_func(gen_numname) (
+static void gen_numname (
 	BYTE* dst,			/* Pointer to the buffer to store numbered SFN */
 	const BYTE* src,	/* Pointer to SFN in directory form */
 	const WCHAR* lfn,	/* Pointer to LFN */
@@ -2050,7 +2050,7 @@ static void __time_critical_func(gen_numname) (
 /* FAT-LFN: Calculate checksum of an SFN entry                           */
 /*-----------------------------------------------------------------------*/
 
-static BYTE __time_critical_func(sum_sfn) (
+static BYTE sum_sfn (
 	const BYTE* dir		/* Pointer to the SFN entry */
 )
 {
@@ -2072,7 +2072,7 @@ static BYTE __time_critical_func(sum_sfn) (
 /* exFAT: Checksum                                                       */
 /*-----------------------------------------------------------------------*/
 
-static WORD __time_critical_func(xdir_sum) (	/* Get checksum of the directoly entry block */
+static WORD xdir_sum (	/* Get checksum of the directoly entry block */
 	const BYTE* dir		/* Directory entry block to be calculated */
 )
 {
@@ -2093,7 +2093,7 @@ static WORD __time_critical_func(xdir_sum) (	/* Get checksum of the directoly en
 
 
 
-static WORD __time_critical_func(xname_sum) (	/* Get check sum (to be used as hash) of the file name */
+static WORD xname_sum (	/* Get check sum (to be used as hash) of the file name */
 	const WCHAR* name	/* File name to be calculated */
 )
 {
@@ -2127,7 +2127,7 @@ static DWORD xsum32 (	/* Returns 32-bit checksum */
 /* exFAT: Get a directory entry block */
 /*------------------------------------*/
 
-static FRESULT __time_critical_func(load_xdir) (	/* FR_INT_ERR: invalid entry block */
+static FRESULT load_xdir (	/* FR_INT_ERR: invalid entry block */
 	DIR* dp					/* Reading directory object pointing top of the entry block to load */
 )
 {
@@ -2178,7 +2178,7 @@ static FRESULT __time_critical_func(load_xdir) (	/* FR_INT_ERR: invalid entry bl
 /* exFAT: Initialize object allocation info with loaded entry block */
 /*------------------------------------------------------------------*/
 
-static void __time_critical_func(init_alloc_info) (
+static void init_alloc_info (
 	FATFS* fs,		/* Filesystem object */
 	FFOBJID* obj	/* Object allocation information to be initialized */
 )
@@ -2196,7 +2196,7 @@ static void __time_critical_func(init_alloc_info) (
 /* exFAT: Load the object's directory entry block */
 /*------------------------------------------------*/
 
-static FRESULT __time_critical_func(load_obj_xdir) (
+static FRESULT load_obj_xdir (
 	DIR* dp,			/* Blank directory object to be used to access containing directory */
 	const FFOBJID* obj	/* Object with its containing directory information */
 )
@@ -2225,7 +2225,7 @@ static FRESULT __time_critical_func(load_obj_xdir) (
 /* exFAT: Store the directory entry block */
 /*----------------------------------------*/
 
-static FRESULT __time_critical_func(store_xdir) (
+static FRESULT store_xdir (
 	DIR* dp				/* Pointer to the directory object */
 )
 {
@@ -2257,7 +2257,7 @@ static FRESULT __time_critical_func(store_xdir) (
 /* exFAT: Create a new directory entry block */
 /*-------------------------------------------*/
 
-static void __time_critical_func(create_xdir) (
+static void create_xdir (
 	BYTE* dirb,			/* Pointer to the directory entry block buffer */
 	const WCHAR* lfn	/* Pointer to the object name */
 )
@@ -2303,7 +2303,7 @@ static void __time_critical_func(create_xdir) (
 #define DIR_READ_FILE(dp) dir_read(dp, 0)
 #define DIR_READ_LABEL(dp) dir_read(dp, 1)
 
-static FRESULT __time_critical_func(dir_read) (
+static FRESULT dir_read (
 	DIR* dp,		/* Pointer to the directory object */
 	int vol			/* Filtered by 0:file/directory or 1:volume label */
 )
@@ -2381,7 +2381,7 @@ static FRESULT __time_critical_func(dir_read) (
 /* Directory handling - Find an object in the directory                  */
 /*-----------------------------------------------------------------------*/
 
-static FRESULT __time_critical_func(dir_find) (	/* FR_OK(0):succeeded, !=0:error */
+static FRESULT dir_find (	/* FR_OK(0):succeeded, !=0:error */
 	DIR* dp					/* Pointer to the directory object with the file name */
 )
 {
@@ -2462,7 +2462,7 @@ static FRESULT __time_critical_func(dir_find) (	/* FR_OK(0):succeeded, !=0:error
 /* Register an object to the directory                                   */
 /*-----------------------------------------------------------------------*/
 
-static FRESULT __time_critical_func(dir_register) (	/* FR_OK:succeeded, FR_DENIED:no free entry or too many SFN collision, FR_DISK_ERR:disk error */
+static FRESULT dir_register (	/* FR_OK:succeeded, FR_DENIED:no free entry or too many SFN collision, FR_DISK_ERR:disk error */
 	DIR* dp						/* Target directory with object name to be created */
 )
 {
@@ -2568,7 +2568,7 @@ static FRESULT __time_critical_func(dir_register) (	/* FR_OK:succeeded, FR_DENIE
 /* Remove an object from the directory                                   */
 /*-----------------------------------------------------------------------*/
 
-static FRESULT __time_critical_func(dir_remove) (	/* FR_OK:Succeeded, FR_DISK_ERR:A disk error */
+static FRESULT dir_remove (	/* FR_OK:Succeeded, FR_DISK_ERR:A disk error */
 	DIR* dp					/* Directory object pointing the entry to be removed */
 )
 {
@@ -2614,7 +2614,7 @@ static FRESULT __time_critical_func(dir_remove) (	/* FR_OK:Succeeded, FR_DISK_ER
 /* Get file information from directory entry                             */
 /*-----------------------------------------------------------------------*/
 
-static void __time_critical_func(get_fileinfo) (
+static void get_fileinfo (
 	DIR* dp,			/* Pointer to the directory object */
 	FILINFO* fno		/* Pointer to the file information to be filled */
 )
@@ -2759,7 +2759,7 @@ static void __time_critical_func(get_fileinfo) (
 #define FIND_RECURS	4	/* Maximum number of wildcard terms in the pattern to limit recursion */
 
 
-static DWORD __time_critical_func(get_achar) (	/* Get a character and advance ptr */
+static DWORD get_achar (	/* Get a character and advance ptr */
 	const TCHAR** ptr		/* Pointer to pointer to the ANSI/OEM or Unicode string */
 )
 {
@@ -2790,7 +2790,7 @@ static DWORD __time_critical_func(get_achar) (	/* Get a character and advance pt
 }
 
 
-static int __time_critical_func(pattern_match) (	/* 0:mismatched, 1:matched */
+static int pattern_match (	/* 0:mismatched, 1:matched */
 	const TCHAR* pat,	/* Matching pattern */
 	const TCHAR* nam,	/* String to be tested */
 	UINT skip,			/* Number of pre-skip chars (number of ?s, b8:infinite (* specified)) */
@@ -2844,7 +2844,7 @@ static int __time_critical_func(pattern_match) (	/* 0:mismatched, 1:matched */
 /* Pick a top segment and create the object name in directory form       */
 /*-----------------------------------------------------------------------*/
 
-static FRESULT __time_critical_func(create_name) (	/* FR_OK: successful, FR_INVALID_NAME: could not create */
+static FRESULT create_name (	/* FR_OK: successful, FR_INVALID_NAME: could not create */
 	DIR* dp,					/* Pointer to the directory object */
 	const TCHAR** path			/* Pointer to pointer to the segment in the path string */
 )
@@ -3048,7 +3048,7 @@ static FRESULT __time_critical_func(create_name) (	/* FR_OK: successful, FR_INVA
 /* Follow a file path                                                    */
 /*-----------------------------------------------------------------------*/
 
-static FRESULT __time_critical_func(follow_path) (	/* FR_OK(0): successful, !=0: error code */
+static FRESULT follow_path (	/* FR_OK(0): successful, !=0: error code */
 	DIR* dp,					/* Directory object to return last directory and found object */
 	const TCHAR* path			/* Full-path string to find a file or directory */
 )
@@ -3135,7 +3135,7 @@ static FRESULT __time_critical_func(follow_path) (	/* FR_OK(0): successful, !=0:
 /* Get logical drive number from path name                               */
 /*-----------------------------------------------------------------------*/
 
-static int __time_critical_func(get_ldnumber) (	/* Returns logical drive number (-1:invalid drive number or null pointer) */
+static int get_ldnumber (	/* Returns logical drive number (-1:invalid drive number or null pointer) */
 	const TCHAR** path		/* Pointer to pointer to the path name */
 )
 {
@@ -3218,7 +3218,7 @@ static int __time_critical_func(get_ldnumber) (	/* Returns logical drive number 
 
 /* Calculate CRC32 in byte-by-byte */
 
-static DWORD __time_critical_func(crc32) (	/* Returns next CRC value */
+static DWORD crc32 (	/* Returns next CRC value */
 	DWORD crc,			/* Current CRC value */
 	BYTE d				/* A byte to be processed */
 )
@@ -3236,7 +3236,7 @@ static DWORD __time_critical_func(crc32) (	/* Returns next CRC value */
 
 /* Check validity of GPT header */
 
-static int __time_critical_func(test_gpt_header) (	/* 0:Invalid, 1:Valid */
+static int test_gpt_header (	/* 0:Invalid, 1:Valid */
 	const BYTE* gpth			/* Pointer to the GPT header */
 )
 {
@@ -3260,7 +3260,7 @@ static int __time_critical_func(test_gpt_header) (	/* 0:Invalid, 1:Valid */
 #if !FF_FS_READONLY && FF_USE_MKFS
 
 /* Generate random value */
-static DWORD __time_critical_func(make_rand) (
+static DWORD make_rand (
 	DWORD seed,		/* Seed value */
 	BYTE *buff,		/* Output buffer */
 	UINT n			/* Data length */
@@ -3288,7 +3288,7 @@ static DWORD __time_critical_func(make_rand) (
 
 /* Check what the sector is */
 
-static UINT __time_critical_func(check_fs) (	/* 0:FAT/FAT32 VBR, 1:exFAT VBR, 2:Not FAT and valid BS, 3:Not FAT and invalid BS, 4:Disk error */
+static UINT check_fs (	/* 0:FAT/FAT32 VBR, 1:exFAT VBR, 2:Not FAT and valid BS, 3:Not FAT and invalid BS, 4:Disk error */
 	FATFS* fs,			/* Filesystem object */
 	LBA_t sect			/* Sector to load and check if it is an FAT-VBR or not */
 )
@@ -3328,7 +3328,7 @@ static UINT __time_critical_func(check_fs) (	/* 0:FAT/FAT32 VBR, 1:exFAT VBR, 2:
 /* Find an FAT volume */
 /* (It supports only generic partitioning rules, MBR, GPT and SFD) */
 
-static UINT __time_critical_func(find_volume) (	/* Returns BS status found in the hosting drive */
+static UINT find_volume (	/* Returns BS status found in the hosting drive */
 	FATFS* fs,		/* Filesystem object */
 	UINT part		/* Partition to fined = 0:find as SFD and partitions, >0:forced partition number */
 )
@@ -3382,7 +3382,7 @@ static UINT __time_critical_func(find_volume) (	/* Returns BS status found in th
 /* Determine logical drive number and mount the volume if needed         */
 /*-----------------------------------------------------------------------*/
 
-static FRESULT __time_critical_func(mount_volume) (	/* FR_OK(0): successful, !=0: an error occurred */
+static FRESULT mount_volume (	/* FR_OK(0): successful, !=0: an error occurred */
 	const TCHAR** path,			/* Pointer to pointer to the path name (drive number) */
 	FATFS** rfs,				/* Pointer to pointer to the found filesystem object */
 	BYTE mode					/* Desiered access mode to check write protection */
@@ -3654,7 +3654,7 @@ static FRESULT __time_critical_func(validate) (	/* Returns FR_OK or FR_INVALID_O
 /* Mount/Unmount a Logical Drive                                         */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_mount) (
+FRESULT f_mount (
 	FATFS* fs,			/* Pointer to the filesystem object to be registered (NULL:unmount)*/
 	const TCHAR* path,	/* Logical drive number to be mounted/unmounted */
 	BYTE opt			/* Mount option: 0=Do not mount (delayed mount), 1=Mount immediately */
@@ -3714,7 +3714,7 @@ FRESULT __time_critical_func(f_mount) (
 /* Open or Create a File                                                 */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_open) (
+FRESULT f_open (
 	FIL* fp,			/* Pointer to the blank file object */
 	const TCHAR* path,	/* Pointer to the file name */
 	BYTE mode			/* Access mode and open mode flags */
@@ -3980,7 +3980,7 @@ FRESULT __time_critical_func(f_read) (
 			if (fp->sect != sect) {			/* Load data sector if not in cache */
 #if !FF_FS_READONLY
 				if (fp->flag & FA_DIRTY) {		/* Write-back dirty sector cache */
-					if (disk_write(fp->sect, 1) != RES_OK) ABORT(fs, FR_DISK_ERR);
+					if (disk_write(fp->buf, fp->sect, 1) != RES_OK) ABORT(fs, FR_DISK_ERR);
 					fp->flag &= (BYTE)~FA_DIRTY;
 				}
 #endif
@@ -4088,12 +4088,12 @@ FRESULT __time_critical_func(f_read_scramble) (
 #if FF_FS_TINY
 				if (fs->wflag && fs->winsect - sect < cc) {
 					uint32_t dst_off = (fs->winsect - sect) * SS(fs);
-					scramble_data((uint32_t *)(rbuff + (dst_off << 1), fs->win, dt ? sc + (dst_off >> 1) : NULL, SS(fs) >> 1);
+					scramble_data((uint32_t *)(rbuff + dst_off), (uint16_t *)fs->win, dt ? sc + (dst_off >> 1) : NULL, SS(fs) >> 1);
 				}
 #else
 				if ((fp->flag & FA_DIRTY) && fp->sect - sect < cc) {
-					uint32_t dst_off = (fs->sect - sect) * SS(fs);
-					scramble_data((uint32_t *)(rbuff + (dst_off << 1), fs->buf, dt ? sc + (dst_off >> 1) : NULL, SS(fs) >> 1);
+					uint32_t dst_off = (fp->sect - sect) * SS(fs);
+					scramble_data((uint32_t *)(rbuff + dst_off), (uint16_t *)fp->buf, dt ? sc + (dst_off >> 1) : NULL, SS(fs) >> 1);
 				}
 #endif
 #endif
@@ -4104,7 +4104,7 @@ FRESULT __time_critical_func(f_read_scramble) (
 			if (fp->sect != sect) {			/* Load data sector if not in cache */
 #if !FF_FS_READONLY
 				if (fp->flag & FA_DIRTY) {		/* Write-back dirty sector cache */
-					if (disk_write(fp->sect, 1) != RES_OK) ABORT(fs, FR_DISK_ERR);
+					if (disk_write(fp->buf, fp->sect, 1) != RES_OK) ABORT(fs, FR_DISK_ERR);
 					fp->flag &= (BYTE)~FA_DIRTY;
 				}
 #endif
@@ -4137,7 +4137,7 @@ FRESULT __time_critical_func(f_read_scramble) (
 /* Write File                                                            */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_write) (
+FRESULT f_write (
 	FIL* fp,			/* Open file to be written */
 	const void* buff,	/* Data to be written */
 	UINT btw,			/* Number of bytes to write */
@@ -4191,7 +4191,7 @@ FRESULT __time_critical_func(f_write) (
 			if (fs->winsect == fp->sect && sync_window(fs) != FR_OK) ABORT(fs, FR_DISK_ERR);	/* Write-back sector cache */
 #else
 			if (fp->flag & FA_DIRTY) {		/* Write-back sector cache */
-				if (disk_write(fp->sect, 1) != RES_OK) ABORT(fs, FR_DISK_ERR);
+				if (disk_write(fp->buf, fp->sect, 1) != RES_OK) ABORT(fs, FR_DISK_ERR);
 				fp->flag &= (BYTE)~FA_DIRTY;
 			}
 #endif
@@ -4258,7 +4258,7 @@ FRESULT __time_critical_func(f_write) (
 /* Synchronize the File                                                  */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_sync) (
+FRESULT f_sync (
 	FIL* fp		/* Open file to be synced */
 )
 {
@@ -4339,7 +4339,7 @@ FRESULT __time_critical_func(f_sync) (
 /* Close File                                                            */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_close) (
+FRESULT f_close (
 	FIL* fp		/* Open file to be closed */
 )
 {
@@ -4375,7 +4375,7 @@ FRESULT __time_critical_func(f_close) (
 /* Change Current Directory or Current Drive, Get Current Directory      */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_chdrive) (
+FRESULT f_chdrive (
 	const TCHAR* path		/* Drive number to set */
 )
 {
@@ -4392,7 +4392,7 @@ FRESULT __time_critical_func(f_chdrive) (
 
 
 
-FRESULT __time_critical_func(f_chdir) (
+FRESULT f_chdir (
 	const TCHAR* path	/* Pointer to the directory path */
 )
 {
@@ -4454,7 +4454,7 @@ FRESULT __time_critical_func(f_chdir) (
 
 
 #if FF_FS_RPATH >= 2
-FRESULT __time_critical_func(f_getcwd) (
+FRESULT f_getcwd (
 	TCHAR* buff,	/* Pointer to the directory path */
 	UINT len		/* Size of buff in unit of TCHAR */
 )
@@ -4720,7 +4720,7 @@ FRESULT __time_critical_func(f_lseek) (
 /* Create a Directory Object                                             */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_opendir) (
+FRESULT f_opendir (
 	DIR* dp,			/* Pointer to directory object to create */
 	const TCHAR* path	/* Pointer to the directory path */
 )
@@ -4786,7 +4786,7 @@ FRESULT __time_critical_func(f_opendir) (
 /* Close Directory                                                       */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_closedir) (
+FRESULT f_closedir (
 	DIR *dp		/* Pointer to the directory object to be closed */
 )
 {
@@ -4816,7 +4816,7 @@ FRESULT __time_critical_func(f_closedir) (
 /* Read Directory Entries in Sequence                                    */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_readdir) (
+FRESULT f_readdir (
 	DIR* dp,			/* Pointer to the open directory object */
 	FILINFO* fno		/* Pointer to file information to return */
 )
@@ -4852,7 +4852,7 @@ FRESULT __time_critical_func(f_readdir) (
 /* Find Next File                                                        */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_findnext) (
+FRESULT f_findnext (
 	DIR* dp,		/* Pointer to the open directory object */
 	FILINFO* fno	/* Pointer to the file information structure */
 )
@@ -4877,7 +4877,7 @@ FRESULT __time_critical_func(f_findnext) (
 /* Find First File                                                       */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_findfirst) (
+FRESULT f_findfirst (
 	DIR* dp,				/* Pointer to the blank directory object */
 	FILINFO* fno,			/* Pointer to the file information structure */
 	const TCHAR* path,		/* Pointer to the directory to open */
@@ -4904,7 +4904,7 @@ FRESULT __time_critical_func(f_findfirst) (
 /* Get File Status                                                       */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_stat) (
+FRESULT f_stat (
 	const TCHAR* path,	/* Pointer to the file path */
 	FILINFO* fno		/* Pointer to file information to return */
 )
@@ -4939,7 +4939,7 @@ FRESULT __time_critical_func(f_stat) (
 /* Get Number of Free Clusters                                           */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_getfree) (
+FRESULT f_getfree (
 	const TCHAR* path,	/* Logical drive number */
 	DWORD* nclst,		/* Pointer to a variable to return number of free clusters */
 	FATFS** fatfs		/* Pointer to return pointer to corresponding filesystem object */
@@ -5035,7 +5035,7 @@ FRESULT __time_critical_func(f_getfree) (
 /* Truncate File                                                         */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_truncate) (
+FRESULT f_truncate (
 	FIL* fp		/* Pointer to the file object */
 )
 {
@@ -5085,7 +5085,7 @@ FRESULT __time_critical_func(f_truncate) (
 /* Delete a File/Directory                                               */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_unlink) (
+FRESULT f_unlink (
 	const TCHAR* path		/* Pointer to the file or directory path */
 )
 {
@@ -5179,7 +5179,7 @@ FRESULT __time_critical_func(f_unlink) (
 /* Create a Directory                                                    */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_mkdir) (
+FRESULT f_mkdir (
 	const TCHAR* path		/* Pointer to the directory path */
 )
 {
@@ -5263,7 +5263,7 @@ FRESULT __time_critical_func(f_mkdir) (
 /* Rename a File/Directory                                               */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_rename) (
+FRESULT f_rename (
 	const TCHAR* path_old,	/* Pointer to the object name to be renamed */
 	const TCHAR* path_new	/* Pointer to the new name */
 )
@@ -5373,7 +5373,7 @@ FRESULT __time_critical_func(f_rename) (
 /* Change Attribute                                                      */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_chmod) (
+FRESULT f_chmod (
 	const TCHAR* path,	/* Pointer to the file path */
 	BYTE attr,			/* Attribute bits */
 	BYTE mask			/* Attribute mask to change */
@@ -5420,7 +5420,7 @@ FRESULT __time_critical_func(f_chmod) (
 /* Change Timestamp                                                      */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_utime) (
+FRESULT f_utime (
 	const TCHAR* path,	/* Pointer to the file/directory name */
 	const FILINFO* fno	/* Pointer to the timestamp to be set */
 )
@@ -5467,7 +5467,7 @@ FRESULT __time_critical_func(f_utime) (
 /* Get Volume Label                                                      */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_getlabel) (
+FRESULT f_getlabel (
 	const TCHAR* path,	/* Logical drive number */
 	TCHAR* label,		/* Buffer to store the volume label */
 	DWORD* vsn			/* Variable to store the volume serial number */
@@ -5568,7 +5568,7 @@ FRESULT __time_critical_func(f_getlabel) (
 /* Set Volume Label                                                      */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_setlabel) (
+FRESULT f_setlabel (
 	const TCHAR* label	/* Volume label to set with heading logical drive number */
 )
 {
@@ -5688,7 +5688,7 @@ FRESULT __time_critical_func(f_setlabel) (
 /* Allocate a Contiguous Blocks to the File                              */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_expand) (
+FRESULT f_expand (
 	FIL* fp,		/* Pointer to the file object */
 	FSIZE_t fsz,	/* File size to be expanded to */
 	BYTE opt		/* Operation mode 0:Find and prepare or 1:Find and allocate */
@@ -5784,7 +5784,7 @@ FRESULT __time_critical_func(f_expand) (
 /* Forward Data to the Stream Directly                                   */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_forward) (
+FRESULT f_forward (
 	FIL* fp, 						/* Pointer to the file object */
 	UINT (*func)(const BYTE*,UINT),	/* Pointer to the streaming function */
 	UINT btf,						/* Number of bytes to forward */
@@ -5862,7 +5862,7 @@ FRESULT __time_critical_func(f_forward) (
 
 /* Create partitions on the physical drive in format of MBR or GPT */
 
-static FRESULT __time_critical_func(create_partition) (
+static FRESULT create_partition (
 	BYTE drv,			/* Physical drive number */
 	const LBA_t plst[],	/* Partition list */
 	BYTE sys,			/* System ID for each partition (for only MBR) */
@@ -6005,7 +6005,7 @@ static FRESULT __time_critical_func(create_partition) (
 
 
 
-FRESULT __time_critical_func(f_mkfs) (
+FRESULT f_mkfs (
 	const TCHAR* path,		/* Logical drive number */
 	const MKFS_PARM* opt,	/* Format options */
 	void* work,				/* Pointer to working buffer (null: use len bytes of heap memory) */
@@ -6509,7 +6509,7 @@ FRESULT __time_critical_func(f_mkfs) (
 /* Create Partition Table on the Physical Drive                          */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_fdisk) (
+FRESULT f_fdisk (
 	BYTE pdrv,			/* Physical drive number */
 	const LBA_t ptbl[],	/* Pointer to the size table for each partitions */
 	void* work			/* Pointer to the working buffer (null: use heap memory) */
@@ -6549,7 +6549,7 @@ FRESULT __time_critical_func(f_fdisk) (
 /* Get a String from the File                                            */
 /*-----------------------------------------------------------------------*/
 
-TCHAR* __time_critical_func(f_gets) (
+TCHAR* f_gets (
 	TCHAR* buff,	/* Pointer to the buffer to store read string */
 	int len,		/* Size of string buffer (items) */
 	FIL* fp			/* Pointer to the file object */
@@ -6701,7 +6701,7 @@ typedef struct {
 
 /* Buffered file write with code conversion */
 
-static void __time_critical_func(putc_bfd) (putbuff* pb, TCHAR c)
+static void putc_bfd (putbuff* pb, TCHAR c)
 {
 	UINT n;
 	int i, nc;
@@ -6832,7 +6832,7 @@ static void __time_critical_func(putc_bfd) (putbuff* pb, TCHAR c)
 
 /* Flush remaining characters in the buffer */
 
-static int __time_critical_func(putc_flush) (putbuff* pb)
+static int putc_flush (putbuff* pb)
 {
 	UINT nw;
 
@@ -6845,7 +6845,7 @@ static int __time_critical_func(putc_flush) (putbuff* pb)
 
 /* Initialize write buffer */
 
-static void __time_critical_func(putc_init) (putbuff* pb, FIL* fp)
+static void putc_init (putbuff* pb, FIL* fp)
 {
 	memset(pb, 0, sizeof (putbuff));
 	pb->fp = fp;
@@ -6853,7 +6853,7 @@ static void __time_critical_func(putc_init) (putbuff* pb, FIL* fp)
 
 
 
-int __time_critical_func(f_putc) (
+int f_putc (
 	TCHAR c,	/* A character to be output */
 	FIL* fp		/* Pointer to the file object */
 )
@@ -6873,7 +6873,7 @@ int __time_critical_func(f_putc) (
 /* Put a String to the File                                              */
 /*-----------------------------------------------------------------------*/
 
-int __time_critical_func(f_puts) (
+int f_puts (
 	const TCHAR* str,	/* Pointer to the string to be output */
 	FIL* fp				/* Pointer to the file object */
 )
@@ -6895,7 +6895,7 @@ int __time_critical_func(f_puts) (
 #if FF_PRINT_FLOAT && FF_INTDEF == 2
 #include <math.h>
 
-static int __time_critical_func(ilog10) (double n)	/* Calculate log10(n) in integer output */
+static int ilog10 (double n)	/* Calculate log10(n) in integer output */
 {
 	int rv = 0;
 
@@ -6917,7 +6917,7 @@ static int __time_critical_func(ilog10) (double n)	/* Calculate log10(n) in inte
 }
 
 
-static double __time_critical_func(i10x) (int n)	/* Calculate 10^n in integer input */
+static double i10x (int n)	/* Calculate 10^n in integer input */
 {
 	double rv = 1;
 
@@ -6939,7 +6939,7 @@ static double __time_critical_func(i10x) (int n)	/* Calculate 10^n in integer in
 }
 
 
-static void __time_critical_func(ftoa) (
+static void ftoa (
 	char* buf,	/* Buffer to output the floating point string */
 	double val,	/* Value to output */
 	int prec,	/* Number of fractional digits */
@@ -7016,7 +7016,7 @@ static void __time_critical_func(ftoa) (
 
 
 
-int __time_critical_func(f_printf) (
+int f_printf (
 	FIL* fp,			/* Pointer to the file object */
 	const TCHAR* fmt,	/* Pointer to the format string */
 	...					/* Optional arguments... */
@@ -7184,7 +7184,7 @@ int __time_critical_func(f_printf) (
 /* Set Active Codepage for the Path Name                                 */
 /*-----------------------------------------------------------------------*/
 
-FRESULT __time_critical_func(f_setcp) (
+FRESULT f_setcp (
 	WORD cp		/* Value to be set as active code page */
 )
 {

@@ -18,6 +18,7 @@
 #include "listingBuilder.h"
 #include "logging.h"
 #include "picostation.h"
+#include "status_led.h"
 
 #if DEBUG_FILEIO
 #define DEBUG_PRINT(...) printf(__VA_ARGS__)
@@ -43,12 +44,13 @@ static bool sd_present = false;
 static bool s_dirCountValid = false;
 static uint16_t s_cachedDirCount = 0;
 static uint16_t s_transferBuf[1162];
+static char     s_lastGameCache[160];
 static bool     s_adcTempInit = false;
 static bool     s_sdUsageCached = false;
 static uint32_t s_cachedSdTotalMB = 0;
 static uint32_t s_cachedSdUsedMB  = 0xFFFFFFFFu;
 
-static bool __time_critical_func(matchesListingFilter)(const FILINFO &entry)
+static bool matchesListingFilter(const FILINFO &entry)
 {
     if (entry.fattrib & AM_HID)
     {
@@ -69,7 +71,7 @@ static bool __time_critical_func(matchesListingFilter)(const FILINFO &entry)
     return len >= 4u && strcasecmp(entry.fname + len - 4u, ".cue") == 0;
 }
 
-void __time_critical_func(DirectoryListing::init)()
+void DirectoryListing::init()
 {
     sd_present = false;
     s_sdUsageCached   = false;
@@ -80,26 +82,33 @@ void __time_critical_func(DirectoryListing::init)()
     memset(&cheat_fp, 0, sizeof(FIL));
     memset(&cfg_fp, 0, sizeof(FIL));
     memset(&bg_fp, 0, sizeof(FIL));
+    memset(s_lastGameCache, 0, sizeof(s_lastGameCache));
+    memcpy(s_lastGameCache, "DEAD", 4);
     
     FRESULT fr = f_mount(&s_fatFS, "", 1);
 	
 	if (FR_OK == fr)
 	{
 		sd_present = true;
+		StatusLed::clear(StatusLedError::SD_MOUNT_FAIL);
 		//panic("f_mount error: (%d)\n", fr);
+	}
+	else
+	{
+		StatusLed::report(StatusLedError::SD_MOUNT_FAIL);
 	}
     
     fileListing = new listingBuilder();
     gotoRoot();
 }
 
-void __time_critical_func(DirectoryListing::gotoRoot)()
+void DirectoryListing::gotoRoot()
 { 
     currentDirectory[0] = '\0';
     s_dirCountValid = false;
 }
 
-bool __time_critical_func(DirectoryListing::gotoDirectory)(const uint32_t index)
+bool DirectoryListing::gotoDirectory(const uint32_t index)
 { 
     char newFolder[c_maxFilePathLength + 1];
     bool result = getDirectoryEntry(index, newFolder); 
@@ -114,7 +123,7 @@ bool __time_critical_func(DirectoryListing::gotoDirectory)(const uint32_t index)
     return result;
 }
 
-bool __time_critical_func(DirectoryListing::getPath)(const uint32_t index, char* filePath)
+bool DirectoryListing::getPath(const uint32_t index, char* filePath)
 { 
     char newFolder[c_maxFilePathLength + 1];
     bool result = getDirectoryEntry(index, newFolder); 
@@ -127,7 +136,7 @@ bool __time_critical_func(DirectoryListing::getPath)(const uint32_t index, char*
     return result;
 }
 
-void __time_critical_func(DirectoryListing::gotoParentDirectory)()
+void DirectoryListing::gotoParentDirectory()
 {
     s_dirCountValid = false;
     uint32_t length = strnlen(currentDirectory, c_maxFilePathLength);
@@ -153,7 +162,7 @@ void __time_critical_func(DirectoryListing::gotoParentDirectory)()
     currentDirectory[0] = '\0';
 }
 
-bool __time_critical_func(DirectoryListing::getDirectoryEntries)(const uint32_t offset)
+bool DirectoryListing::getDirectoryEntries(const uint32_t offset)
 {
     DIR dir;
     FILINFO currentEntry;
@@ -255,7 +264,7 @@ bool __time_critical_func(DirectoryListing::getDirectoryEntries)(const uint32_t 
     return true;
 }
 
-uint16_t __time_critical_func(DirectoryListing::getDirectoryEntriesCount)()
+uint16_t DirectoryListing::getDirectoryEntriesCount()
 {
     if (s_dirCountValid)
     {
@@ -330,7 +339,7 @@ uint16_t* __time_critical_func(DirectoryListing::getFileListingData)()
 
 // Private
 
-void __time_critical_func(DirectoryListing::combinePaths)(const char* filePath1, const char* filePath2, char* newPath)
+void DirectoryListing::combinePaths(const char* filePath1, const char* filePath2, char* newPath)
 { 
     if (!filePath1 || !filePath2 || !newPath)
     {
@@ -363,7 +372,7 @@ void __time_critical_func(DirectoryListing::combinePaths)(const char* filePath1,
     newPath[length + secondLength] = '\0';
 }
 
-bool __time_critical_func(DirectoryListing::getDirectoryEntry)(const uint32_t index, char* filePath)
+bool DirectoryListing::getDirectoryEntry(const uint32_t index, char* filePath)
 {
     if (index >= 4096)
     {
@@ -421,7 +430,7 @@ bool __time_critical_func(DirectoryListing::getDirectoryEntry)(const uint32_t in
     return false;
 }
 
-void __time_critical_func(DirectoryListing::openCover)(const uint32_t index)
+void DirectoryListing::openCover(const uint32_t index)
 {
     char filePath[c_maxFilePathLength + 1];
     
@@ -435,7 +444,10 @@ void __time_critical_func(DirectoryListing::openCover)(const uint32_t index)
 		return;
 	}
 	
-    if (!getPath(index, filePath))
+    const bool pathOk = (index == 0xFFFFu)
+        ? loadLastGamePath(filePath, sizeof(filePath))
+        : getPath(index, filePath);
+    if (!pathOk)
     {
         return;
     }
@@ -485,7 +497,7 @@ uint16_t* __time_critical_func(DirectoryListing::readCover)(const uint32_t part)
 	return s_transferBuf;
 }
 
-void __time_critical_func(DirectoryListing::openCheat)(const uint32_t index)
+void DirectoryListing::openCheat(const uint32_t index)
 {
     char filePath[c_maxFilePathLength + 1];
 
@@ -499,7 +511,10 @@ void __time_critical_func(DirectoryListing::openCheat)(const uint32_t index)
         return;
     }
 
-    if (!getPath(index, filePath))
+    const bool pathOk = (index == 0xFFFFu)
+        ? loadLastGamePath(filePath, sizeof(filePath))
+        : getPath(index, filePath);
+    if (!pathOk)
     {
         return;
     }
@@ -536,7 +551,7 @@ uint16_t* __time_critical_func(DirectoryListing::readCheat)(const uint32_t part)
     return s_transferBuf;
 }
 
-void __time_critical_func(DirectoryListing::openBg)(void)
+void DirectoryListing::openBg(void)
 {
     if (bg_fp.obj.fs)
     {
@@ -574,7 +589,7 @@ uint16_t* __time_critical_func(DirectoryListing::readBg)(const uint32_t part)
     return s_transferBuf;
 }
 
-void __time_critical_func(DirectoryListing::openCfg)(void)
+void DirectoryListing::openCfg(void)
 {
     if (cfg_fp.obj.fs)
 	{
@@ -596,17 +611,25 @@ void __time_critical_func(DirectoryListing::openCfg)(void)
 
 void DirectoryListing::saveCfg(void)
 {
-    // snapshot + clear streaming state on EVERY path (success + error)
-    uint32_t len = picostation::g_saveCfgLen;
-    picostation::g_savingCfg = false;
-    picostation::g_saveCfgLen = 0;
+    // snapshot + clear streaming state on EVERY path (success + error).
+    // S4-A5: copy under the file-command spinlock so a new begin on Core0 cannot
+    // overwrite g_saveCfgBuf while it is being read.
+    static uint8_t buf[sizeof(picostation::g_saveCfgBuf) + 1];
+    uint32_t len = 0;
+    {
+        const uint32_t irq = picostation::lockFileCmd();
+        len = picostation::g_saveCfgLen;
+        if (len > sizeof(picostation::g_saveCfgBuf)) len = sizeof(picostation::g_saveCfgBuf);
+        for (uint32_t i = 0; i < len; i++) buf[i] = picostation::g_saveCfgBuf[i];
+        picostation::g_savingCfg = false;
+        picostation::g_saveCfgLen = 0;
+        picostation::unlockFileCmd(irq);
+    }
     __dmb();
 
     if (!sd_present) { return; }
     if (len == 0u || len > 512u || len > sizeof(picostation::g_saveCfgBuf)) { return; }
 
-    static uint8_t buf[sizeof(picostation::g_saveCfgBuf) + 1];
-    for (uint32_t i = 0; i < len; i++) buf[i] = picostation::g_saveCfgBuf[i];
     buf[len] = 0;
 
     // size + CRC32 validate BEFORE touching SD; no partial data ever reaches config.ini
@@ -619,22 +642,34 @@ void DirectoryListing::saveCfg(void)
     if (cfg_fp.obj.fs) { f_close(&cfg_fp); }
 
     FIL fp;
-    if (f_open(&fp, tmp, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) { return; }
+    if (f_open(&fp, tmp, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) { StatusLed::report(StatusLedError::SD_WRITE_ERROR); return; }
     UINT bw = 0;
     FRESULT wr = f_write(&fp, buf, len, &bw);
     FRESULT sy = f_sync(&fp);
     FRESULT cl = f_close(&fp);
-    if (wr != FR_OK || bw != len || sy != FR_OK || cl != FR_OK) { f_unlink(tmp); return; }
+    if (wr != FR_OK || bw != len || sy != FR_OK || cl != FR_OK) { f_unlink(tmp); StatusLed::report(StatusLedError::SD_WRITE_ERROR); return; }
 
     FILINFO fi;
-    if (f_stat(tmp, &fi) != FR_OK || (uint32_t)fi.fsize != len) { f_unlink(tmp); return; }
+    if (f_stat(tmp, &fi) != FR_OK || (uint32_t)fi.fsize != len) { f_unlink(tmp); StatusLed::report(StatusLedError::SD_WRITE_ERROR); return; }
 
     // re-close any read handle on dst before replace (safety)
     if (cfg_fp.obj.fs) { f_close(&cfg_fp); }
 
-    // only replace config.ini after tmp fully written + synced + verified
-    f_unlink(dst);
-    if (f_rename(tmp, dst) != FR_OK) { f_unlink(tmp); return; }
+    // Only replace config.ini after tmp fully written + synced + verified.
+    // S4-A7: rotate through a backup name so a power loss between renames keeps a
+    // readable config (ini -> bak, tmp -> ini, drop bak) instead of no file at all.
+    const char *bak = "config.bak";
+    f_unlink(bak);
+    const bool hadDst = (f_stat(dst, &fi) == FR_OK);
+    if (hadDst && f_rename(dst, bak) != FR_OK) { f_unlink(tmp); StatusLed::report(StatusLedError::SD_WRITE_ERROR); return; }
+    if (f_rename(tmp, dst) != FR_OK)
+    {
+        if (hadDst) { f_rename(bak, dst); }
+        f_unlink(tmp);
+        StatusLed::report(StatusLedError::SD_WRITE_ERROR);
+        return;
+    }
+    f_unlink(bak);
 
     // ensure streaming state cleared; refresh read cache
     picostation::g_savingCfg = false;
@@ -803,7 +838,7 @@ static void probeSdUsageOnce(void)
 #endif
 }
 
-void __time_critical_func(DirectoryListing::openSysInfo)(void)
+void DirectoryListing::openSysInfo(void)
 {
     memset(&s_sysInfo, 0, sizeof(s_sysInfo));
     memcpy(s_sysInfo.magic, "SYS1", 4);
@@ -906,13 +941,164 @@ void __time_critical_func(DirectoryListing::openSysInfo)(void)
     s_sysInfo.sdTotalMB = s_cachedSdTotalMB;
     s_sysInfo.sdUsedMB  = s_cachedSdUsedMB;
 
-    strncpy(s_sysInfo.fwVersion, "2.4", sizeof(s_sysInfo.fwVersion) - 1u);
+    strncpy(s_sysInfo.fwVersion, "2.5", sizeof(s_sysInfo.fwVersion) - 1u);
 }
 
 uint16_t* __time_critical_func(DirectoryListing::readSysInfo)(void)
 {
     memset(s_transferBuf, 0, sizeof(s_transferBuf));
     memcpy(s_transferBuf, &s_sysInfo, sizeof(s_sysInfo));
+    return s_transferBuf;
+}
+
+void DirectoryListing::saveLastGame(const char *cuePath, uint8_t bootMode, const uint8_t *cheatMask16)
+{
+    if (!sd_present || !cuePath || !cuePath[0]) return;
+    size_t len = strlen(cuePath);
+    if (len >= c_maxFilePathLength) return;
+    if (bootMode > 2u) bootMode = 0u;
+
+    char buf[c_maxFilePathLength + 64];
+    int n = snprintf(buf, sizeof(buf), "%s\nmode=%u\n", cuePath, static_cast<unsigned>(bootMode));
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(buf)) return;
+    size_t total = static_cast<size_t>(n);
+
+    if (bootMode == 2u && cheatMask16 && total + 7u + 32u + 2u <= sizeof(buf))
+    {
+        static const char kHex[] = "0123456789ABCDEF";
+        memcpy(buf + total, "cheats=", 7);
+        total += 7u;
+        for (size_t i = 0; i < 16u; i++)
+        {
+            buf[total++] = kHex[(cheatMask16[i] >> 4) & 0x0Fu];
+            buf[total++] = kHex[cheatMask16[i] & 0x0Fu];
+        }
+        buf[total++] = '\n';
+    }
+
+    FIL fp;
+    if (f_open(&fp, "/lastgame.txt", FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) { StatusLed::report(StatusLedError::SD_WRITE_ERROR); return; }
+    UINT bw = 0;
+    FRESULT wr = f_write(&fp, buf, static_cast<UINT>(total), &bw);
+    FRESULT sy = f_sync(&fp);
+    FRESULT cl = f_close(&fp);
+    if (wr != FR_OK || bw != total || sy != FR_OK || cl != FR_OK) { StatusLed::report(StatusLedError::SD_WRITE_ERROR); }
+}
+
+void DirectoryListing::clearLastGame(void)
+{
+    if (!sd_present) return;
+    f_unlink("/lastgame.txt");
+}
+
+bool DirectoryListing::loadLastGamePath(char *outPath, size_t cap, uint8_t *outMode, uint8_t *outCheatMask16)
+{
+    if (outMode) *outMode = 0u;
+    if (outCheatMask16) memset(outCheatMask16, 0, 16);
+    if (!outPath || cap == 0) return false;
+    outPath[0] = '\0';
+    if (!sd_present) return false;
+
+    FIL fp;
+    if (f_open(&fp, "/lastgame.txt", FA_READ) != FR_OK) return false;
+    char raw[384];
+    UINT br = 0;
+    FRESULT fr = f_read(&fp, raw, sizeof(raw) - 1, &br);
+    f_close(&fp);
+    if (fr != FR_OK || br == 0)
+    {
+        return false;
+    }
+    raw[br] = '\0';
+
+    char *nl = strchr(raw, '\n');
+    size_t lineLen = nl ? static_cast<size_t>(nl - raw) : static_cast<size_t>(br);
+    if (lineLen >= cap) lineLen = cap - 1u;
+    memcpy(outPath, raw, lineLen);
+    outPath[lineLen] = '\0';
+    while (lineLen > 0 && (outPath[lineLen - 1] == '\r' || outPath[lineLen - 1] == ' '))
+    {
+        outPath[--lineLen] = '\0';
+    }
+    if (lineLen == 0) return false;
+
+    FILINFO fi;
+    if (f_stat(outPath, &fi) != FR_OK || (fi.fattrib & AM_DIR))
+    {
+        outPath[0] = '\0';
+        return false;
+    }
+
+    char *cur = nl ? (nl + 1) : nullptr;
+    while (cur && *cur)
+    {
+        char *next = strchr(cur, '\n');
+        if (next) *next++ = '\0';
+        size_t clen = strlen(cur);
+        while (clen > 0 && (cur[clen - 1] == '\r' || cur[clen - 1] == ' '))
+        {
+            cur[--clen] = '\0';
+        }
+        if (outMode && strncmp(cur, "mode=", 5) == 0 && cur[5] >= '0' && cur[5] <= '2')
+        {
+            *outMode = static_cast<uint8_t>(cur[5] - '0');
+        }
+        else if (outCheatMask16 && strncmp(cur, "cheats=", 7) == 0)
+        {
+            const char *hx = cur + 7;
+            auto hexNib = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            for (size_t i = 0; i < 16; i++)
+            {
+                int hi = hx[i * 2] ? hexNib(hx[i * 2]) : -1;
+                int lo = (hi >= 0 && hx[i * 2 + 1]) ? hexNib(hx[i * 2 + 1]) : -1;
+                if (hi < 0 || lo < 0) break;
+                outCheatMask16[i] = static_cast<uint8_t>((hi << 4) | lo);
+            }
+        }
+        cur = next;
+    }
+    return true;
+}
+
+void DirectoryListing::openLastGame(void)
+{
+    memset(s_lastGameCache, 0, sizeof(s_lastGameCache));
+    char fullPath[c_maxFilePathLength + 1];
+    uint8_t mode = 0u;
+    uint8_t mask[16] = {0};
+    if (!loadLastGamePath(fullPath, sizeof(fullPath), &mode, mask))
+    {
+        memcpy(s_lastGameCache, "DEAD", 4);
+        return;
+    }
+    const char *base = strrchr(fullPath, '/');
+    base = base ? (base + 1) : fullPath;
+    size_t blen = strlen(base);
+    if (blen > 4 &&
+        (base[blen - 4] == '.') &&
+        (base[blen - 3] == 'c' || base[blen - 3] == 'C') &&
+        (base[blen - 2] == 'u' || base[blen - 2] == 'U') &&
+        (base[blen - 1] == 'e' || base[blen - 1] == 'E'))
+    {
+        blen -= 4;
+    }
+    if (blen > 127) blen = 127;
+    memcpy(s_lastGameCache, "LSTG", 4);
+    s_lastGameCache[4] = static_cast<char>(mode);
+    memcpy(s_lastGameCache + 5, mask, 16);
+    memcpy(s_lastGameCache + 21, base, blen);
+    s_lastGameCache[21 + blen] = '\0';
+}
+
+uint16_t* __time_critical_func(DirectoryListing::readLastGame)(void)
+{
+    memset(s_transferBuf, 0, sizeof(s_transferBuf));
+    memcpy(s_transferBuf, s_lastGameCache, sizeof(s_lastGameCache));
     return s_transferBuf;
 }
 

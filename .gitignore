@@ -11,11 +11,16 @@ tools/pico-sdk/
 tools/venv/
 tools/duckstation/
 tools/RP2040_Pseudo_Atomic/
+tools/psx-toolchain/
+tools/psx-bios-decomp-*
+tools/picostation-menu/
 
 # Local bench notes & obsolete patches
 HANDOFF.md
 docs/TEST-LOG.md
 docs/source-changes.patch
+cloned_files/
+media/
 
 # IDE / OS / logs
 .vscode/
@@ -25,8 +30,7 @@ docs/source-changes.patch
 __pycache__/
 .DS_Store
 Thumbs.db
-
-# PicoMenu local build/venv
-picomenu/build/
-picomenu/build-*/
-picomenu/env/
+picomanager/dist/
+.build_venv/
+tools/picostation-sdcard-bootloader/build/
+tools/picostation-sdcard-bootloader/dist/

@@ -243,7 +243,10 @@ bool PicoAudio::probeWav(const char *path, TrackEntry &entry) {
     uint16_t audioFmt = 0, channels = 0, bits = 0;
     uint32_t sampleRate = 0, dataOff = 0, dataBytes = 0;
 
+    int chunkGuard = 0;
     while (!gotFmt || !gotData) {
+        // S2-B2: a zero-size/unknown chunk must never spin in place.
+        if (++chunkGuard > 64) break;
         uint8_t chdr[8];
         if (f_read(&m_arena->fp, chdr, 8, &br) != FR_OK || br != 8) break;
         uint32_t csize = readLe32(chdr + 4);
@@ -264,6 +267,7 @@ bool PicoAudio::probeWav(const char *path, TrackEntry &entry) {
             gotData = true;
         }
         uint64_t nextPos = static_cast<uint64_t>(cpos) + csize + (csize & 1u);
+        if (nextPos <= cpos) break;  // no progress (csize==0 at EOF edge) -> bail out
         if (nextPos > fileSize) break;
         if (f_lseek(&m_arena->fp, static_cast<FSIZE_t>(nextPos)) != FR_OK) break;
     }

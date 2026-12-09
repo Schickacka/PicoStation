@@ -11,7 +11,7 @@ static uint8_t ecc_b_lut[256];
 static uint32_t edc_lut[256];
 static int eccedc_initialized = 0;
 
-void __time_critical_func(eccedc_init)(void) {
+void eccedc_init(void) {
     if (eccedc_initialized == 0) {
         eccedc_initialized = 1;
 

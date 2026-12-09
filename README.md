@@ -15,7 +15,7 @@ Emulador de drive óptico (ODE) 100% open-source para **PlayStation 1 (`PU-8` e 
 - **PicoMenu (Menu embarcado PS1):** interface open-source carregada diretamente no PlayStation 1 para navegar pelas pastas do cartão microSD, exibir capas `.cov`, usar `Fast Boot` ou `Full Boot`, configurar `Overclock` / `EDC` / `Bootsector`, aplicar cheats GameShark (`.cht`), enviar GameID para Memory Cards virtuais (`OpenWirelessMC`, `MemCard PRO`, `SD2PSX`), consultar a tela de **Informações do Sistema** (BIOS/CRC32, GPU, Mechacon e telemetria do RP2040), ativar **protetor de tela anti-burn-in** e abrir o **PicoPlayer** (músicas do SD ou vídeos de uma imagem `.cue`).
   [Documentação completa do PicoMenu →](docs/PicoMenu.md)
 
-- **PicoPlayer (Player de Áudio, Vídeo FMV/MDEC & SoundScope):** player nativo para o PS1 com visual inspirado no BIOS Sony PU-20 (`640×480i`), capaz de reproduzir arquivos `.mp3` (CBR/VBR até 320 kbps) e `.wav` diretamente de `SD:/PicoPlayer/` com metadados ID3, capas de álbum e o **SoundScope** com **22 visualizadores gráficos** (`320×240p`), além de reproduzir **vídeos FMV/MDEC em hardware** (STR/BS v1–v3, SMJ, Polyphony IKI com GT-ZIP LZSS, containers `.HOG`, `ZMOVIE.STR`, scanner raw-disc, áudio XA-ADPCM e AKAO SPU-ADPCM 44.1 kHz Estéreo) em PiP ou Tela Cheia.
+- **PicoPlayer (Player de Áudio, Vídeo FMV/MDEC & SoundScope):** player nativo para o PS1 em **`640×480i`** com temas **PlayStation** (escuro PU-20) e **PSone** (claro PM-41), capaz de reproduzir arquivos `.mp3` (CBR/VBR até 320 kbps) e `.wav` diretamente de `SD:/PicoPlayer/` com metadados ID3, capas de álbum e o **SoundScope** com **24 visualizadores gráficos** (`320×240p`), além de reproduzir **vídeos FMV/MDEC em hardware** (STR/BS v1–v3, SMJ, Polyphony IKI com GT-ZIP LZSS, containers `.HOG`, Raw-Disc scanner, áudio XA-ADPCM e AKAO SPU-ADPCM 44.1 kHz Estéreo) em PiP ou Tela Cheia.
   [Documentação completa do PicoPlayer →](docs/PicoPlayer.md)
 
 - **PicoManager (Aplicativo Desktop — Windows, Linux e macOS):** ferramenta gráfica para preparar o cartão microSD no computador — formata o cartão SD no padrão recomendado (**MBR + alinhamento 4 MiB + exFAT [padrão] ou FAT32 32/64 KB**, inclusive acima de 32 GB no Windows com elevação sob demanda e detecção automática de `exfatprogs` no Linux), organiza jogos e converte capas `.cov`, importa e converte músicas (`.flac`, `.wav`, `.mp3`, `.ogg`, `.m4a`, `.opus`) com alta fidelidade LAME (`VBR V0`, `320 kbps CBR` ou `WAV` sem perdas), gera o índice acelerado `index.pp` com deduplicação de capas e edita o `config.ini` (tema, opções padrão de boot, protetor de tela) e papel de parede (`background.raw`).
@@ -53,14 +53,18 @@ A estabilidade de qualquer ODE no PS1 depende muito da qualidade da instalação
 
 ### Cartão microSD
 - **Use cartões originais de boa procedência** (ex.: SanDisk Ultra/Extreme, Samsung EVO/PRO, Kingston Canvas Select/Go!). Cartões genéricos ou falsificados costumam ter picos altos de latência aleatória, causando travamentos em FMVs, áudio picotado ou falha ao montar jogos multi-trilha.
-- **Formato recomendado:** **MBR (DOS) + alinhamento em `4 MiB` + `exFAT` (padrão) ou `FAT32`** com cluster de **`32 KB`** (ou `64 KB` em cartões ≥ 128 GB). O próprio **PicoManager 2.4** traz o botão **Formatar SD** para preparar o cartão automaticamente nesse padrão (em **exFAT** por padrão, com opção **FAT32**).
+- **Formato recomendado:** **MBR (DOS) + alinhamento em `4 MiB` + `exFAT` (padrão) ou `FAT32`** com cluster de **`32 KB`** (ou `64 KB` em cartões ≥ 128 GB). O próprio **PicoManager 2.5** traz o botão **Formatar SD** para preparar o cartão automaticamente nesse padrão (em **exFAT** por padrão, com opção **FAT32**).
 - **Evite fragmentação excessiva:** ao copiar muitos jogos de uma vez (especialmente jogos com dezenas de `.bin` CDDA), copiar para um cartão recém-formatado melhora o tempo de busca.
 
 ### Soldagem, fiação e elétrica (`PU-8` e `PU-18`)
 - **Mantenha os fios os mais curtos possível** — especialmente os sinais rápidos de clock/I2S (`BCLK`, `LRCK`, `DATA`), SPI do leitor microSD e `MECHACON_CLK` (`GPIO 3`). Fios longos funcionam como antenas, introduzindo ruído, erros de leitura ou instabilidade de boot.
 - **Use fios finos adequados (`28–30 AWG` para sinais e `24–26 AWG` para `3.3V`/`GND`)** e garanta um **bom ponto de `GND`** próximo à placa do PS1 e ao módulo microSD.
 - **Leitor de cartão microSD:** prefira módulos passivos de **3.3V direto** (sem regulador 5V→3.3V nem conversor de nível em série, que derrubam tensão e degradam o sinal SPI).
-- **Atenção elétrica obrigatória (`GPIO 3` / Overclock `_OC`):** nunca ligue o pino `GPIO 3` (`MECHACON_CLK`) do RP2040 ao pino `14` (`OSC1`) do `IC304` enquanto o sinal original da placa (`IC701.68` na `PU-18` ou cristal `X302` na `PU-8`) ainda estiver conectado.
+- **Procedimento de bancada (obrigatório):** na **PU-8**, o trilho de standby mantém `~3.54 V` com o cabo AC na tomada mesmo desligado — **desconecte o cabo AC** antes de soldar, medir continuidade ou plugar USB no Pico. Faça ESD básico, confira a orientação do cabo FFC (“lado azul p/ cima” no QSB) **antes** de energizar e meça continuidade→GND nos pinos para descartar curtos.
+- **Níveis lógicos (`3,3 V` × `3,5 V`):** o RP2040 **não tolera 5 V** (com o Pico desligado, qualquer GPIO acima de `~0,5 V` o alimenta pelas proteções ESD). USB no Pico com o FFC plugado só é seguro se a placa QSB possuir diodo de proteção (`D1 / 1N5819`); em instalações *fly-wire*, desconecte o console completamente antes de usar o USB.
+- **Pinos levantados (evitam contenção e curto):** **PU-8** — levantar os pinos correspondentes do `IC309` (`44, 63, 66, 69`), remover os 3 resistores de série do I2S no verso e o resistor/filtro perto do `X101`. **PU-18** — levantar `IC701` (`45, 46, 47, 56, 74, 77, 78, 80`) e remover o resistor próximo ao oscilador de 67,737 MHz.
+- **Placas NÃO suportadas:** **PU-16** (`SCPH-5903`) e **PU-20 em diante** (barramento interno ao `CXD1817R`/`CXD2938Q`).
+- **Atenção elétrica obrigatória (`GPIO 3` / Overclock `_OC`):** nunca ligue o pino `GPIO 3` (`MECHACON_CLK`) do RP2040 ao `OSC1` do `IC304` enquanto o sinal original da placa (`IC701.68` na `PU-18` ou cristal `X302` na `PU-8`) ainda estiver conectado. **Atenção ao encapsulamento do `IC304`:** no HC05 de **52 pinos** (`PU-8 LATE` / `PU-18`), `OSC1` é o **pino 14**; no **EARLY PU-8 de 80 pinos** (`MC68HC05L16`), `OSC1` é o **pino 21**.
 - **Limpeza pós-solda:** remova resíduos de fluxo com álcool isopropílico para evitar capacitância parasita nos pinos do DSP/Mechacon.
 
 ---
@@ -86,6 +90,16 @@ Para instruções detalhadas de instalação, estrutura do cartão microSD e com
 - **Licença:** Apache License 2.0 ([LICENSE](LICENSE)).
 
 ---
+
+## Novidades da Release 2.5 (`PicoStation 2.5` / `PicoMenu 2.5` / `PicoPlayer 2.1` / `PicoManager 2.5`)
+
+- **Otimização de SRAM/Heap no RP2040 (+31,7 KB livres):** rotinas frias de boot, montagem e listagem foram movidas para Flash XIP mantendo todos os caminhos de tempo real (Mechacon, `SubQ`, I2S, leitura de setor/SD, `readLastGame()` e o decodificador `libhelix-mp3`) 100% em SRAM, garantindo ampla folga de memória para imagens multi-trilha CDDA sem reduzir `CACHED_SECS=32`.
+- **Autoinício preservando modo de boot e máscara de cheats:** `lastgame.txt` registra e restaura automaticamente o modo (`Fast Boot`, `Regular Boot` ou `Cheats`) e a máscara de cheats selecionada (`PICO_EXT_SET_LASTCHEATS`), com pré-carregamento seguro fora do loop I2S.
+- **PicoPlayer 2.1:**
+  - **Tema `PSone`:** grade clara bloqueada inspirada na PM-41, VU horizontal E/D oculto no modo vídeo, modal de escaneamento integrado à skin, barra de progresso e redesenho parcial sem flicker em `640×480i`.
+  - **SoundScope com 24 padrões gráficos:** `SELECT` abre com padrão aleatório na primeira entrada e retorna limpo a `640×480i`; `△` congela rastros, `○` embaralha e `□` alterna a paleta.
+  - **PiP em duas fases e controles aprimorados:** decodificação para buffer seguido de upload e quad único sincronizado no VBlank (sem rasgo horizontal), envio do GameID da imagem montada ao Memory Card virtual e `L1` na música (incluindo SoundScope) reiniciando a faixa atual antes de voltar à anterior.
+- **PicoManager 2.5:** seletor de tema do PicoPlayer (`PlayStation` / `PSone`), persistência sincronizada no `config.ini` e nomenclatura unificada dos temas do menu (`PlayStation`, `PSone`, `Midnight`, `OLED`, `Personalizado`).
 
 ## Novidades da Release 2.4 (`PicoStation 2.4` / `PicoMenu 2.5` / `PicoManager 2.4`)
 

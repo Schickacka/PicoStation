@@ -118,6 +118,8 @@ void pmConfigInitDefaults(void) {
     g_cfg.screensaverSec = 60u;
     g_cfg.theme          = 0u;
     g_cfg.saveTarget     = 0u; /* SD (config.ini) */
+    g_cfg.autostartSec   = 0u; /* 0=off, 3, 5, 10 */
+    g_cfg.ppSkin         = 0u; /* 0=PU-20, 1=Studio Prata */
     g_cfg.rev            = 0u;
     g_cfg.crc32          = 0u;
     g_cfg.wallpaperAvailable = false;
@@ -136,6 +138,8 @@ void pmConfigInitDefaults(void) {
 }
 
 void pmConfigLoad(void) {
+    bool sawTheme = false;
+    bool sawColor = false;
     picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)(PICO_EXT_GET_CFG << 1));
     for (int attempt = 0; attempt < 5; attempt++) {
         memset(s_cfgSecBuf, 0, sizeof(s_cfgSecBuf));
@@ -148,24 +152,37 @@ void pmConfigLoad(void) {
             break;
         }
         if (memcmp(hdr, "CFG1", 4) == 0) {
-            g_cfg.sdConfigFound = true;
             // Exact PM layout: payload starts at offset +276 after "CFG1" (0x8003784c - 0x8003772c = 0x120 = 12 + 276)
             char *cfgText = (char *)(s_cfgSecBuf + 12 + 276);
             s_cfgSecBuf[2340 - 1] = '\0';
+            /* S4-A1: never apply a truncated/corrupt config field-by-field. The
+               transfer buffer is NUL-padded, so strlen is the canonical length.
+               Old ini files without crc32 keep the legacy lenient path. */
+            {
+                uint32_t cfgLen = (uint32_t)strlen(cfgText);
+                bool hasCrcField = (strstr(cfgText, "crc32=") != NULL);
+                if (hasCrcField && !pmValidateCfgCrc((const uint8_t *)cfgText, cfgLen)) {
+                    g_cfg.sdConfigFound = false;
+                    break;
+                }
+            }
+            g_cfg.sdConfigFound = true;
             uint32_t v = 0;
-            if (pmParseKeyNumber(cfgText, "background", &v)) {
+            sawTheme = false;
+            sawColor = false;
+            if (pmParseKeyNumber(cfgText, "background", &v)) { sawColor = true;
                 g_cfg.bg = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
             }
-            if (pmParseKeyNumber(cfgText, "frame", &v)) {
+            if (pmParseKeyNumber(cfgText, "frame", &v)) { sawColor = true;
                 g_cfg.frame = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
             }
-            if (pmParseKeyNumber(cfgText, "filelist", &v)) {
+            if (pmParseKeyNumber(cfgText, "filelist", &v)) { sawColor = true;
                 g_cfg.filelist = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
             }
-            if (pmParseKeyNumber(cfgText, "cursor", &v)) {
+            if (pmParseKeyNumber(cfgText, "cursor", &v)) { sawColor = true;
                 g_cfg.cursor = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
             }
-            if (pmParseKeyNumber(cfgText, "text", &v)) {
+            if (pmParseKeyNumber(cfgText, "text", &v)) { sawColor = true;
                 g_cfg.text = (RgbColor){(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
             }
             if (pmParseKeyNumber(cfgText, "style", &v)) {
@@ -190,11 +207,17 @@ void pmConfigLoad(void) {
                 else g_cfg.screensaverSec = (uint16_t)v;
             }
             /* PicoStation Release 2.4 hybrid-save keys (backward compatible). */
-            if (pmParseKeyNumber(cfgText, "theme", &v)) { if (v <= 3u) g_cfg.theme = (uint8_t)v; }
+            if (pmParseKeyNumber(cfgText, "theme", &v)) { sawTheme = true; if (v <= 3u) g_cfg.theme = (uint8_t)v; }
             if (pmParseKeyNumber(cfgText, "opt_overclock", &v)) g_cfg.optOverclock = (v != 0u);
             if (pmParseKeyNumber(cfgText, "opt_edc", &v)) g_cfg.optEdc = (v != 0u);
             if (pmParseKeyNumber(cfgText, "opt_bootsector", &v)) g_cfg.optBootsector = (v != 0u);
             if (pmParseKeyNumber(cfgText, "save_target", &v)) { g_cfg.saveTarget = (v == 1u) ? 1u : 0u; }
+            if (pmParseKeyNumber(cfgText, "autostart", &v)) {
+                g_cfg.autostartSec = (v == 3u || v == 5u || v == 10u) ? (uint8_t)v : 0u;
+            }
+            if (pmParseKeyNumber(cfgText, "ppskin", &v)) {
+                g_cfg.ppSkin = (v == 1u) ? 1u : 0u;
+            }
             if (pmParseKeyNumber(cfgText, "rev", &v)) g_cfg.rev = v;
             if (pmParseKeyNumber(cfgText, "crc32", &v)) g_cfg.crc32 = v;
             break;
@@ -202,6 +225,10 @@ void pmConfigLoad(void) {
     }
     picoSendCommand(PICO_CMD_NONE, 0);
     extern void pmApplyTheme(uint8_t); /* pm_settings.c */
+    /* S4-M2: a legacy ini with custom colors but no theme key must keep its
+       colors (treat as Personalizado) instead of being overwritten by the
+       default preset on every boot. */
+    if (!sawTheme && sawColor) { g_cfg.theme = 3; }
     pmApplyTheme(g_cfg.theme);
     pmRgbToHsv(&g_cfg.cursor, &g_cfg.cursorHsv);
     g_cfg.cursorVMax = g_cfg.cursorHsv.v;

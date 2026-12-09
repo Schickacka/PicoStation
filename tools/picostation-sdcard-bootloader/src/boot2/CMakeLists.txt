@@ -1,0 +1,8 @@
+set(BOOTLOADER_NAME "${PROJECT_NAME}_stage2")
+pico_define_boot_stage2(${BOOTLOADER_NAME} "${PICO_DEFAULT_BOOT_STAGE2_FILE}")
+target_include_directories(${BOOTLOADER_NAME} BEFORE PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+target_compile_definitions(${BOOTLOADER_NAME} PRIVATE
+    PICO_FLASH_SIZE_BYTES=${PICO_FLASH_SIZE_BYTES}
+    BOOTLOADER_SIZE=${BOOTLOADER_SIZE}
+    PICO_FLASH_SPI_CLKDIV=4)
+pico_set_boot_stage2(picostation_sdcard_bootloader ${BOOTLOADER_NAME})

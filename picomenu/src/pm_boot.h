@@ -12,4 +12,6 @@ typedef enum {
 
 void pmBootStart(PmBootMode mode, uint16_t selectedVisualIdx, uint8_t mcpPresent,
                  bool optOverclock, bool optEdc, bool optBootsector);
+void pmBootStartLastGame(PmBootMode mode, const char *displayName, uint8_t mcpPresent,
+                         bool optOverclock, bool optEdc, bool optBootsector);
 void pmBootStepAndDraw(DMAChain *chain, const TextureInfo *font);

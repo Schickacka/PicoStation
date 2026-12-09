@@ -70,9 +70,7 @@
  *              Equivalently, we can think of the dequantized coefficients as 
  *                Q(DQ_FRACBITS_OUT - 15) with no implicit bias. 
  **************************************************************************************/
-#ifdef PICO_ON_DEVICE
 __attribute__((section(".time_critical.Dequantize")))
-#endif
 int Dequantize(MP3DecInfo *mp3DecInfo, int gr)
 {
 	int i, ch, nSamps, mOut[2];

@@ -2,6 +2,8 @@
 #include "pm_memcard.h"
 #include "pm_crc32.h"
 
+bool mc_decode_payload(const uint8_t *raw128, PicoCfgPayload *out);
+
 #include <string.h>
 
 #include "ps1/registers.h"
@@ -229,12 +231,7 @@ bool pmMcReadSave(PicoCfgPayload *out) {
     }
     mc_restore_controller();
 
-    const PicoCfgPayload *p = (const PicoCfgPayload *)pframe;
-    if (p->magic != PICO_CFG_MAGIC) return false;
-    uint32_t crc = pmCrc32((const uint8_t *)p, sizeof(PicoCfgPayload) - sizeof(uint32_t));
-    if (crc != p->crc32) return false;
-    memcpy(out, p, sizeof(PicoCfgPayload));
-    return true;
+    return mc_decode_payload(pframe, out);
 }
 
 static bool mc_dir_xor_ok(const uint8_t *e) { uint8_t c=0; for (int i=0;i<127;i++) c^=e[i]; return c==e[127]; }

@@ -29,7 +29,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  optOverclock;
     uint8_t  optEdc;
     uint8_t  optBootsector;
-    uint8_t  saveTarget;   /* 0=SD,1=MC,2=Both */
+    uint8_t  saveTarget;   /* 0=SD,1=MC */
     uint8_t  lang;
     uint8_t  bg[3];
     uint8_t  frame[3];
@@ -37,6 +37,8 @@ typedef struct __attribute__((packed)) {
     uint8_t  text[3];
     uint8_t  cursor[3];
     char     gameId[12];   /* "BIPICO-00001" */
+    uint8_t  autostartIdx; /* 0=off,1=3s,2=5s,3=10s (v2; v1 saves default to 0) */
+    uint8_t  ppSkin;       /* 0=PU-20,1=Studio Prata (v3; v1/v2 default to 0) */
     uint32_t crc32;        /* crc32 over preceding bytes */
 } PicoCfgPayload;
 

@@ -369,6 +369,13 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 						picostation::g_saveCfgBuf[pos + 1u] = (uint8_t)((command.custom_cmd.arg >> 8) & 0xFFu);
 						picostation::g_saveCfgLen = pos + 2u;
 					}
+					else if (picostation::g_settingLastCheats && picostation::g_lastCheatMaskPos + 2u <= 16u)
+					{
+						uint32_t pos = picostation::g_lastCheatMaskPos;
+						picostation::g_lastCheatMask[pos] = (uint8_t)(command.custom_cmd.arg & 0xFFu);
+						picostation::g_lastCheatMask[pos + 1u] = (uint8_t)((command.custom_cmd.arg >> 8) & 0xFFu);
+						picostation::g_lastCheatMaskPos = pos + 2u;
+					}
 					DEBUG_PRINT("COMMAND_IO_DATA %x\n", command.custom_cmd.arg);
 					break;
 				}
@@ -422,6 +429,28 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 							{
 								picostation::g_saveCfgLen = 0;
 								picostation::g_savingCfg = true;
+							}
+							break;
+
+						case EXTENDED_GET_LASTGAME:
+							dispatchFileAction(FileListingStates::GET_LASTGAME, true);
+							break;
+
+						case EXTENDED_MOUNT_LASTGAME:
+							dispatchFileAction(FileListingStates::MOUNT_LASTGAME, true);
+							break;
+
+						case EXTENDED_SET_LASTCHEATS:
+							if ((command.custom_cmd.arg & 1) != 0)
+							{
+								picostation::g_settingLastCheats = false;
+								__dmb();
+							}
+							else
+							{
+								for (uint32_t i = 0; i < 16u; i++) picostation::g_lastCheatMask[i] = 0;
+								picostation::g_lastCheatMaskPos = 0;
+								picostation::g_settingLastCheats = true;
 							}
 							break;
 

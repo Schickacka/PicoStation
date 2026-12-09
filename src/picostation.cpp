@@ -18,6 +18,7 @@
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "pseudo_atomics.h"
+#include "status_led.h"
 #include "subq.h"
 #include "values.h"
 #include "si5351.h"
@@ -50,6 +51,9 @@ volatile bool picostation::g_ioIdleAck = false;
 volatile uint8_t picostation::g_saveCfgBuf[512];
 volatile uint32_t picostation::g_saveCfgLen = 0;
 volatile bool picostation::g_savingCfg = false;
+uint8_t picostation::g_lastCheatMask[16] = {0};
+volatile uint32_t picostation::g_lastCheatMaskPos = 0;
+volatile bool picostation::g_settingLastCheats = false;
 
 volatile unsigned int picostation::g_audioCtrlMode = audioControlModes::NORMAL;
 volatile bool picostation::g_audioMuted = false;
@@ -332,7 +336,7 @@ static void __time_critical_func(send_subq)(const int Sector)
     __builtin_unreachable();
 }
 
-void __time_critical_func(picostation::initHW)()
+void picostation::initHW()
 {
 #if DEBUG_LOGGING_ENABLED
 	stdio_init_all();
@@ -348,6 +352,7 @@ void __time_critical_func(picostation::initHW)()
     {
         gpio_init(pin);
     }
+    picostation::StatusLed::init();
     
     gpio_put(Pin::SD_CS, 1);
     gpio_set_dir(Pin::SD_CS, GPIO_OUT);
@@ -454,7 +459,7 @@ void __time_critical_func(picostation::initHW)()
     DEBUG_PRINT("ON!\n");
 }
 
-static void __time_critical_func(initPWM)(picostation::PWMSettings *settings)
+static void initPWM(picostation::PWMSettings *settings)
 {
     gpio_set_function(settings->gpio, GPIO_FUNC_PWM);
     settings->sliceNum = pwm_gpio_to_slice_num(settings->gpio);
@@ -548,7 +553,7 @@ void __time_critical_func(picostation::requestHardReset)()
     restore_interrupts(irq);
 }
 
-void __time_critical_func(picostation::reset)(const uint8_t resetMode)
+void picostation::reset(const uint8_t resetMode)
 {
     DEBUG_PRINT("RESET!\n");
     if (resetMode == 3)

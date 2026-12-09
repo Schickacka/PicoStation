@@ -35,7 +35,9 @@ static const MenuStrings s_langEn = {
     .sendId          = "Send ID ",
     .rebootPs1       = "Reboot PS1",
     .loadAndExecute  = "Load and execute",
-    .exitToBios      = "Exit to BIOS"
+    .exitToBios      = "Exit to BIOS",
+    .vuLeft          = "L",
+    .vuRight         = "R"
 };
 
 static const MenuStrings s_langDe = {
@@ -69,7 +71,9 @@ static const MenuStrings s_langDe = {
     .sendId          = "Send ID ",
     .rebootPs1       = "Reboot PS1",
     .loadAndExecute  = "Load and execute",
-    .exitToBios      = "Exit to BIOS"
+    .exitToBios      = "Exit to BIOS",
+    .vuLeft          = "L",
+    .vuRight         = "R"
 };
 
 static const MenuStrings s_langEs = {
@@ -103,7 +107,9 @@ static const MenuStrings s_langEs = {
     .sendId          = "Enviando ID ",
     .rebootPs1       = "Reiniciando PS1",
     .loadAndExecute  = "Cargando y ejecutando",
-    .exitToBios      = "Saliendo a la BIOS"
+    .exitToBios      = "Saliendo a la BIOS",
+    .vuLeft          = "I",
+    .vuRight         = "D"
 };
 
 static const MenuStrings s_langFr = {
@@ -137,7 +143,9 @@ static const MenuStrings s_langFr = {
     .sendId          = "Send ID ",
     .rebootPs1       = "Reboot PS1",
     .loadAndExecute  = "Load and execute",
-    .exitToBios      = "Exit to BIOS"
+    .exitToBios      = "Exit to BIOS",
+    .vuLeft          = "G",
+    .vuRight         = "D"
 };
 
 static const MenuStrings s_langIt = {
@@ -171,7 +179,9 @@ static const MenuStrings s_langIt = {
     .sendId          = "Send ID ",
     .rebootPs1       = "Reboot PS1",
     .loadAndExecute  = "Load and execute",
-    .exitToBios      = "Exit to BIOS"
+    .exitToBios      = "Exit to BIOS",
+    .vuLeft          = "S",
+    .vuRight         = "D"
 };
 
 // 100% translated PT-BR (lang=8 in official PM config.ini) — translates every string PM left in English!
@@ -206,7 +216,9 @@ static const MenuStrings s_langPtBr = {
     .sendId          = "Enviando ID ",
     .rebootPs1       = "Reiniciando PS1",
     .loadAndExecute  = "Carregando e executando",
-    .exitToBios      = "Saindo para a BIOS"
+    .exitToBios      = "Saindo para a BIOS",
+    .vuLeft          = "E",
+    .vuRight         = "D"
 };
 
 static int s_langId = 8;

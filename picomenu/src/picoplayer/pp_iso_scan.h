@@ -50,6 +50,10 @@ int ppIsoScanVideos(PpVideoEntry *outList, int maxEntries,
                     char *outVolId, size_t volIdSize,
                     PpIsoScanProgressCb progressCb);
 
+/* Reads SYSTEM.CNF BOOT= from the mounted disc root directory and writes
+ * the boot file id (e.g. "SCES_008.40;1") to out. Returns true on success. */
+bool ppIsoReadBootId(char *out, size_t outSize);
+
 #ifdef __cplusplus
 }
 #endif

@@ -88,6 +88,7 @@ void file_manager_init_file_data(uint16_t index, uint8_t flag, char* filename, u
 	}
 	fileData* file = &fileDataBuffer[index];
 	file->flag = flag;
+	if (filename_length > 255u) filename_length = 255u;
 	memcpy(file->filename, filename, filename_length);
 	file->filename[filename_length] = 0;
 	fileIndexBuffer[index] = index;
@@ -95,12 +96,15 @@ void file_manager_init_file_data(uint16_t index, uint8_t flag, char* filename, u
 
 fileData* file_manager_get_file_data(uint16_t index)
 {
+	if (!fileDataBuffer || !fileIndexBuffer || index >= MAX_FILE_ITEMS) return NULL;
 	uint16_t fileIndex = fileIndexBuffer[index];
+	if (fileIndex >= MAX_FILE_ITEMS) return NULL;
 	return &fileDataBuffer[fileIndex];
 }
 
 uint16_t file_manager_get_file_index(uint16_t index)
 {
+	if (!fileIndexBuffer || index >= MAX_FILE_ITEMS) return 0;
 	return fileIndexBuffer[index];
 }
 

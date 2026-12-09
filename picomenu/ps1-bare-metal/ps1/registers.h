@@ -371,8 +371,8 @@ typedef enum {
 typedef enum {
 	MDEC_CMD_LENGTH_BITMASK     = 0xffff <<  0, // MDEC_CMD_OP_DECODE
 	MDEC_CMD_USE_CHROMA         =      1 <<  0, // MDEC_CMD_OP_SET_QUANT_TABLE
-	MDEC_CMD_SIGNED             =      1 << 25, // MDEC_CMD_OP_DECODE
-	MDEC_CMD_16BPP_MASK         =      1 << 26, // MDEC_CMD_OP_DECODE
+	MDEC_CMD_16BPP_MASK         =      1 << 25, // MDEC_CMD_OP_DECODE (Bit 25: Data Output Bit15)
+	MDEC_CMD_SIGNED             =      1 << 26, // MDEC_CMD_OP_DECODE (Bit 26: Data Output Signed)
 	MDEC_CMD_FORMAT_BITMASK     =      3 << 27, // MDEC_CMD_OP_DECODE
 	MDEC_CMD_FORMAT_4BPP        =      0 << 27, // MDEC_CMD_OP_DECODE
 	MDEC_CMD_FORMAT_8BPP        =      1 << 27, // MDEC_CMD_OP_DECODE

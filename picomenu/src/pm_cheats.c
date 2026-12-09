@@ -170,6 +170,63 @@ bool pmCheatsHasEnabled(void) {
     return false;
 }
 
+void pmCheatsGetEnabledMask(uint8_t outMask[16]) {
+    memset(outMask, 0, 16);
+    if (!s_items) return;
+    for (int i = 0; i < s_itemCount && i < MAX_CHEATS; i++) {
+        if (s_items[i].enabled) {
+            outMask[i >> 3] |= (uint8_t)(1u << (i & 7));
+        }
+    }
+}
+
+bool pmCheatsLoadForLastGame(const uint8_t mask[16]) {
+    pmCheatsReset();
+    if (!mask || !ensureCheatBuffers()) return false;
+    memset(s_chtText, 0, MAX_CHEAT_TEXT + 4);
+
+    picoSendCommand(PICO_CMD_GET_CHEAT, 0xFFFFu);
+    int totalParts = 0;
+    for (int part = 0; part < 3; part++) {
+        uint16_t bytesRead = 0;
+        bool gotPart = false;
+        for (int attempt = 0; attempt < 5; attempt++) {
+            memset(s_secBuf, 0, sizeof(s_secBuf));
+            startCDROMRead(PICO_LBA_CHEAT_BASE + (uint32_t)part, s_secBuf, 1, 2340, true, true);
+            if (waitingForInt5) {
+                const uint8_t *hdr = s_secBuf + 12;
+                if (memcmp(hdr, "CHT0", 4) == 0) {
+                    gotPart = false;
+                    totalParts = 0;
+                    break;
+                }
+                if (memcmp(hdr, "CHT1", 4) == 0) {
+                    bytesRead = (uint16_t)(hdr[4] | ((uint16_t)hdr[5] << 8));
+                    if (bytesRead > 2048) bytesRead = 2048;
+                    if (bytesRead > 0) {
+                        memcpy(s_chtText + part * 2048, hdr + 6, bytesRead);
+                    }
+                    gotPart = true;
+                    break;
+                }
+            }
+            delayMicroseconds(5000);
+        }
+        if (!gotPart) break;
+        totalParts = part + 1;
+        if (bytesRead < 2048) break;
+    }
+    picoSendCommand(PICO_CMD_NONE, 0);
+    if (totalParts == 0) return false;
+
+    s_chtText[totalParts * 2048] = '\0';
+    parseCheatFile(s_chtText);
+    for (int i = 0; i < s_itemCount && i < MAX_CHEATS; i++) {
+        s_items[i].enabled = (mask[i >> 3] & (uint8_t)(1u << (i & 7))) ? 1u : 0u;
+    }
+    return pmCheatsHasEnabled();
+}
+
 // Exact PM cheat engine installer (FUN_8001697c + FUN_8001fb50)
 void pmCheatsInstallToRam(void) {
     if (!pmCheatsHasEnabled() || s_engineInstalled) return;

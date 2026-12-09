@@ -27,15 +27,15 @@ class DiscImage {
     bool isSbiSector(const int sector) const;
     bool hasData() { return m_hasData; };
     void makeDummyCue();
-    void readSector(void *buffer, const int sector, DataLocation location, const uint16_t *scramling);
-    void readSectorRAM(void *buffer, const int sector, const uint16_t *scramling);
-    void readSectorSD(void *buffer, const int sector, const uint16_t *scramling);
+    bool readSector(void *buffer, const int sector, DataLocation location, const uint16_t *scramling);
+    bool readSectorRAM(void *buffer, const int sector, const uint16_t *scramling);
+    bool readSectorSD(void *buffer, const int sector, const uint16_t *scramling);
     void set_skip_bootsector(bool skip) { skip_bootsector =  skip; }
 	void set_skip_edc(bool skip) { skip_edc =  skip; }
     void resetAudioPeak();
 
   private:
-    static constexpr size_t c_maxSbiEntries = 64;
+    static constexpr size_t c_maxSbiEntries = 64;   // LibCrypt uses <=16 sectors; keeps RP2040 SRAM heap free
 
     void loadSbi(const TCHAR *targetCue);
     void updateAudioPeak(const uint32_t *i2sWords);

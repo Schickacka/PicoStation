@@ -181,13 +181,13 @@ int strcmp(const char *lhs, const char *rhs) {
 }
 
 int strncmp(const char *lhs, const char *rhs, size_t count) {
-	for (; count && *lhs && *rhs; count--) {
-		char a = *(lhs++), b = *(rhs++);
-
+	for (; count; count--, lhs++, rhs++) {
+		unsigned char a = (unsigned char) *lhs, b = (unsigned char) *rhs;
 		if (a != b)
-			return a - b;
+			return (int) a - (int) b;
+		if (a == '\0')
+			return 0;
 	}
-
 	return 0;
 }
 
@@ -231,9 +231,12 @@ char *strstr(const char *str, const char *substr) {
 	if (!length)
 		return (char *) str;
 
-	for (; *str; str++) {
-		if (!memcmp(str, substr, length))
-			return (char *) str;
+	size_t slen = strlen(str);
+	if (length > slen)
+		return 0;
+	for (size_t i = 0; i + length <= slen; i++) {
+		if (!memcmp(str + i, substr, length))
+			return (char *) (str + i);
 	}
 
 	return 0;
@@ -310,21 +313,20 @@ char *strtok(char *restrict str, const char *restrict delim) {
 		_strtokEndPtr = &str[strlen(str)];
 	}
 
-	if (_strtokPtr >= _strtokEndPtr)
+	if (!_strtokPtr)
 		return 0;
-	if (!(*_strtokPtr))
+	/* skip leading delimiters (delim is a SET of characters) */
+	while (_strtokPtr < _strtokEndPtr && *_strtokPtr && strchr(delim, *_strtokPtr))
+		_strtokPtr++;
+	if (_strtokPtr >= _strtokEndPtr || !(*_strtokPtr))
 		return 0;
-
-	char *split = strstr(_strtokPtr, delim);
 	char *token = _strtokPtr;
-
-	if (split) {
-		*(split++)  = 0;
-		_strtokPtr = split;
-	} else {
-		_strtokPtr += strlen(token);
+	while (_strtokPtr < _strtokEndPtr && *_strtokPtr && !strchr(delim, *_strtokPtr))
+		_strtokPtr++;
+	if (_strtokPtr < _strtokEndPtr && *_strtokPtr) {
+		*_strtokPtr = '\0';
+		_strtokPtr++;
 	}
-
 	return token;
 }
 
@@ -412,7 +414,13 @@ long long strtoll(const char *restrict str, char **restrict str_end, int base) {
 				goto _exit;
 		}
 
-		value = (value * base) + digit;
+		if (digit >= base)
+			goto _exit;
+		/* saturate on overflow instead of UB */
+		if (value > (9223372036854775807LL - digit) / base)
+			value = 9223372036854775807LL;
+		else
+			value = (value * base) + digit;
 	}
 
 _exit:

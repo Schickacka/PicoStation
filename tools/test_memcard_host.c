@@ -137,6 +137,21 @@ int main(void) {
     /* frame checksum helper */
     { uint8_t d[4]={1,2,3,4}; CHECK(mc_frame_checksum(0x12,0x34,d,4)==(uint8_t)(0x12^0x34^1^2^3^4),"frame checksum XOR"); }
 
+    /* v1 backward compatibility: payload without autostartIdx/ppSkin must still decode with both=0 */
+    {
+        uint8_t rawV1[MC_FRAME_SIZE];
+        memset(rawV1, 0, sizeof rawV1);
+        PicoCfgPayload v1 = make_payload(9);
+        const size_t bodyV1 = sizeof(PicoCfgPayload) - sizeof(uint32_t) - 2u;
+        memcpy(rawV1, &v1, bodyV1);
+        uint32_t crcV1 = mc_crc32(rawV1, bodyV1);
+        memcpy(rawV1 + bodyV1, &crcV1, sizeof(uint32_t));
+        PicoCfgPayload decoded;
+        CHECK(mc_decode_payload(rawV1, &decoded), "v1 payload decodes");
+        CHECK(decoded.rev == 9 && decoded.theme == 1 && decoded.lang == 8 && decoded.autostartIdx == 0 && decoded.ppSkin == 0,
+              "v1 fields preserved and autostartIdx/ppSkin default to 0");
+    }
+
     free(card);
     printf("\n%s (fails=%d)\n", fails==0 ? "ALL PASS" : "FAILURES", fails);
     return fails==0 ? 0 : 1;

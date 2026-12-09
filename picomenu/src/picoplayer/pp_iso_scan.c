@@ -921,3 +921,73 @@ int ppIsoScanVideos(PpVideoEntry *outList, int maxEntries,
     }
     return found;
 }
+
+bool ppIsoReadBootId(char *out, size_t outSize) {
+    static const char kCnfName[] = "SYSTEM.CNF";
+    uint32_t rootLba, rootSize, secs, cnfLba = 0u, s;
+
+    if (!out || outSize < 2u) return false;
+    out[0] = '\0';
+    if (!readIsoSector(16u, s_secBuf)) return false;
+    if (s_secBuf[0] != 1u || memcmp(s_secBuf + 1, "CD001", 5) != 0) return false;
+    rootLba  = rd32le(s_secBuf + 156 + 2);
+    rootSize = rd32le(s_secBuf + 156 + 10);
+    if (rootLba < 18u || rootSize == 0u) return false;
+
+    secs = bytesToSectors(rootSize);
+    if (secs > 8u) secs = 8u; /* SYSTEM.CNF sits in the root directory */
+    for (s = 0; s < secs && cnfLba == 0u; s++) {
+        uint32_t off = 0;
+        if (!readIsoSector(rootLba + s, s_secBuf)) break;
+        while (off + 34u <= 2048u) {
+            uint8_t recLen = s_secBuf[off];
+            uint8_t nameLen;
+            if (recLen == 0u || off + recLen > 2048u) break;
+            nameLen = s_secBuf[off + 32];
+            if (nameLen >= 10u && recLen >= (uint32_t) (33u + nameLen) &&
+                off + 33u + nameLen <= 2048u && !(s_secBuf[off + 25] & 0x02u)) {
+                uint32_t i;
+                bool match = true;
+                for (i = 0; i < 10u; i++) {
+                    if (toUpperAscii((char) s_secBuf[off + 33u + i]) != kCnfName[i]) {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) cnfLba = rd32le(s_secBuf + off + 2);
+            }
+            off += recLen;
+        }
+    }
+    if (cnfLba == 0u || !readIsoSector(cnfLba, s_secBuf)) return false;
+
+    /* Find BOOT = <token>; copy the token after the last '\\' (or ':'). */
+    {
+        uint32_t i;
+        for (i = 0; i + 4u < 2048u; i++) {
+            if (memcmp(s_secBuf + i, "BOOT", 4) == 0) {
+                uint32_t j = i + 4u, k, start = 0u, tlen = 0u, n;
+                const uint8_t *tok;
+                while (j < 2048u && s_secBuf[j] != '=' && s_secBuf[j] != '\n' &&
+                       s_secBuf[j] != '\r' && s_secBuf[j] != '\0') j++;
+                if (j >= 2048u || s_secBuf[j] != '=') continue;
+                j++;
+                while (j < 2048u && (s_secBuf[j] == ' ' || s_secBuf[j] == '\t')) j++;
+                tok = s_secBuf + j;
+                while (j + tlen < 2048u && tok[tlen] > ' ') tlen++;
+                if (tlen == 0u) continue;
+                for (k = 0; k < tlen; k++) {
+                    if (tok[k] == '\\') start = k + 1u;
+                    else if (tok[k] == ':' && start == 0u) start = k + 1u;
+                }
+                if (start >= tlen) continue;
+                n = tlen - start;
+                if (n >= outSize) n = outSize - 1u;
+                memcpy(out, tok + start, n);
+                out[n] = '\0';
+                return out[0] != '\0';
+            }
+        }
+    }
+    return false;
+}

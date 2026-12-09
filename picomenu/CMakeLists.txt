@@ -50,6 +50,7 @@ add_executable(
     src/pm_memcard_core.c
     src/pm_crc32.c
     src/picoplayer/pu20_skin.c
+    src/picoplayer/pp_viz.c
     src/picoplayer/pp_iso_scan.c
     src/picoplayer/pp_mdec.c
     src/picoplayer/picoplayer.c

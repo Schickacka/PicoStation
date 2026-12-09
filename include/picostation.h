@@ -27,6 +27,8 @@ enum class FileListingStates {
     GET_CHEAT,
     GET_SYSINFO,
     SAVE_CFG,
+    GET_LASTGAME,
+    MOUNT_LASTGAME,
     PP_SCAN_SD,
     PP_MOUNT_SD,
     PP_EXIT,
@@ -41,6 +43,7 @@ enum class MenuDataKind {
     CHEAT,
     BG,
     SYSINFO,
+    LASTGAME,
     PP_META,
     PP_ART
 };
@@ -74,6 +77,9 @@ extern volatile bool g_ioIdleAck;
 extern volatile uint8_t g_saveCfgBuf[512];
 extern volatile uint32_t g_saveCfgLen;
 extern volatile bool g_savingCfg;
+extern uint8_t g_lastCheatMask[16];
+extern volatile uint32_t g_lastCheatMaskPos;
+extern volatile bool g_settingLastCheats;
 
 extern unsigned int g_soctOffset;
 extern unsigned int g_subqOffset;

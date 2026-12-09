@@ -24,6 +24,7 @@
 #include "pico_audio.h"
 #include "picostation.h"
 #include "pseudo_atomics.h"
+#include "status_led.h"
 #include "subq.h"
 #include "values.h"
 #include "listingBuilder.h"
@@ -42,7 +43,7 @@ pseudoatomic<picostation::MenuDataKind> picostation::g_readyDataKind;
 
 pseudoatomic<picostation::DiscImage::DataLocation> s_dataLocation;
 
-static uint16_t *__time_critical_func(generateScramblingLUT)()
+static uint16_t *generateScramblingLUT()
 {
     static uint16_t ScramblingLUT[1176] = {0};
     int shift = 1;
@@ -75,7 +76,7 @@ static uint16_t *__time_critical_func(generateScramblingLUT)()
     return ScramblingLUT;
 }
 
-int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_addr, unsigned int transfer_count)
+int picostation::I2S::initDMA(const volatile void *read_addr, unsigned int transfer_count)
 {
     int channel = dma_claim_unused_channel(true);
     dma_channel_config c = dma_channel_get_default_config(channel);
@@ -150,6 +151,7 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
             continue;
         }
         picostation::g_ioIdleAck = false;
+        picostation::StatusLed::tick();
 
         // Sector could change during the loop, so we need to keep track of it
         currentSector = g_driveMechanics.getSector();
@@ -283,17 +285,29 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 				}
 				
 				case picostation::FileListingStates::MOUNT_FILE:
+				case picostation::FileListingStates::MOUNT_LASTGAME:
 				{
-					//printf("Processing MOUNT_FILE\n");
+					const bool mountLast = (pendingAction == picostation::FileListingStates::MOUNT_LASTGAME);
+					const bool skipSaveLast = (!mountLast) && ((cmdArg & 0x8000u) != 0u);
+					const uint8_t bootMode = (!mountLast) ? static_cast<uint8_t>((cmdArg >> 13) & 3u) : 0u;
 					picostation::cancelSubqAlarm();
 					mechCommand.cancelSoct();
 					g_picoAudio.deactivate();
 					s_dataLocation = picostation::DiscImage::DataLocation::SDCard;
 					char filePath[c_maxFilePathLength + 1];
-					loadedImageIndex = cmdArg;
-					img_count = DirectoryListing::getDirectoryEntriesCount();
-
-					const bool gotPath = picostation::DirectoryListing::getPath(loadedImageIndex, filePath);
+					bool gotPath = false;
+					if (mountLast)
+					{
+						loadedImageIndex = 0;
+						img_count = 0;
+						gotPath = picostation::DirectoryListing::loadLastGamePath(filePath, sizeof(filePath));
+					}
+					else
+					{
+						loadedImageIndex = (cmdArg & 0x1FFFu);
+						img_count = DirectoryListing::getDirectoryEntriesCount();
+						gotPath = picostation::DirectoryListing::getPath(loadedImageIndex, filePath);
+					}
 					const bool mounted = gotPath && (FR_OK == g_discImage.load(filePath));
 
 					{
@@ -307,6 +321,11 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 					if (!mounted)
 					{
 						DEBUG_PRINT("mount failed: %s\n", gotPath ? filePath : "(invalid path)");
+						picostation::StatusLed::report(picostation::StatusLedError::IMAGE_MOUNT_FAIL);
+						if (mountLast)
+						{
+							picostation::DirectoryListing::clearLastGame();
+						}
 
 						// Stay in the menu instead of pretending a broken image
 						// was mounted and then hanging on the first sector read.
@@ -324,6 +343,13 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 						mechCommand.resetBootSectorPattern();
 						modChip.reset();
 						continue;
+					}
+
+					if (!mountLast && !skipSaveLast)
+					{
+						picostation::DirectoryListing::saveLastGame(
+							filePath, bootMode,
+							(bootMode == 2u) ? picostation::g_lastCheatMask : nullptr);
 					}
 
 					//printf("image cue name:%s\n", filePath);
@@ -415,6 +441,16 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 					// Exclusive Core-1 SD access; quiesced above. Atomic config.ini write.
 					picostation::DirectoryListing::saveCfg();
 					commitReady(picostation::MenuDataKind::NONE, true);
+					break;
+				}
+
+				case picostation::FileListingStates::GET_LASTGAME:
+				{
+					if (!listReadyState.Load())
+					{
+						picostation::DirectoryListing::openLastGame();
+						commitReady(picostation::MenuDataKind::LASTGAME, true);
+					}
 					break;
 				}
 
@@ -514,6 +550,7 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 			if (!mounted)
 			{
 				DEBUG_PRINT("disc change mount failed\n");
+				picostation::StatusLed::report(picostation::StatusLedError::IMAGE_MOUNT_FAIL);
 
 				picostation::cancelSubqAlarm();
 				mechCommand.cancelSoct();
@@ -571,6 +608,7 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 			}
 			
 			bool serveMenuVirtual = false;
+			bool sectorReadOk = true;  // menu-virtual and PicoAudio paths are not SD-cached reads
 			picostation::MenuDataKind readyKind = picostation::MenuDataKind::NONE;
 			if (menu_active)
 			{
@@ -596,6 +634,10 @@ int __time_critical_func(picostation::I2S::initDMA)(const volatile void *read_ad
 				else if (currentSector == 4810 && readyKind == picostation::MenuDataKind::SYSINFO)
 				{
 					g_discImage.buildSector(currentSector - c_leadIn, pioSamples[bufferForSDRead], picostation::DirectoryListing::readSysInfo(), cdScramblingLUT);
+				}
+				else if (currentSector == 4815 && readyKind == picostation::MenuDataKind::LASTGAME)
+				{
+					g_discImage.buildSector(currentSector - c_leadIn, pioSamples[bufferForSDRead], picostation::DirectoryListing::readLastGame(), cdScramblingLUT);
 				}
 				else if (currentSector >= 4850 && currentSector < 4858 && readyKind == picostation::MenuDataKind::COVER)
 				{
@@ -637,7 +679,9 @@ not_menu_request:
 				}
 				else
 				{
-					g_discImage.readSector(pioSamples[bufferForSDRead], currentSector - c_leadIn, s_dataLocation.Load(), cdScramblingLUT);
+					// S2-M6: a failed SD read must not be cached as valid; the
+					// synthesized sector plays once, a revisit retries the read.
+					sectorReadOk = g_discImage.readSector(pioSamples[bufferForSDRead], currentSector - c_leadIn, s_dataLocation.Load(), cdScramblingLUT);
 				}
 				__dmb();
 				m_sdReadInProgress = false;
@@ -651,7 +695,11 @@ not_menu_request:
 #endif
 			}
 			
-			loadedSector[bufferForSDRead] = currentSector;
+			loadedSector[bufferForSDRead] = sectorReadOk ? currentSector : -1;
+			if (!sectorReadOk && !menu_active && !g_picoAudio.isActive())
+			{
+				picostation::StatusLed::report(picostation::StatusLedError::SD_READ_ERROR);
+			}
 			bufferForDMA = bufferForSDRead;
 			lastSector = currentSector;
 		}

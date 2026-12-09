@@ -300,10 +300,26 @@ int MP3Decode(HMP3Decoder hMP3Decoder, unsigned char **inbuf, int *bytesLeft, sh
 	if (*bytesLeft < 4)
 		return ERR_MP3_INDATA_UNDERFLOW;
 
+	/* MPEG protection_bit == 0 means a 2-byte CRC follows the 4-byte header */
+	if (*bytesLeft < 6 &&
+	    (((*inbuf)[0] & SYNCWORDH) == SYNCWORDH) &&
+	    (((*inbuf)[1] & SYNCWORDL) == SYNCWORDL) &&
+	    (((*inbuf)[1] & 0x01u) == 0u))
+		return ERR_MP3_INDATA_UNDERFLOW;
+
 	/* unpack frame header */
 	fhBytes = UnpackFrameHeader(mp3DecInfo, *inbuf);
 	if (fhBytes < 0)	
 		return ERR_MP3_INVALID_FRAMEHEADER;		/* don't clear outbuf since we don't know size (failed to parse header) */
+
+	/* ensure caller buffer actually holds the full side info (17/32 MPEG1, 9/17 MPEG2) before UnpackSideInfo reads it */
+	{
+		int expectedSi = (mp3DecInfo->version == MPEG1)
+			? ((mp3DecInfo->nChans == 1) ? 17 : 32)
+			: ((mp3DecInfo->nChans == 1) ?  9 : 17);
+		if (*bytesLeft < fhBytes + expectedSi)
+			return ERR_MP3_INDATA_UNDERFLOW;
+	}
 	*inbuf += fhBytes;
 	
 #ifdef PROFILE

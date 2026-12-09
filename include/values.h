@@ -30,6 +30,8 @@ enum : unsigned int {
     SQSO = GPIO_SQSO,
     CLK = GPIO_CLK,
     LED = GPIO_LED,
+    LED_SD = GPIO_LED_SD,
+    LED_ERR = GPIO_LED_ERR,
     CMD_DATA = GPIO_CMD_DATA,
     CMD_CK = GPIO_CMD_CK,
     EXP_I2C0_SDA = GPIO_EXP_I2C0_SDA,

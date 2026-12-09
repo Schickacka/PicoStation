@@ -1,0 +1,36 @@
+PicoStation — NOTICE de componentes de terceiros
+================================================
+
+Este produto (firmware RP2040, PicoMenu/PicoPlayer PS1 e PicoManager desktop)
+é distribuído sob a Apache License 2.0 (ver LICENSE), incorporando os
+componentes abaixo, cujos avisos de copyright e licenças devem ser retidos
+em redistribuições, conforme cada licença.
+
+Componentes do próprio ecossistema PicoStation
+  - paulocode/picostation (prova de conceito original, base do projeto)
+  - megavolt85/PicoStation (reescrita C++ de referência)
+  - picostation_pcb (placa de interface, paulocode)
+  Fork e manutenção desta distribuição: Schickacka (ver README.md).
+
+Terceiros (código-fonte incluído em third_party/ e picomenu/)
+  - cueparser (Nicolas "Pixel" Noble, PCSX-Redux) — MIT
+    third_party/cueparser/LICENSE
+  - posix_file (PCSX-Redux) — MIT (avisos nos cabeçalhos)
+  - FatFs (ChaN) + SD/SPI glue (carlk3 no-OS-FatFS-SD-SDIO-SPI-RPi-Pico)
+    third_party/SD-fatfs/fatfs/LICENSE.txt
+  - libhelix-mp3 (RealNetworks, Helix DNA) — RealNetworks Public Source
+    License (RPSL) 1.0 / RealNetworks Community Source License (RCSL),
+    conforme third_party/libhelix-mp3/RPSL.txt, RCSL.txt e LICENSE.txt.
+    Modificações neste componente estão sujeitas às obrigações de
+    notificação e licenciamento da RPSL aplicável.
+  - RP2040_Pseudo_Atomic (TSprech) — Apache License 2.0
+    third_party/RP2040_Pseudo_Atomic/LICENSE.md
+  - ps1-bare-metal (spicyjpeg) e vendor printf — MIT
+    picomenu/ps1-bare-metal/vendor/LICENSE.printf
+  - pico-sdcard-bootloader (base do SD Bootloader Stage 2/3) — 0BSD
+    tools/pico-sdcard-bootloader-main/LICENSE.md e NOTICE.md
+  - Raspberry Pi Pico SDK / picotool (Raspberry Pi) — BSD-3-Clause
+    (build-time; não vendorizado nesta árvore)
+
+Marcas: PlayStation é marca da Sony Interactive Entertainment. Este projeto
+não é afiliado à Sony ou à Raspberry Pi.

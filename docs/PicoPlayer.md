@@ -2,7 +2,7 @@
 
 [← Voltar ao Índice da Wiki](README.md) | [PicoMenu](PicoMenu.md) | [PicoManager →](PicoManager.md)
 
-O **PicoPlayer** é um reprodutor multimídia nativo integrado ao PicoStation e ao PicoMenu, com interface inspirada no clássico CD Player do BIOS Sony **PU-20** em **`640×480i`**. Ele oferece reprodução de **músicas do cartão microSD** (`.mp3`/`.wav`), o visualizador reativo **SoundScope** com **22 modos gráficos** (`320×240p`) e reprodução de **vídeos FMV/MDEC em hardware** diretamente a partir de imagens `.cue`/`.bin` em **PiP** ou **Tela Cheia**.
+O **PicoPlayer** é um reprodutor multimídia nativo integrado ao PicoStation e ao PicoMenu, com interface inspirada no clássico CD Player do BIOS Sony **PU-20** em **`640×480i`** e duas skins (**PlayStation** escura estilo BIOS e **PSone** clara bloqueada estilo PM-41). Ele oferece reprodução de **músicas do cartão microSD** (`.mp3`/`.wav`), o visualizador reativo **SoundScope** com **24 padrões gráficos** (`320×240p`) e reprodução de **vídeos FMV/MDEC em hardware** diretamente a partir de imagens `.cue`/`.bin` em **PiP** ou **Tela Cheia**.
 
 ---
 
@@ -35,7 +35,7 @@ Ao pressionar **`□` (Quadrado)** na tela raiz do **PicoMenu**, o RP2040 lê a 
 | **D-Pad (↑ ↓ ← →)** | Navega entre a lista de músicas, a coluna de transporte (esquerda) e os botões de modo (base) |
 | **`✕`** | Reproduz a faixa selecionada ou ativa o botão em foco |
 | **`START`** | Play / Pause rápido |
-| **`L1 / R1`** | Página anterior / próxima página na lista (ou faixa anterior / próxima fora da lista) |
+| **`L1 / R1`** | Página anterior / próxima página na lista (ou faixa anterior / próxima fora da lista); **L1 na música** (todo lugar exceto o navegador da grade — menu, transporte, teclado numérico e **visualizador**): volta primeiro ao início da faixa atual e, apertado de novo dentro de 1 s, vai para a anterior; na grade L1/R1 seguem paginando |
 | **`L2 / R2`** | Retrocede `-5 s` / Avança `+5 s` na música (segurar repete) |
 | **`△` (Triângulo)** | Abre o teclado numérico rápido para digitar o número da faixa |
 | **`SELECT`** | Entra no visualizador em tela cheia **SoundScope** |
@@ -53,7 +53,7 @@ Ao pressionar **`□` (Quadrado)** na tela raiz do **PicoMenu**, o RP2040 lê a 
 
 ## Modo Vídeos (FMV / MDEC em Hardware)
 
-O **PicoPlayer 2.0** decodifica e reproduz vídeos diretamente no hardware **MDEC**, **GPU** e **SPU** do PlayStation 1, sem necessidade de conversão prévia no computador.
+O **PicoPlayer 2.1** decodifica e reproduz vídeos diretamente no hardware **MDEC**, **GPU** e **SPU** do PlayStation 1, sem necessidade de conversão prévia no computador.
 
 ### Como acessar
 - **Pelo PicoMenu:** selecione qualquer imagem `.cue` e escolha **Abrir no PicoPlayer** no menu de opções (a imagem é montada sem reiniciar o console e o PicoPlayer já abre na lista de vídeos).
@@ -71,6 +71,7 @@ O **PicoPlayer 2.0** decodifica e reproduz vídeos diretamente no hardware **MDE
 ### Recursos e controles no Modo Vídeo
 - **Cronômetro `MIN:SEG` 1.000× exato** sincronizado por VBlank de hardware (`g_vblankCounter`).
 - **Pause/Resume no frame exato** (via `GETLOC_P`), **OSD de status por 3 segundos** em Tela Cheia, **avanço automático** ao final de cada vídeo e **diálogo de confirmação (`DESMONTAR IMAGEM?`)** ao pressionar `△`.
+- **VU oculto no vídeo** (área restaurada ao fundo limpo, sem esboço nem rótulos) e **Memory Card pelo ID do jogo**: ao montar a imagem, o GameID do disco (`SYSTEM.CNF`) é enviado ao card; SAIR/unmount restaura `PICO-00001`.
 
 | Botão | No modo PiP (`640×480i`) | Em Tela Cheia (`240p`/`256p`) |
 |---|---|---|
@@ -92,7 +93,7 @@ Pressione **`SELECT`** durante a reprodução para abrir o **SoundScope**, que c
 
 | Botão | Ação |
 |---|---|
-| **`← / →`** ou **`△`** | Troca entre os **22 modos de visualização** |
+| **`← / →`** ou **`△`** | Troca entre os **24 padrões de visualização** |
 | **`↑ / ↓`** | Aumenta / diminui o ganho e a velocidade de resposta (`1` a `8`) |
 | **`○` (Bola)** | Alterna entre **5 paletas de cores** (*Fire/Spectrum*, *Ice/Cyan*, *Neon/Magenta*, *Emerald*, *Gold/Solar*) |
 | **`□` (Quadrado)** | Alterna entre **4 níveis de rastros de fósforo** (*OFF*, *Curto*, *Médio*, *Longo*) |

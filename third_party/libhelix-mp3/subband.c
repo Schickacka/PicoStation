@@ -57,9 +57,7 @@
  *
  * Return:      0 on success,  -1 if null input pointers
  **************************************************************************************/
-#ifdef PICO_ON_DEVICE
 __attribute__((section(".time_critical.Subband")))
-#endif
 int Subband(MP3DecInfo *mp3DecInfo, short *pcmBuf)
 {
 	int b;

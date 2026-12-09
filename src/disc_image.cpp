@@ -119,7 +119,7 @@ static inline bool fromBCD(const uint8_t bcd, uint32_t &out)
     return true;
 }
 
-static void __time_critical_func(getParentPath)(const TCHAR *path, TCHAR *parentPath, size_t parentPathSize)
+static void getParentPath(const TCHAR *path, TCHAR *parentPath, size_t parentPathSize)
 {
     if (parentPathSize == 0)
     {
@@ -568,7 +568,7 @@ static void parser_cb(struct CueParser *parser, struct CueScheduler *scheduler, 
     }
 }
 
-static struct CueFile *__time_critical_func(fileopen)(struct CueFile *file, struct CueScheduler *scheduler, const char *filename)
+static struct CueFile *fileopen(struct CueFile *file, struct CueScheduler *scheduler, const char *filename)
 {
     Context *context = reinterpret_cast<Context *>(scheduler->opaque);
 
@@ -614,7 +614,7 @@ static struct CueFile *__time_critical_func(fileopen)(struct CueFile *file, stru
     return res;
 }
 
-FRESULT __time_critical_func(picostation::DiscImage::load)(const TCHAR *targetCue)
+FRESULT picostation::DiscImage::load(const TCHAR *targetCue)
 {
     // To-do: Need alternate code paths here for parsing cue from alternate sources.
     if (!targetCue || !targetCue[0])
@@ -782,7 +782,7 @@ FRESULT __time_critical_func(picostation::DiscImage::load)(const TCHAR *targetCu
     return FR_OK;
 }
 
-void __time_critical_func(picostation::DiscImage::loadSbi)(const TCHAR *targetCue)
+void picostation::DiscImage::loadSbi(const TCHAR *targetCue)
 {
     m_sbiCount = 0;
     __dmb();
@@ -867,7 +867,7 @@ void __time_critical_func(picostation::DiscImage::loadSbi)(const TCHAR *targetCu
 
         f_close(&sbiFile);
     }
-    else
+    if (count == 0)
     {
         // Fallback to PicoStation SD Manager / LibCrypt .lsd (15-byte entries:
         // 3-byte BCD MSF + 12-byte raw SubQ).
@@ -956,7 +956,7 @@ bool __time_critical_func(picostation::DiscImage::isSbiSector)(const int sector)
     return (lo < count) && (m_sbiSectors[lo] == target);
 }
 
-void __time_critical_func(picostation::DiscImage::unload)()
+void picostation::DiscImage::unload()
 {
     DEBUG_PRINT("Close:\nTrack\tStart\tLength\tPregap\n");
 
@@ -1011,7 +1011,7 @@ void __time_critical_func(picostation::DiscImage::unload)()
     m_hasData = false;
 }
 
-void __time_critical_func(picostation::DiscImage::makeDummyCue)()
+void picostation::DiscImage::makeDummyCue()
 {
     // Create a dummy cue disc with a single data track, as well as lead-in and lead-out tracks.
 
@@ -1054,24 +1054,22 @@ void __time_critical_func(picostation::DiscImage::makeDummyCue)()
 	c_sectorMax = 333000;  // 74:00:00
 }
 
-void __time_critical_func(picostation::DiscImage::readSector)(void *buffer, const int sector, DataLocation location, const uint16_t *scramling)
+bool __time_critical_func(picostation::DiscImage::readSector)(void *buffer, const int sector, DataLocation location, const uint16_t *scramling)
 {
     switch (location)
     {
         case DataLocation::SDCard:
-            readSectorSD(buffer, sector, scramling);
-            break;
-        
+            return readSectorSD(buffer, sector, scramling);
+
         case DataLocation::RAM:
-            readSectorRAM(buffer, sector, scramling);
-            break;
-        
+            return readSectorRAM(buffer, sector, scramling);
+
         default:
-            break;
+            return false;
     }
 }
 
-void __time_critical_func(picostation::DiscImage::readSectorRAM)(void *buffer, const int sector, const uint16_t *scramling)
+bool __time_critical_func(picostation::DiscImage::readSectorRAM)(void *buffer, const int sector, const uint16_t *scramling)
 {
     const int adjustedSector = sector - c_preGap;
 
@@ -1084,14 +1082,15 @@ void __time_critical_func(picostation::DiscImage::readSectorRAM)(void *buffer, c
         if (targetOffset <= loaderImageSize - c_cdSamplesBytes)
         {
             scramble_data((uint32_t *) buffer, (uint16_t *) &loaderImage[targetOffset], scramling, 1176);
-            return;
+            return true;
         }
     }
 
     buildSector(sector, static_cast<uint32_t *>(buffer), NULL, scramling, false);
+    return true;  // synthesized dummy sector: valid to play, no retry loop
 }
 
-void __time_critical_func(picostation::DiscImage::readSectorSD)(void *buffer, const int sector, const uint16_t *scramling)
+bool __time_critical_func(picostation::DiscImage::readSectorSD)(void *buffer, const int sector, const uint16_t *scramling)
 {
 	FRESULT fr = FR_INVALID_OBJECT;
 	UINT br = 0;
@@ -1112,7 +1111,7 @@ void __time_critical_func(picostation::DiscImage::readSectorSD)(void *buffer, co
         if (loaderImageSize >= c_cdSamplesBytes && loaderOffset <= loaderImageSize - c_cdSamplesBytes)
         {
             scramble_data((uint32_t *) buffer, (uint16_t *) &loaderImage[loaderOffset], scramling, 1176);
-            return;
+            return true;  // substituted license/logo sector: valid synthesized data
         }
 	}
 
@@ -1128,7 +1127,7 @@ void __time_critical_func(picostation::DiscImage::readSectorSD)(void *buffer, co
 			// twice the size of the 2352-byte CD sector.
 			memset(buffer, 0, c_cdSamplesBytes * 2);
 		}
-		return;
+		return true;  // pregap-synthesized sector: valid, cacheable
 	}
 
     bool sectorRead = false;
@@ -1248,5 +1247,6 @@ void __time_critical_func(picostation::DiscImage::readSectorSD)(void *buffer, co
             memset(buffer, 0, c_cdSamplesBytes * 2);
         }
     }
+    return sectorRead;
 }
 

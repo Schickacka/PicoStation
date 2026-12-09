@@ -136,10 +136,9 @@ def _list_linux_disks() -> List[RemovableDisk]:
             continue
         tran = str(dev.get("tran") or "").lower()
         rm = bool(dev.get("rm"))
-        hotplug = bool(dev.get("hotplug"))
-        if tran in ("nvme", "sata", "ata", "scsi") and not rm:
-            continue
-        if not (rm or hotplug or tran in ("usb", "mmc")):
+        # S5-A1: only truly removable media. Internal eMMC (tran=mmc, RM=0) and
+        # hotplug internal SSDs must never be offered as SD cards.
+        if not rm:
             continue
 
         label, fstype, mounts = _collect_children_info(dev)

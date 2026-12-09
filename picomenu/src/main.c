@@ -38,9 +38,9 @@
 #define MAX_FILES     4096
 #define SFX_VOL       10922
 
-#define PICOSTATION_RELEASE_STR "Release 2.4"
+#define PICOSTATION_RELEASE_STR "Release 2.5"
 #define PICOMENU_RELEASE_STR    "Release 2.5"
-#define PICOPLAYER_RELEASE_STR  "Release 2.0"
+#define PICOPLAYER_RELEASE_STR  "Release 2.1"
 
 #define COVER_PART_BYTES 2114
 #define COVER_PARTS      8
@@ -96,6 +96,9 @@ static OverlayMode s_overlay = OVERLAY_NONE;
 static int         s_optSelected = 0;
 static bool        s_playerOpen = false;
 static uint16_t    s_playerPrev = 0;
+/* Bordas de botao latcheadas entre polls (tick pesado do PiP estica a
+ * iteracao e um tap curto se perderia entre amostras — docs PS1 §9). */
+static uint16_t    s_playerLatchedPressed = 0;
 static uint32_t    s_frame = 0;
 
 // Anti-Burn-in PlayStation Logo DVD Screensaver state (8.8 fixed-point)
@@ -111,6 +114,12 @@ static uint32_t    s_ssRng = 0x19941203u;
 static bool        s_launchOptOc = true;
 static bool        s_launchOptEdc = true;
 static bool        s_launchOptBs = true;
+
+static bool        s_autostartActive = false;
+static uint32_t    s_autostartFrames = 0;
+static uint8_t     s_autostartMode = 0;
+static uint8_t     s_autostartCheatMask[16];
+static char        s_autostartName[128];
 
 static void playSfxClick(void) {
     sound_playOnChannel(&s_sfxClick, SFX_VOL, SFX_VOL, 0);
@@ -987,7 +996,12 @@ int main(int argc, const char **argv) {
     // Match official PM: do not probe memory cards with 0x81 0x53 / 0x81 0x20
     // on startup (sendGameID always sends 0x81 0x21 unconditionally to both ports).
     pmConfigLoad();
-    pmDetectWallpaper();
+    /* Probe de wallpaper so no boot se estiver ligada; se desligada, e
+     * adiada para a primeira abertura das Configuracoes (pm_settings.c),
+     * preservando a visibilidade da opcao sem atrasar a splash. */
+    if (g_cfg.wallpaper) {
+        pmDetectWallpaper();
+    }
     pmWallpaperLoad();
     pmSysInfoProbeEarly();
     waitForDMADone();
@@ -1015,6 +1029,30 @@ int main(int argc, const char **argv) {
             pmWallpaperLoad();
         }
     }
+    if (g_cfg.autostartSec > 0u && pmSysInfoIsSdPresent()) {
+        static uint8_t s_lgSec[2352] __attribute__((aligned(4)));
+        picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)(PICO_EXT_GET_LASTGAME << 1));
+        for (int attempt = 0; attempt < 5; attempt++) {
+            memset(s_lgSec, 0, sizeof(s_lgSec));
+            startCDROMRead(PICO_LBA_LASTGAME, s_lgSec, 1, 2340, true, true);
+            if (!waitingForInt5) break;
+            const uint8_t *hdr = s_lgSec + 12;
+            if (memcmp(hdr, "DEAD", 4) == 0) break;
+            if (memcmp(hdr, "LSTG", 4) == 0) {
+                if (hdr[21] != '\0') {
+                    s_autostartMode = hdr[4];
+                    memcpy(s_autostartCheatMask, hdr + 5, 16);
+                    strncpy(s_autostartName, (const char *)(hdr + 21), sizeof(s_autostartName) - 1);
+                    s_autostartName[sizeof(s_autostartName) - 1] = '\0';
+                    s_autostartFrames = (uint32_t)g_cfg.autostartSec * (isPal ? 50u : 60u);
+                    s_autostartActive = true;
+                }
+                break;
+            }
+            delayMicroseconds(5000);
+        }
+        picoSendCommand(PICO_CMD_NONE, 0);
+    }
     initControllerBus();
     file_manager_init();
 
@@ -1037,14 +1075,25 @@ int main(int argc, const char **argv) {
             DMAChain *chain = &s_dmaChains[0];
             chain->nextPacket = chain->data;
 
-            bool leave = picoplayer_update_and_draw(chain, &s_fontTex, buttons, s_playerPrev);
+            bool leave = picoplayer_update_and_draw(chain, &s_fontTex,
+                                                    (uint16_t) (buttons | s_playerLatchedPressed),
+                                                    s_playerPrev);
+            s_playerLatchedPressed = 0;
             s_playerPrev = buttons;
             prevButtons  = buttons;
+            /* Repesca apos o tick (decode do PiP estica a iteracao) e
+             * lacheia bordas p/ o proximo frame: tap curto nao se perde
+             * entre amostras mesmo com o loop lento. */
+            {
+                uint16_t nowB = getButtons(g_cfg.openMask, g_cfg.backMask);
+                s_playerLatchedPressed |= (uint16_t) (~buttons & nowB);
+            }
 
             if (leave) {
                 picoplayer_begin_exit();
                 drawLoadingModal("PicoMenu", false);
                 picoplayer_finish_exit();
+                s_playerLatchedPressed = 0;
                 if (g_cfg.wallpaper) {
                     pmWallpaperLoad();
                 }
@@ -1089,8 +1138,18 @@ int main(int argc, const char **argv) {
                  * and PiP MDEC upload (0.3..5.2 ms) start strictly at scanline
                  * 240 — ZERO list flicker AND ZERO PiP vertical tearing! */
                 vblank = false;
-                while (!vblank) {
-                    __asm__ volatile("");
+                {
+                    /* A espera ociosa vira polling: lacheia bordas de botao
+                     * durante o spin (tap curto nao se perde entre o poll do
+                     * topo e o proximo frame — PS1_NOTAS §9). */
+                    uint32_t spinN = 0;
+                    while (!vblank) {
+                        __asm__ volatile("");
+                        if ((++spinN & 0x3FFu) == 0u) {
+                            uint16_t nowB = getButtons(g_cfg.openMask, g_cfg.backMask);
+                            s_playerLatchedPressed |= (uint16_t) (~buttons & nowB);
+                        }
+                    }
                 }
                 vblank = false;
             } else {
@@ -1123,6 +1182,53 @@ int main(int argc, const char **argv) {
         ptr[1] = gp0_fbOffset1(drawX, 0);
         ptr[2] = gp0_fbOffset2(drawX + SCREEN_WIDTH - 1, SCREEN_HEIGHT - 1);
         ptr[3] = gp0_fbOrigin(drawX, 0);
+
+        // Autostart countdown modal (before directory listing / screensaver)
+        if (s_autostartActive) {
+            if (buttons != 0) {
+                s_autostartActive = false;
+                s_ssWakeLatch = true;
+                playSfxSlide();
+                buttons = 0;
+            } else {
+                const uint32_t fps = isPal ? 50u : 60u;
+                uint32_t secsLeft = (s_autostartFrames + fps - 1u) / fps;
+                if (s_autostartFrames > 0u) {
+                    s_autostartFrames--;
+                }
+                drawMenuBackground(chain, true);
+                pmDrawBox(chain, 24, 68, 272, 100, true, g_cfg.filelist, false);
+                pmDrawTexture(chain, &s_logoTex, 96, 76);
+                char msg[56];
+                const char *modeTag = (s_autostartMode == 2u) ? " (Cheats)"
+                                    : (s_autostartMode == 1u) ? " (Full)"
+                                                              : " (Fast)";
+                snprintf(msg, sizeof(msg), "Autoin\xed""cio em %u s...%s", (unsigned)secsLeft, modeTag);
+                pmPrintString(chain, &s_fontTex, 36, 108, msg, 286);
+                pmPrintString(chain, &s_fontTex, 36, 126, s_autostartName, 286);
+                pmPrintString(chain, &s_fontTex, 36, 148, "Qualquer bot\xe3""o cancela", 286);
+                if (s_autostartFrames == 0u) {
+                    s_autostartActive = false;
+                    PmBootMode bmode = BOOT_MODE_FAST;
+                    if (s_autostartMode == 2u) {
+                        bmode = pmCheatsLoadForLastGame(s_autostartCheatMask) ? BOOT_MODE_CHEATS : BOOT_MODE_FAST;
+                    } else if (s_autostartMode == 1u) {
+                        bmode = BOOT_MODE_REGULAR;
+                    }
+                    pmBootStartLastGame(bmode, s_autostartName, 0x03u,
+                                        g_cfg.optOverclock, g_cfg.optEdc, g_cfg.optBootsector);
+                    s_overlay = OVERLAY_BOOTING;
+                    pendingAction = MENU_ACTION_NONE;
+                }
+                *(chain->nextPacket) = gp0_endTag(0);
+                waitForGP0Ready();
+                waitForVblank();
+                GPU_GP1 = gp1_fbOffset(dispX, 0);
+                sendLinkedList(chain->data);
+                prevButtons = buttons;
+                continue;
+            }
+        }
 
         // Anti-Burn-in DVD Screensaver: configurable timeout via config.ini (default 60s; 0=off)
         const uint32_t ssTimeout = (uint32_t)g_cfg.screensaverSec * (isPal ? 50u : 60u);

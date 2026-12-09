@@ -258,7 +258,10 @@ typedef struct {
 
 static inline void bsRefill(BsReader *r) {
     while (r->bitsLeft <= 16) {
-        uint32_t w = (r->src < r->end) ? (uint32_t) (*r->src++) : 0u;
+        uint32_t w = 0;
+        if (r->src < r->end) {
+            uint16_t hw; __builtin_memcpy(&hw, r->src, sizeof(hw)); r->src++; w = hw; /* odd lzSize: unaligned-safe */
+        }
         r->buf |= w << (16 - r->bitsLeft);
         r->bitsLeft += 16;
     }
@@ -627,6 +630,8 @@ static struct {
     uint16_t pendingPipH;     /* MDEC-rounded height (multiple of 16) */
     uint16_t pendingPipRawH;  /* Visible height (e.g. 216 for GT2 640x216) */
     uint32_t pendingPipRleWords;
+    uint16_t *pipFrameBuf;    /* PSRAM: frame PiP em fatias 16x256 (20 fatias) */
+    bool     pipFrameReady;   /* frame ja decodificado no pipFrameBuf */
 
     /* Fullscreen 24bpp top-left OSD state */
     char     curLabel[36];
@@ -1738,6 +1743,8 @@ static void mdecPauseCdStream(void) {
 /* 5. Frame Decode + Render (PiP 16bpp & Fullscreen 24bpp)                   */
 /* ========================================================================= */
 
+static void ppMdecDecodePipToScratch(void);
+
 static void mdecRenderFrame(const MdecFrameSlot *slot) {
     uint16_t w = slot->width;
     uint16_t rawH = slot->height;
@@ -1765,6 +1772,9 @@ static void mdecRenderFrame(const MdecFrameSlot *slot) {
         s_mdec.pendingPipRawH     = rawH;
         s_mdec.pendingPipRleWords = rleWords;
         s_mdec.pendingPipRender   = true;
+        /* Decodifica ja p/ o scratch (fora do VBlank); a apresentacao em
+         * quad unico fica p/ ppMdecPresentPip no proximo VBlank. */
+        ppMdecDecodePipToScratch();
         return;
     }
 
@@ -1893,11 +1903,141 @@ static void mdecRenderFrame(const MdecFrameSlot *slot) {
 }
 
 bool ppMdecHasPendingPip(void) {
-    return s_mdec.inited && s_mdec.playing && !s_mdec.fullscreen && s_mdec.pendingPipRender;
+    return s_mdec.inited && s_mdec.playing && !s_mdec.fullscreen &&
+           (s_mdec.pendingPipRender || s_mdec.pipFrameReady);
+}
+
+/* Fase 1 do PiP (fora do VBlank): decodifica o frame inteiro p/ o buffer
+ * PSRAM em fatias, sem tocar na VRAM. O rasgo horizontal vinha de
+ * decodificar-e-desenhar por lotes durante a varredura (o feixe alcancava
+ * a janela no meio do processo); scratch largo em (640,0) nao serve: la
+ * mora o atlas da fonte do PicoMenu (corrompia os icones dos botoes). */
+static void ppMdecDecodePipToScratch(void) {
+    uint16_t w        = s_mdec.pendingPipW;
+    uint16_t h        = s_mdec.pendingPipH;
+    uint16_t rawH     = s_mdec.pendingPipRawH ? s_mdec.pendingPipRawH : h;
+    uint32_t rleWords = s_mdec.pendingPipRleWords;
+    int numCols, col0;
+    uint32_t sliceWords, outBlocks;
+
+    if (!s_mdec.pendingPipRender) return;
+    if (w < 16u || w > 320u || h < 16u || h > 256u || rleWords == 0u) return;
+    if (!s_mdec.pipFrameBuf) return; /* sem PSRAM: fica p/ o present legado */
+
+    MDEC1 = MDEC_CTRL_RESET;
+    mdecWaitIdle();
+    MDEC1 = MDEC_CTRL_DMA_IN | MDEC_CTRL_DMA_OUT;
+    MDEC0 = MDEC_CMD_OP_DECODE | MDEC_CMD_FORMAT_16BPP | MDEC_CMD_16BPP_MASK
+          | (rleWords & 0xFFFFu);
+
+    uint32_t inBlocks = (rleWords + 31u) >> 5;
+    DMA_MADR(DMA_MDEC_IN) = (uint32_t) s_mdec.rleBuf;
+    DMA_BCR(DMA_MDEC_IN)  = 32u | (inBlocks << 16);
+    DMA_CHCR(DMA_MDEC_IN) = DMA_CHCR_WRITE | DMA_CHCR_MODE_SLICE | DMA_CHCR_ENABLE;
+
+    numCols    = (int) (w >> 4);
+    sliceWords = 8u * (uint32_t) h; /* 16 * h * 2 / 4 */
+    outBlocks  = sliceWords >> 5;
+    for (col0 = 0; col0 < numCols; col0 += 4) {
+        int batch = numCols - col0;
+        int k;
+        if (batch > 4) batch = 4;
+        for (k = 0; k < batch; k++) {
+            DMA_MADR(DMA_MDEC_OUT) = (uint32_t) s_mdec.sliceBuf;
+            DMA_BCR(DMA_MDEC_OUT)  = 32u | (outBlocks << 16);
+            DMA_CHCR(DMA_MDEC_OUT) = DMA_CHCR_READ | DMA_CHCR_MODE_SLICE | DMA_CHCR_ENABLE;
+            for (int t = 0; t < 200000 && (DMA_CHCR(DMA_MDEC_OUT) & DMA_CHCR_ENABLE); t++) {
+                __asm__ volatile("");
+            }
+            memcpy(s_mdec.pipFrameBuf + ((col0 + k) * 16 * 256),
+                   s_mdec.sliceBuf, 16u * (uint32_t) rawH * 2u);
+        }
+    }
+    for (int t = 0; t < 50000 && (DMA_CHCR(DMA_MDEC_IN) & DMA_CHCR_ENABLE); t++) {
+        __asm__ volatile("");
+    }
+    DMA_CHCR(DMA_MDEC_IN)  = 0;
+    DMA_CHCR(DMA_MDEC_OUT) = 0;
+    s_mdec.pendingPipRender = false;
+    s_mdec.pipFrameReady    = true;
 }
 
 void ppMdecPresentPip(void) {
-    if (!s_mdec.inited || !s_mdec.playing || s_mdec.fullscreen || !s_mdec.pendingPipRender) {
+    if (!s_mdec.inited || !s_mdec.playing || s_mdec.fullscreen) {
+        return;
+    }
+
+    if (s_mdec.pipFrameReady) {
+        /* Fase 2 (VBlank): upload por lote do frame PSRAM p/ o scratch
+         * provado (896,0) + quad do lote — sem decode aqui (feito no tick),
+         * termina antes do feixe chegar em y161 (sem rasgo horizontal). */
+        uint16_t w    = s_mdec.pendingPipW;
+        uint16_t h    = s_mdec.pendingPipH;
+        uint16_t rawH = s_mdec.pendingPipRawH ? s_mdec.pendingPipRawH : h;
+        int aspectW = (w > 320u) ? 320 : (int) w;
+        int dstW = (aspectW * PP_MDEC_PIP_H) / (int) rawH;
+        int dstH = PP_MDEC_PIP_H;
+        int numCols = (int) (w >> 4);
+        int dstXBase, dstY0, dstY1, col0;
+        uint8_t vMax;
+
+        if (dstW > PP_MDEC_PIP_W) {
+            dstW = PP_MDEC_PIP_W;
+            dstH = ((int) rawH * PP_MDEC_PIP_W) / aspectW;
+        }
+        dstXBase = PP_MDEC_PIP_X + (PP_MDEC_PIP_W - dstW) / 2;
+        dstY0    = PP_MDEC_PIP_Y + (PP_MDEC_PIP_H - dstH) / 2;
+        dstY1    = dstY0 + dstH;
+        vMax     = (rawH > 255u) ? 255u
+                                 : (uint8_t) ((dstH < (int) rawH) ? rawH : (rawH - 1u));
+
+        waitForDMADone();
+        waitForGP0Ready();
+        GPU_GP0 = gp0_texpage(PP_MDEC_PIP_TPAGE, false, true);
+        GPU_GP0 = gp0_fbOffset1(PP_MDEC_PIP_X, PP_MDEC_PIP_Y);
+        GPU_GP0 = gp0_fbOffset2(PP_MDEC_PIP_X + PP_MDEC_PIP_W - 1,
+                                PP_MDEC_PIP_Y + PP_MDEC_PIP_H - 1);
+        GPU_GP0 = gp0_fbOrigin(0, 0);
+        waitForGP0Ready();
+
+        for (col0 = 0; col0 < numCols; col0 += 4) {
+            int batch = numCols - col0;
+            int k, x0, x1, srcW;
+            uint8_t uMax;
+            if (batch > 4) batch = 4;
+            for (k = 0; k < batch; k++) {
+                mdecDmaUploadVram(s_mdec.pipFrameBuf + ((col0 + k) * 16 * 256),
+                                  PP_MDEC_PIP_VRAM_X + k * 16, PP_MDEC_PIP_VRAM_Y,
+                                  16, (int) rawH);
+            }
+            x0 = dstXBase + (col0 * dstW) / numCols;
+            x1 = dstXBase + ((col0 + batch) * dstW) / numCols;
+            if (x1 <= x0) x1 = x0 + 1;
+            srcW = batch * 16;
+            uMax = (uint8_t) (((x1 - x0) <= srcW) ? srcW : (srcW - 1));
+            GPU_GP0 = gp0_flushCache();
+            GPU_GP0 = gp0_quad(true, false) | gp0_rgb(0x80, 0x80, 0x80);
+            GPU_GP0 = gp0_xy(x0, dstY0);
+            GPU_GP0 = gp0_uv(0, 0, 0);
+            GPU_GP0 = gp0_xy(x1, dstY0);
+            GPU_GP0 = gp0_uv(uMax, 0, PP_MDEC_PIP_TPAGE);
+            GPU_GP0 = gp0_xy(x0, dstY1);
+            GPU_GP0 = gp0_uv(0, vMax, 0);
+            GPU_GP0 = gp0_xy(x1, dstY1);
+            GPU_GP0 = gp0_uv(uMax, vMax, 0);
+            waitForGP0Ready();
+        }
+
+        GPU_GP0 = gp0_texpage(0, false, true);
+        GPU_GP0 = gp0_fbOffset1(0, 0);
+        GPU_GP0 = gp0_fbOffset2(639, 479);
+        GPU_GP0 = gp0_fbOrigin(0, 0);
+        waitForGP0Ready();
+        s_mdec.pipFrameReady = false;
+        return;
+    }
+
+    if (!s_mdec.pendingPipRender) {
         return;
     }
     s_mdec.pendingPipRender = false;
@@ -2011,11 +2151,17 @@ bool ppMdecInit(void) {
     s_mdec.ringRaw  = (uint8_t *)  malloc(PP_MDEC_RING_SLOTS * PP_MDEC_SLOT_BYTES);
     s_mdec.rleBuf   = (uint16_t *) malloc(PP_MDEC_RLE_HALFWORDS * sizeof(uint16_t));
     s_mdec.sliceBuf = (uint32_t *) malloc(PP_MDEC_SLICE_BYTES);
+    /* Frame PiP completo em PSRAM (20 fatias de 16x256): a apresentacao no
+     * VBlank faz upload por lote p/ o scratch provado (896,0) — nada de
+     * scratch largo em (640,0), onde mora o atlas da fonte do PicoMenu.
+     * Opcional: se o malloc falhar, decode cai p/ o present legado. */
+    s_mdec.pipFrameBuf = (uint16_t *) malloc(20u * 16u * 256u * 2u);
 
     if (!s_mdec.ringRaw || !s_mdec.rleBuf || !s_mdec.sliceBuf) {
         if (s_mdec.ringRaw)  { free(s_mdec.ringRaw);  s_mdec.ringRaw  = NULL; }
         if (s_mdec.rleBuf)   { free(s_mdec.rleBuf);   s_mdec.rleBuf   = NULL; }
         if (s_mdec.sliceBuf) { free(s_mdec.sliceBuf); s_mdec.sliceBuf = NULL; }
+        if (s_mdec.pipFrameBuf) { free(s_mdec.pipFrameBuf); s_mdec.pipFrameBuf = NULL; }
         return false;
     }
 
@@ -2046,6 +2192,7 @@ void ppMdecShutdown(void) {
     if (s_mdec.ringRaw)  { free(s_mdec.ringRaw);  s_mdec.ringRaw  = NULL; }
     if (s_mdec.rleBuf)   { free(s_mdec.rleBuf);   s_mdec.rleBuf   = NULL; }
     if (s_mdec.sliceBuf) { free(s_mdec.sliceBuf); s_mdec.sliceBuf = NULL; }
+    if (s_mdec.pipFrameBuf) { free(s_mdec.pipFrameBuf); s_mdec.pipFrameBuf = NULL; }
     s_mdec.inited = false;
 }
 
@@ -2071,6 +2218,7 @@ bool ppMdecPlay(uint32_t startLba, uint32_t sectors,
     ppMdecStop();
     ppAkaoStop();
     s_mdec.pendingPipRender = false;
+    s_mdec.pipFrameReady    = false;
 
     for (int i = 0; i < PP_MDEC_RING_SLOTS; i++) {
         s_mdec.slots[i].ready = false;

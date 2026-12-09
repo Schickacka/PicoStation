@@ -26,6 +26,11 @@ class DirectoryListing {
     static void saveCfg(void);
     static void openSysInfo(void);
     static uint16_t *readSysInfo(void);
+    static void saveLastGame(const char *cuePath, uint8_t bootMode = 0u, const uint8_t *cheatMask16 = nullptr);
+    static void clearLastGame(void);
+    static bool loadLastGamePath(char *outPath, size_t cap, uint8_t *outMode = nullptr, uint8_t *outCheatMask16 = nullptr);
+    static void openLastGame(void);
+    static uint16_t *readLastGame(void);
   private:
 	static void combinePaths(const char* filePath1, const char* filePath2, char* newPath);
 	static bool getDirectoryEntry(const uint32_t index, char* filePath);

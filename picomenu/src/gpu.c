@@ -93,11 +93,14 @@
  
  uint32_t *allocatePacket(DMAChain *chain, int numCommands) {
 	 uint32_t *ptr      = chain->nextPacket;
+	 /* Check BEFORE writing: in Release builds assert() is a no-op and a blind
+	    tag write past the 64 KiB chain buffer would corrupt the heap. */
+	 if (numCommands < 0 || (chain->nextPacket + numCommands + 1) >= &(chain->data)[CHAIN_BUFFER_SIZE]) {
+		 static uint32_t s_dummyPacket[16];
+		 return s_dummyPacket; /* overflow frame fragment is discarded by the no-op tag */
+	 }
 	 chain->nextPacket += numCommands + 1;
- 
 	 *ptr = gp0_tag(numCommands, chain->nextPacket);
-	 assert(chain->nextPacket < &(chain->data)[CHAIN_BUFFER_SIZE]);
- 
 	 return &ptr[1];
  }
  

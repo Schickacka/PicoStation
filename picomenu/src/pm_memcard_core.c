@@ -62,6 +62,48 @@ int mc_dir_free_block(const uint8_t *block0) {
 /* ---- full-card model (128 KB) ---- */
 #define CARD_BLOCK(card,n) ((card) + (size_t)(n) * MC_BLOCK_SIZE)
 
+bool mc_decode_payload(const uint8_t *raw128, PicoCfgPayload *out) {
+    if (!raw128 || !out) return false;
+    uint32_t magic = 0;
+    memcpy(&magic, raw128, sizeof(uint32_t));
+    if (magic != PICO_CFG_MAGIC) return false;
+
+    /* Try v3 layout first (includes autostartIdx + ppSkin before crc32). */
+    const size_t bodyV3 = sizeof(PicoCfgPayload) - sizeof(uint32_t);
+    uint32_t crcV3 = 0;
+    memcpy(&crcV3, raw128 + bodyV3, sizeof(uint32_t));
+    if (mc_crc32(raw128, bodyV3) == crcV3) {
+        memcpy(out, raw128, sizeof(PicoCfgPayload));
+        return true;
+    }
+
+    /* Backward-compatible v2 layout (includes autostartIdx, no ppSkin). */
+    const size_t bodyV2 = bodyV3 - 1u;
+    uint32_t crcV2 = 0;
+    memcpy(&crcV2, raw128 + bodyV2, sizeof(uint32_t));
+    if (mc_crc32(raw128, bodyV2) == crcV2) {
+        memset(out, 0, sizeof(PicoCfgPayload));
+        memcpy(out, raw128, bodyV2);
+        out->ppSkin = 0u;
+        out->crc32 = crcV2;
+        return true;
+    }
+
+    /* Backward-compatible v1 layout (pre-autostart/ppskin, 2 bytes shorter before crc32). */
+    const size_t bodyV1 = bodyV3 - 2u;
+    uint32_t crcV1 = 0;
+    memcpy(&crcV1, raw128 + bodyV1, sizeof(uint32_t));
+    if (mc_crc32(raw128, bodyV1) == crcV1) {
+        memset(out, 0, sizeof(PicoCfgPayload));
+        memcpy(out, raw128, bodyV1);
+        out->autostartIdx = 0u;
+        out->ppSkin = 0u;
+        out->crc32 = crcV1;
+        return true;
+    }
+    return false;
+}
+
 bool mc_card_read_save(uint8_t *card, PicoCfgPayload *out) {
     uint8_t *block0 = CARD_BLOCK(card, 0);
     if (block0[0] != 'M' || block0[1] != 'C') return false;
@@ -72,12 +114,7 @@ bool mc_card_read_save(uint8_t *card, PicoCfgPayload *out) {
     if (b < 1 || b > MC_MAX_BLOCKS) b = (uint16_t)(slot + 1);
     const uint8_t *sblk = CARD_BLOCK(card, b);
     if (sblk[0] != 'S' || sblk[1] != 'C') return false;
-    const PicoCfgPayload *p = (const PicoCfgPayload *)(sblk + PICO_CFG_PAYLOAD_OFF);
-    if (p->magic != PICO_CFG_MAGIC) return false;
-    uint32_t crc = mc_crc32((const uint8_t *)p, sizeof(PicoCfgPayload) - sizeof(uint32_t));
-    if (crc != p->crc32) return false;
-    memcpy(out, p, sizeof(PicoCfgPayload));
-    return true;
+    return mc_decode_payload(sblk + PICO_CFG_PAYLOAD_OFF, out);
 }
 
 bool mc_card_write_save(uint8_t *card, const PicoCfgPayload *payload) {

@@ -35,6 +35,8 @@ typedef struct {
     const char *rebootPs1;
     const char *loadAndExecute;
     const char *exitToBios;
+    const char *vuLeft;   /* r\xf3""tulos do VU do PicoPlayer (E/D em PT-BR) */
+    const char *vuRight;
 } MenuStrings;
 
 extern const MenuStrings *g_lang;

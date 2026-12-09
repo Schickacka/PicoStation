@@ -31,7 +31,7 @@ Ao selecionar um arquivo `.cue`, o menu de opções oferece:
 1. **Inicialização rápida (`Fast Boot`):** monta o jogo, lê `SYSTEM.CNF`, envia o **GameID** ao Memory Card virtual e executa diretamente o binário do jogo via kernel BIOS sem reiniciar o console (mais rápido).
 2. **Inicialização normal (`Regular Boot` / Full Boot):** monta o jogo, envia o **GameID** e reinicia o PS1 pela BIOS completa (mostrando os logos Sony e PlayStation). Recomendado para jogos com proteção especial ou telas de boot específicas.
 3. **Códigos de trapaça (`Cheats`):** carrega o arquivo `.cht` do jogo e abre a lista interativa de códigos GameShark.
-4. **Abrir no PicoPlayer:** monta a imagem `.cue` selecionada sem reiniciar o console e abre o **PicoPlayer 2.0** diretamente no modo de **Vídeos** para reproduzir os streams FMV/MDEC contidos no disco.
+4. **Abrir no PicoPlayer:** monta a imagem `.cue` selecionada sem reiniciar o console e abre o **PicoPlayer 2.1** diretamente no modo de **Vídeos** para reproduzir os streams FMV/MDEC contidos no disco.
 5. **Overclock:** liga/desliga o overclock do Mechacon para o boot atual *(os títulos conhecidos com incompatibilidade de overclock são desativados automaticamente)*.
 6. **Correção EDC (`EDC correction`):** ativa/desativa regeneração de EDC/ECC em tempo real.
 7. **Correção Bootsector (`Bootsector fix`):** aplica patch do setor de licença/logo (LBA `0..11`) para permitir boot de jogos fora de região ou traduzidos (inclusive em consoles com BIOS Japonesa `SCEI`).
@@ -88,9 +88,9 @@ style          = 0        ; 0 = lista + capa à direita | 1 = apenas lista
 wallpaper      = 0        ; 0 = fundo do tema | 1 = usa SD:/background.raw
 actopen        = 14       ; bit do botão Abrir (14 = X, 13 = O)
 actback        = 13       ; bit do botão Voltar (13 = O, 14 = X)
-lang           = 8        ; 0=EN, 1=DE, 2=ES, 3=FR, 4=IT, 8=PT-BR
+lang           = 8        ; 0=EN, 1=DE, 2=ES, 3=FR, 5=IT, 8=PT-BR
 screensaver    = 60       ; segundos para protetor de tela (0 = desligado)
-theme          = 0        ; 0 = PS1 Fat | 1 = PSone Slim | 2 = Midnight/OLED | 3 = Personalizado
+theme          = 0        ; 0 = PlayStation | 1 = PSone | 2 = Midnight/OLED | 3 = Personalizado
 opt_overclock  = 1        ; opção global padrão de Overclock (1 = ON, 0 = OFF)
 opt_edc        = 1        ; opção global padrão de Correção EDC
 opt_bootsector = 0        ; opção global padrão de Correção Bootsector (ON padrão em BIOS SCEI)
@@ -124,7 +124,7 @@ cp build/picostation-menu.bin ./picostation-menu.bin
 
 - **Interface em duas colunas (`config | valor`):** acessível diretamente pelo botão **`△`** na tela principal, com proteção contra saída acidental caso haja alterações não salvas e suporte integrado ao **Protetor de Tela** sobre a janela.
 - **Opções disponíveis:**
-  - **Tema:** `PS1 Fat` (anéis azuis PU-20), `PSone Slim` (gradiente prata-pérola com grade chanfrada 3D e cursor contrastado), `Midnight/OLED` e `Personalizado`;
+  - **Tema:** `PlayStation` (anéis azuis PU-20), `PSone` (cinza bloqueado PM-41 com grade de quadrados e cursor contrastado), `Midnight/OLED` e `Personalizado`;
   - **Estilo da lista:** `Lista + Capa` ou `Apenas Lista`;
   - **Wallpaper:** exibido apenas quando `SD:/background.raw` existe;
   - **Protetor de Tela:** `Desligado (0)`, `30s`, `60s`, `120s`, `300s`;
@@ -132,4 +132,4 @@ cp build/picostation-menu.bin ./picostation-menu.bin
   - **Padrões globais de execução:** `Overclock` *(ocultado automaticamente em firmwares Stock sem `_OC`)*, `Correção EDC` e `Correção Bootsector` (alterações feitas dentro do menu de um jogo específico valem apenas para aquele boot);
   - **Onde salvar:** `SD (config.ini)` *(padrão, boot instantâneo)* ou `Memory Card (Slot 1)`.
 - **Memory Card Virtual (`PICO-00001`) e Save físico (`BIPICO-00001`):** no boot, o PicoMenu envia `sendGameID("PICO-00001")` em menos de `2 ms` (deixando o canal montado em segundo plano em **PSXMemCard / SD2PSX / MemCard PRO / OWMC**). Quando **`Onde salvar`** está em **`SD (config.ini)`**, o boot pula leituras ao Memory Card para abrir instantaneamente; quando está em **`Memory Card (Slot 1)`** (ou quando o console é ligado **sem cartão SD**), o menu carrega e persiste tudo em um save PS1 válido de **1 bloco (`8 KB`, `PicoStation Config`)** com ícone 16×16 colorido e verificação CRC32.
-- **Gravação atômica em `SD:/config.ini` (`EXTENDED_SAVE_CFG`):** ao salvar no SD, o firmware Core 1 grava em `config.tmp`, executa `f_sync()`, verifica e renomeia atomicamente para `config.ini` (com `rev` e `crc32` compatíveis com o **PicoManager 2.4**).
+- **Gravação atômica em `SD:/config.ini` (`EXTENDED_SAVE_CFG`):** ao salvar no SD, o firmware Core 1 grava em `config.tmp`, executa `f_sync()`, verifica e renomeia atomicamente para `config.ini` (com `rev` e `crc32` compatíveis com o **PicoManager 2.5**).

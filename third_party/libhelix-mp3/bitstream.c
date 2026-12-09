@@ -90,10 +90,10 @@ static __inline void RefillBitstreamCache(BitStreamInfo *bsi)
 
 	/* optimize for common case, independent of machine endian-ness */
 	if (nBytes >= 4) {
-		bsi->iCache  = (*bsi->bytePtr++) << 24;
-		bsi->iCache |= (*bsi->bytePtr++) << 16;
-		bsi->iCache |= (*bsi->bytePtr++) <<  8;
-		bsi->iCache |= (*bsi->bytePtr++);
+		bsi->iCache  = ((unsigned int)(*bsi->bytePtr++)) << 24u;
+		bsi->iCache |= ((unsigned int)(*bsi->bytePtr++)) << 16u;
+		bsi->iCache |= ((unsigned int)(*bsi->bytePtr++)) <<  8u;
+		bsi->iCache |= ((unsigned int)(*bsi->bytePtr++));
 		bsi->cachedBits = 32;
 		bsi->nBytes -= 4;
 	} else {

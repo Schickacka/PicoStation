@@ -37,6 +37,8 @@ static int         s_cdCheckRetries = 0;
 static bool        s_bootOverclock = true;
 static bool        s_bootEdc = true;
 static bool        s_bootBootsector = true;
+static bool        s_bootLastGame = false;
+static char        s_lastGameName[128];
 static char        s_logText[512];
 static char        s_bootPath[64];
 static char        s_sendIdStr[64];
@@ -258,10 +260,9 @@ static void pmFastExecViaTrampoline(bool installCheats) {
     __builtin_unreachable();
 }
 
-void pmBootStart(PmBootMode mode, uint16_t selectedVisualIdx, uint8_t mcpPresent,
-                 bool optOverclock, bool optEdc, bool optBootsector) {
+static void pmBootInitCommon(PmBootMode mode, uint8_t mcpPresent,
+                             bool optOverclock, bool optEdc, bool optBootsector) {
     s_mode           = mode;
-    s_visualIdx      = selectedVisualIdx;
     s_mcpPresent     = mcpPresent;
     s_step           = 0;
     s_frameCounter   = 0;
@@ -277,6 +278,26 @@ void pmBootStart(PmBootMode mode, uint16_t selectedVisualIdx, uint8_t mcpPresent
     s_stack = 0x801FFF00u;
 }
 
+void pmBootStart(PmBootMode mode, uint16_t selectedVisualIdx, uint8_t mcpPresent,
+                 bool optOverclock, bool optEdc, bool optBootsector) {
+    s_bootLastGame = false;
+    s_visualIdx    = selectedVisualIdx;
+    pmBootInitCommon(mode, mcpPresent, optOverclock, optEdc, optBootsector);
+}
+
+void pmBootStartLastGame(PmBootMode mode, const char *displayName, uint8_t mcpPresent,
+                         bool optOverclock, bool optEdc, bool optBootsector) {
+    s_bootLastGame = true;
+    s_visualIdx    = 0;
+    if (displayName) {
+        strncpy(s_lastGameName, displayName, sizeof(s_lastGameName) - 1);
+        s_lastGameName[sizeof(s_lastGameName) - 1] = '\0';
+    } else {
+        s_lastGameName[0] = '\0';
+    }
+    pmBootInitCommon(mode, mcpPresent, optOverclock, optEdc, optBootsector);
+}
+
 void pmBootStepAndDraw(DMAChain *chain, const TextureInfo *font) {
     // Modal box (exact PM geometry: 15,25 190x114 outer; 20,30 180x104 inner)
     pmDrawBox(chain, 15, 25, 190, 114, true, g_cfg.bg, false);
@@ -284,10 +305,28 @@ void pmBootStepAndDraw(DMAChain *chain, const TextureInfo *font) {
 
     switch (s_step) {
         case 0: {
-            fileData *fd = file_manager_get_file_data(s_visualIdx);
-            uint16_t rawIdx = file_manager_get_file_index(s_visualIdx);
-            snprintf(s_logText, sizeof(s_logText), g_lang->mountFmt, g_lang->loading, fd->filename);
-            picoSendCommand(PICO_CMD_MOUNT_FILE, rawIdx);
+            if (s_bootLastGame) {
+                snprintf(s_logText, sizeof(s_logText), g_lang->mountFmt, g_lang->loading, s_lastGameName);
+                picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)(PICO_EXT_MOUNT_LASTGAME << 1));
+            } else {
+                fileData *fd = file_manager_get_file_data(s_visualIdx);
+                uint16_t rawIdx = file_manager_get_file_index(s_visualIdx);
+                uint16_t modeBits = 0u;
+                if (s_mode == BOOT_MODE_REGULAR) modeBits = 1u;
+                else if (s_mode == BOOT_MODE_CHEATS) modeBits = 2u;
+                if (s_mode == BOOT_MODE_CHEATS) {
+                    uint8_t mask[16];
+                    pmCheatsGetEnabledMask(mask);
+                    picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)(PICO_EXT_SET_LASTCHEATS << 1));
+                    for (int i = 0; i < 8; i++) {
+                        uint16_t w = (uint16_t)mask[i * 2] | ((uint16_t)mask[i * 2 + 1] << 8);
+                        picoSendCommand(PICO_CMD_IO_DATA, w);
+                    }
+                    picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)((PICO_EXT_SET_LASTCHEATS << 1) | 1));
+                }
+                snprintf(s_logText, sizeof(s_logText), g_lang->mountFmt, g_lang->loading, fd->filename);
+                picoSendCommand(PICO_CMD_MOUNT_FILE, (uint16_t)((rawIdx & 0x1FFFu) | (modeBits << 13)));
+            }
             s_frameCounter = 0;
             s_step = 1;
             break;

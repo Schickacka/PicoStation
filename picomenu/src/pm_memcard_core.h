@@ -18,5 +18,6 @@ int  mc_dir_free_block(const uint8_t *block0);
 
 /* operate on a full 128 KB card image (1024 frames of 128 B) */
 #define MC_CARD_SIZE (128u * 1024u)
+bool mc_decode_payload(const uint8_t *raw128, PicoCfgPayload *out);
 bool mc_card_read_save(uint8_t *card, PicoCfgPayload *out);
 bool mc_card_write_save(uint8_t *card, const PicoCfgPayload *payload);

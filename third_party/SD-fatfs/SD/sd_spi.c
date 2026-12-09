@@ -22,7 +22,12 @@
 
 #define SD_BAUD_RATE (30 * 1000 * 1000)
 
-#define spi_set_cs(val) gpio_put(GPIO_SD_CS, val);
+static inline void spi_set_cs(bool val) {
+    gpio_put(GPIO_SD_CS, val);
+#if defined(GPIO_LED_SD) && (GPIO_LED_SD < 30)
+    gpio_put(GPIO_LED_SD, !val);
+#endif
+}
 
 static bool byte_mode = false;
 static bool is_mmc = false;

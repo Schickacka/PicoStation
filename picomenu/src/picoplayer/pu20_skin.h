@@ -278,7 +278,7 @@ void pu20DrawFontClippedClean(DMAChain *chain, int size, int x, int y, int maxX,
 /* Clean-room PU-20 shell elements (spheres, icons, splat, cursor, title). */
 void pu20DrawTransportIcon(DMAChain *chain, int icon, int cx, int cy);
 void pu20DrawTransportIconScaled(DMAChain *chain, int icon, int cx, int cy,
-                                 bool large);
+                                 bool large, Pu20Rgb ink);
 void pu20DrawShellSprite(DMAChain *chain, int id, int x, int y);
 void pu20DrawShellBall(DMAChain *chain, int which, int cx, int cy);
 void pu20DrawShellTrackBall(DMAChain *chain, int which, int cx, int cy);

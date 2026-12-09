@@ -52,7 +52,7 @@ def main():
     subprocess.run([CLI, "--emit", str(ct)], check=True)
     c3 = core.load_config_ini(ct.parent)
     check(c3.rev == 7, "C emit rev=7 read by python")
-    check(c3.theme == 0 and c3.save_target == 2 and c3.opt_overclock == 1, "C emit keys read by python")
+    check(c3.theme == 0 and c3.save_target == 1 and c3.opt_overclock == 1 and c3.autostart == 0 and c3.ppskin == 0, "C emit keys read by python")
     check(c3.style == 0 and c3.screensaver == 60 and c3.lang == 8, "C emit classic keys read by python")
 
     # ---- 3. old config.ini ----

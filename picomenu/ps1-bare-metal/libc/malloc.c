@@ -139,7 +139,9 @@ void *malloc(size_t size) {
 }
 
 void *calloc(size_t num, size_t size) {
-	return malloc(num * size);
+	void *ptr = malloc(num * size);
+	if (ptr) __builtin_memset(ptr, 0, num * size);
+	return ptr;
 }
 
 void *realloc(void *ptr, size_t size) {
@@ -187,7 +189,7 @@ void *realloc(void *ptr, size_t size) {
 	if (!new)
 		return 0;
 
-	__builtin_memcpy(new, ptr, prev->size);
+	__builtin_memcpy(new, ptr, prev->size < size ? prev->size : size);
 	free(ptr);
 	return new;
 }

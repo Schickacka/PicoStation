@@ -30,13 +30,21 @@ uint32_t getRootDirLba(uint8_t *pvdSector, uint32_t *LBA){
 
 // Get the name, length, and LBA of a directory record.
 // Returns 1 if it is the end of the directory list.
-int parseDirRecord(uint8_t *dataSector, uint8_t *recordLength, DirectoryEntry *directoryEntry){
+int parseDirRecord(uint8_t *dataSector, uint32_t remaining, uint8_t *recordLength, DirectoryEntry *directoryEntry){
+    if (remaining < 1) return 1; // End of list
     *recordLength = dataSector[0];
+    if(*recordLength < 1 || *recordLength > remaining){
+        return 1; // End of list / truncated record
+    }
+    if(*recordLength < 34){
+        return 1; // too small to hold flags + name length
+    }
+    {
+        uint8_t nl = dataSector[32];
+        if (33u + nl > *recordLength) return 1; // truncated name
+    }
     directoryEntry->lba = int32_LM(dataSector, 2);
     directoryEntry->length = int32_LM(dataSector, 10);
-    if(*recordLength < 1){
-        return 1; // End of list
-    }
     if(dataSector[33] == 0x00){
         directoryEntry->name[0] = '.';
         directoryEntry->name[1] = '\0';
@@ -103,7 +111,7 @@ uint32_t getLbaToFile(const char *filename){
     int offset = 0;
     while(offset < 2048){
         if(parseDirRecord(
-            &rootDirData[offset],
+            &rootDirData[offset], (uint32_t)(2048 - offset),
             &recLen,
             &directoryEntry
         )){
@@ -125,7 +133,7 @@ bool getFileInfo(const char *filename, DirectoryEntry *output){
     initFilesystem();
     while(offset < 2048){
         if(parseDirRecord(
-            &rootDirData[offset],
+            &rootDirData[offset], (uint32_t)(2048 - offset),
             &recLen,
             output
         ))

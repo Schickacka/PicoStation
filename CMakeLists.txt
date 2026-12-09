@@ -129,6 +129,12 @@ endif()
 option(PICOSTATION_OVERCLOCK "Enable Mechacon overclock profile (_OC)" OFF)
 if(PICOSTATION_OVERCLOCK)
     target_compile_definitions(${PROJECT_NAME} PRIVATE PICOSTATION_OVERCLOCK=1)
+    # The _OC profile drives the HC05 clock on MECHACON_CLK; variants that do not
+    # expose it (plus boards, GPIO=31=NOT_USED) would silently run SCEX/sled at
+    # OC rates on a stock HC05 clock. Refuse that combination at configure time.
+    if(DEFINED GPIO_MECHACON_CLK AND GPIO_MECHACON_CLK STREQUAL "31")
+        message(FATAL_ERROR "PICOSTATION_OVERCLOCK=ON requires a variant with GPIO_MECHACON_CLK (got 31/NOT_USED for ${PICOSTATION_VARIANT}). Use picostation_pico1/pico2 or map the clock pin.")
+    endif()
 endif()
 
 option(PICOSTATION_SCEX_OPEN_DRAIN "Use open-drain/Hi-Z for SCEX high level (safer with IC706 on PU-18)" OFF)
@@ -153,6 +159,7 @@ target_sources(
     src/subq.cpp
     src/pm_cfg_crc.c
     src/directory_listing.cpp
+    src/status_led.cpp
     src/si5351.c
     third_party/cueparser/cueparser.c
     third_party/cueparser/fileabstract.c

@@ -432,15 +432,16 @@ static __inline int FASTABS(int x)
 
 static __inline int CLZ(int x)
 {
+  unsigned int ux = (unsigned int)x;
   int numZeros;
 
-  if (!x)
-    return (sizeof(int) * 8);
+  if (!ux)
+    return (int)(sizeof(unsigned int) * 8);
 
   numZeros = 0;
-  while (!(x & 0x80000000)) {
+  while (!(ux & 0x80000000u)) {
     numZeros++;
-    x <<= 1;
+    ux <<= 1;
   }
 
   return numZeros;

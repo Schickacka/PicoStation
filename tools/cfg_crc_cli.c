@@ -13,7 +13,7 @@ int main(int argc, char **argv){
         const char *body =
             "background=080828\nframe=3141C5\nfilelist=222662\ncursor=4C5EF0\ntext=FFFFFF\n"
             "style=0\nwallpaper=0\nactopen=14\nactback=13\nlang=8\nscreensaver=60\n"
-            "theme=0\nopt_overclock=1\nopt_edc=1\nopt_bootsector=1\nsave_target=2\n";
+            "theme=0\nopt_overclock=1\nopt_edc=1\nopt_bootsector=1\nsave_target=1\nautostart=0\nppskin=0\n";
         uint32_t crc = pmCrc32((const uint8_t*)body, (uint32_t)strlen(body));
         FILE *f=fopen(argv[2],"wb");
         fprintf(f,"%srev=7\ncrc32=0x%08X\n", body, crc);

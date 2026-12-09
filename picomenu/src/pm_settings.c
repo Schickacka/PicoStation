@@ -15,7 +15,7 @@
 
 /* ---- themes ---- */
 static const RgbColor kThemePs1Fat[5]    = {{0x08,0x08,0x28},{0x31,0x41,0xC5},{0x22,0x26,0x62},{0xFF,0xFF,0xFF},{0x4C,0x5E,0xF0}};
-static const RgbColor kThemePsoneSlim[5] = {{0xDC,0xE0,0xE6},{0x2C,0x64,0xD4},{0xEC,0xF0,0xF6},{0x10,0x18,0x2C},{0x96,0xC4,0xFF}};
+static const RgbColor kThemePsoneSlim[5] = {{0xB2,0xB4,0xAE},{0x5C,0x5E,0x5A},{0xC4,0xC6,0xC0},{0x20,0x22,0x20},{0x80,0x82,0x7C}};
 static const RgbColor kThemeMidnight[5]  = {{0x00,0x00,0x00},{0x2A,0x34,0x58},{0x0C,0x0C,0x12},{0xF0,0xF0,0xF0},{0x5A,0x6C,0xFF}};
 
 static RgbColor pmSettingsBaseCursor(void) {
@@ -57,6 +57,13 @@ uint8_t pmScreensaverToIndex(uint16_t sec) {
     return 2;
 }
 
+static const uint8_t kAutostartSecs[4] = {0, 3, 5, 10};
+void pmAutostartFromIndex(uint8_t idx, uint8_t *secOut) { *secOut = kAutostartSecs[idx > 3 ? 3 : idx]; }
+uint8_t pmAutostartToIndex(uint8_t sec) {
+    for (uint8_t i = 0; i < 4; i++) if (kAutostartSecs[i] == sec) return i;
+    return 0;
+}
+
 /* ---- canonical ini ---- */
 static void putRgb(char *out, int cap, int *n, const char *key, RgbColor c) {
     *n += snprintf(out + *n, (size_t)(cap - *n), "%s=%02X%02X%02X\n", key, c.r, c.g, c.b);
@@ -82,6 +89,8 @@ int pmCfgCanonicalBody(char *out, int cap) {
     n += snprintf(out + n, (size_t)(cap - n), "opt_edc=%u\n", g_cfg.optEdc ? 1u : 0u);
     n += snprintf(out + n, (size_t)(cap - n), "opt_bootsector=%u\n", g_cfg.optBootsector ? 1u : 0u);
     n += snprintf(out + n, (size_t)(cap - n), "save_target=%u\n", (unsigned)g_cfg.saveTarget);
+    n += snprintf(out + n, (size_t)(cap - n), "autostart=%u\n", (unsigned)g_cfg.autostartSec);
+    n += snprintf(out + n, (size_t)(cap - n), "ppskin=%u\n", g_cfg.ppSkin ? 1u : 0u);
     if (n > cap) n = cap;
     return n;
 }
@@ -116,6 +125,8 @@ void pmCfgFillPayload(void *payloadOut) {
     p->optEdc = g_cfg.optEdc ? 1u : 0u;
     p->optBootsector = g_cfg.optBootsector ? 1u : 0u;
     p->saveTarget = g_cfg.saveTarget;
+    p->autostartIdx = pmAutostartToIndex(g_cfg.autostartSec);
+    p->ppSkin = g_cfg.ppSkin ? 1u : 0u;
     p->lang = (uint8_t)pmLangCurrent();
     p->bg[0]=g_cfg.bg.r; p->bg[1]=g_cfg.bg.g; p->bg[2]=g_cfg.bg.b;
     p->frame[0]=g_cfg.frame.r; p->frame[1]=g_cfg.frame.g; p->frame[2]=g_cfg.frame.b;
@@ -194,11 +205,13 @@ bool pmSettingsSave(void) {
 
 /* ---- Settings screen ---- */
 #define SETTINGS_W 300
-#define SETTINGS_H 204
+#define SETTINGS_H 224
 
-static const char *kThemeNames[4] = {"PS1 Fat", "PSone Slim", "Midnight/OLED", "Personalizado"};
+static const char *kThemeNames[4] = {"PlayStation", "PSone", "Midnight/OLED", "Personalizado"};
+static const char *kPpSkinNames[2] = {"PlayStation", "PSone"};
 static const char *kSaveNames[2]  = {"SD (config.ini)", "Memory Card (Slot 1)"};
 static const char *kSsNames[5]    = {"Desligado (0)", "30s", "60s", "120s", "300s"};
+static const char *kAsNames[4]    = {"Desativado", "3 seg", "5 seg", "10 seg"};
 
 static void pmSettingsCopyCustomColors(RgbColor dst[5], const MenuConfig *src) {
     dst[0] = src->bg; dst[1] = src->frame; dst[2] = src->filelist; dst[3] = src->text; dst[4] = src->cursor;
@@ -219,6 +232,7 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
     static const char *s_statusMsg = NULL;
     static bool s_pendingSave = false;
     static bool s_pendingExitAfterSave = false;
+    static bool s_wallProbed = false; /* probe de wallpaper adiada do boot */
 
     if (!init) {
         sel = 0;
@@ -257,16 +271,22 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
         }
     }
 
+    if (!s_wallProbed) {
+        pmDetectWallpaper();
+        s_wallProbed = true;
+    }
     bool wallpaperOpt = g_cfg.wallpaperAvailable;
     bool showOc = pmSysInfoIsOverclockBuild();
 
     /* Dynamic row indices:
-     * theme, style, [wallpaper], screensaver, btn, [overclock], edc, bootsector, save_target, save, back */
+     * theme, ppskin, style, [wallpaper], screensaver, autostart, btn, [overclock], edc, bootsector, save_target, save, back */
     int r = 0;
-    int idxTheme = r++;
-    int idxStyle = r++;
+    int idxTheme  = r++;
+    int idxPpSkin = r++;
+    int idxStyle  = r++;
     int idxWall  = wallpaperOpt ? r++ : -1;
     int idxSs    = r++;
+    int idxAs    = r++;
     int idxBtn   = r++;
     int idxOc    = showOc ? r++ : -1;
     int idxEdc   = r++;
@@ -279,7 +299,7 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
     if (sel >= rowCount) sel = rowCount - 1;
     if (sel < 0) sel = 0;
 
-    int boxX = 10, boxY = 18;
+    int boxX = 10, boxY = 8;
     pmDrawBox(chain, boxX, boxY, SETTINGS_W, SETTINGS_H, true, g_cfg.filelist, false);
     pmPrintString(chain, font, boxX + 6, boxY + 4, "Configura\xe7\xf5""es / Settings", boxX + SETTINGS_W - 4);
 
@@ -349,6 +369,9 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
                 }
                 pmApplyTheme((uint8_t)t);
                 changed = true;
+            } else if (sel == idxPpSkin) {
+                g_cfg.ppSkin = g_cfg.ppSkin ? 0u : 1u;
+                changed = true;
             } else if (sel == idxStyle) {
                 g_cfg.style = g_cfg.style ? 0u : 1u;
                 changed = true;
@@ -364,6 +387,11 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
                 uint8_t i = pmScreensaverToIndex(g_cfg.screensaverSec);
                 i = (uint8_t)((i + dir + 5) % 5);
                 pmScreensaverFromIndex(i, &g_cfg.screensaverSec);
+                changed = true;
+            } else if (sel == idxAs) {
+                uint8_t i = pmAutostartToIndex(g_cfg.autostartSec);
+                i = (uint8_t)((i + dir + 4) % 4);
+                pmAutostartFromIndex(i, &g_cfg.autostartSec);
                 changed = true;
             } else if (sel == idxBtn) {
                 bool confirmX = (g_cfg.openMask & BUTTON_MASK_X) != 0;
@@ -423,9 +451,11 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
         y += 14; } while(0)
 
     ROW(idxTheme, "Tema", kThemeNames[g_cfg.theme & 3]);
+    ROW(idxPpSkin, "Tema PicoPlayer", kPpSkinNames[g_cfg.ppSkin ? 1 : 0]);
     ROW(idxStyle, "Estilo da lista", styleStr);
     if (wallpaperOpt) { ROW(idxWall, "Wallpaper", g_cfg.wallpaper ? "ON" : "OFF"); }
     ROW(idxSs, "Protetor de Tela", kSsNames[pmScreensaverToIndex(g_cfg.screensaverSec)]);
+    ROW(idxAs, "Autoin\xed""cio", kAsNames[pmAutostartToIndex(g_cfg.autostartSec)]);
     ROW(idxBtn, "Confirmar/Voltar", btn);
     if (showOc) { ROW(idxOc, "Overclock", g_cfg.optOverclock ? "ON" : "OFF"); }
     ROW(idxEdc, "Corre\xe7\xe3""o EDC", g_cfg.optEdc ? "ON" : "OFF");
@@ -472,10 +502,15 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
 
 bool pmSettingsSyncOnBoot(DMAChain *chain, const TextureInfo *font, uint16_t buttons, uint16_t prevButtons) {
     (void)chain; (void)font; (void)buttons; (void)prevButtons;
-    /* When save_target == PM_SAVE_MC (or no SD/config.ini), Memory Card is authoritative. */
+    /* When save_target == PM_SAVE_MC (or no SD/config.ini), load Memory Card.
+     * If SD config.ini was also present, arbitrate by revision: never let a stale
+     * MC save overwrite a newer rev written on SD (e.g. from PicoManager). */
     PicoCfgPayload mc;
     if (pmMcReadSave(&mc)) {
         if (mc.magic == PICO_CFG_MAGIC) {
+            if (g_cfg.sdConfigFound && mc.rev < g_cfg.rev) {
+                return false;
+            }
             /* adopt MC settings while keeping save_target=PM_SAVE_MC */
             g_cfg.rev = mc.rev;
             g_cfg.theme = mc.theme; if (g_cfg.theme > 3) g_cfg.theme = 0;
@@ -490,6 +525,8 @@ bool pmSettingsSyncOnBoot(DMAChain *chain, const TextureInfo *font, uint16_t but
             g_cfg.optEdc = mc.optEdc != 0;
             g_cfg.optBootsector = mc.optBootsector != 0;
             g_cfg.saveTarget = PM_SAVE_MC;
+            { uint8_t as = 0; pmAutostartFromIndex(mc.autostartIdx, &as); g_cfg.autostartSec = as; }
+            g_cfg.ppSkin = mc.ppSkin ? 1u : 0u;
             pmLangSelect((int)mc.lang);
             g_cfg.bg = (RgbColor){mc.bg[0],mc.bg[1],mc.bg[2]};
             g_cfg.frame = (RgbColor){mc.frame[0],mc.frame[1],mc.frame[2]};

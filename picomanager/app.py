@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PicoManager 2.4 — Open-source SD Card Manager & PicoPlayer Audio Encoder.
+PicoManager 2.5 — Open-source SD Card Manager & PicoPlayer Audio Encoder.
 PU-20 inspired desktop GUI (PT-BR / EN) for Linux and Windows.
 """
 
@@ -45,7 +45,7 @@ from core import (
     scan_and_populate_sd,
 )
 
-APP_VERSION = "2.4"
+APP_VERSION = "2.5"
 
 # PU-20 Palette
 BG_DEEP   = "#06081E"
@@ -106,6 +106,14 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "ss_120": "2 minutos",
         "ss_300": "5 minutos",
         "ss_600": "10 minutos",
+        "lbl_autostart": "Autoinício (Último Jogo):",
+        "as_0": "Desativado",
+        "as_3": "3 seg",
+        "as_5": "5 seg",
+        "as_10": "10 seg",
+        "lbl_ppskin": "Tema PicoPlayer:",
+        "ppskin_0": "0 - PlayStation (Clássico)",
+        "ppskin_1": "1 - PSone (Claro)",
         "chk_wp": "Usar Wallpaper customizado (background.raw)",
         "btn_save_cfg": "Salvar config.ini no SD",
         "btn_make_wp": "Criar Wallpaper (PNG/JPG)",
@@ -187,6 +195,14 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "ss_120": "2 minutes",
         "ss_300": "5 minutes",
         "ss_600": "10 minutes",
+        "lbl_autostart": "Autostart (Last Game):",
+        "as_0": "Disabled",
+        "as_3": "3 sec",
+        "as_5": "5 sec",
+        "as_10": "10 sec",
+        "lbl_ppskin": "PicoPlayer Theme:",
+        "ppskin_0": "0 - PlayStation (Classic)",
+        "ppskin_1": "1 - PSone (Light)",
         "chk_wp": "Use custom Wallpaper (background.raw)",
         "btn_save_cfg": "Save config.ini to SD",
         "btn_make_wp": "Create Wallpaper (PNG/JPG)",
@@ -629,11 +645,30 @@ class PicoManagerApp(tk.Tk):
         self.cb_screensaver = ttk.Combobox(left, textvariable=self.screensaver_var, values=[n for _, n in self._ss_options], width=24, state="readonly")
         self.cb_screensaver.grid(row=11, column=1, columnspan=2, sticky="w", padx=6)
 
+        self._as_options = [
+            (0, self.t("as_0")),
+            (3, self.t("as_3")),
+            (5, self.t("as_5")),
+            (10, self.t("as_10")),
+        ]
+        self.autostart_var = tk.StringVar()
+        ttk.Label(left, text=self.t("lbl_autostart"), style="Panel.TLabel").grid(row=12, column=0, sticky="w", pady=4)
+        self.cb_autostart = ttk.Combobox(left, textvariable=self.autostart_var, values=[n for _, n in self._as_options], width=24, state="readonly")
+        self.cb_autostart.grid(row=12, column=1, columnspan=2, sticky="w", padx=6)
+
+        self._ppskin_options = [
+            (0, self.t("ppskin_0")),
+            (1, self.t("ppskin_1")),
+        ]
+        self.ppskin_var = tk.StringVar()
+        ttk.Label(left, text=self.t("lbl_ppskin"), style="Panel.TLabel").grid(row=13, column=0, sticky="w", pady=4)
+        ttk.Combobox(left, textvariable=self.ppskin_var, values=[n for _, n in self._ppskin_options], width=24, state="readonly").grid(row=13, column=1, columnspan=2, sticky="w", padx=6)
+
         self.wp_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(left, text=self.t("chk_wp"), variable=self.wp_var).grid(row=12, column=0, columnspan=3, sticky="w", pady=(8, 4))
+        ttk.Checkbutton(left, text=self.t("chk_wp"), variable=self.wp_var).grid(row=14, column=0, columnspan=3, sticky="w", pady=(8, 4))
 
         act = ttk.Frame(left, style="Panel.TFrame")
-        act.grid(row=13, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        act.grid(row=15, column=0, columnspan=3, sticky="w", pady=(10, 0))
         ttk.Button(act, text=self.t("btn_save_cfg"), command=self._save_cfg).pack(side="left")
         ttk.Button(act, text=self.t("btn_make_wp"), command=self._convert_wallpaper).pack(side="left", padx=8)
 
@@ -1003,9 +1038,13 @@ class PicoManagerApp(tk.Tk):
         if not sd:
             return
         db_s = self.db_var.get().strip()
-        if not db_s or not (Path(db_s) / "covers").is_dir():
+        db_path: Optional[Path] = Path(db_s) if db_s else None
+        has_db_dir = bool(db_path and (db_path / "covers").is_dir())
+        if not has_db_dir and not self.copy_cht_var.get():
             messagebox.showwarning("Banco", self.t("warn_db"))
             return
+        if db_path is not None and not db_path.is_dir():
+            db_path = None
 
         self.busy = True
         self.btn_scan.configure(state="disabled")
@@ -1015,7 +1054,7 @@ class PicoManagerApp(tk.Tk):
             try:
                 stats = scan_and_populate_sd(
                     sd_root=sd,
-                    db_root=Path(db_s),
+                    db_root=db_path,
                     cover_style=self.cov_style_var.get(),
                     folder_cover_style=self.folder_cov_style_var.get(),
                     apply_folder_covers=self.apply_folders_var.get(),
@@ -1080,6 +1119,10 @@ class PicoManagerApp(tk.Tk):
         self._active_ss_options = ss_opts
         self.cb_screensaver.configure(values=[n for _, n in ss_opts])
         self.screensaver_var.set(matched_ss)
+        as_val = getattr(self.cfg, "autostart", 0)
+        self.autostart_var.set(next((n for s, n in self._as_options if s == as_val), self._as_options[0][1]))
+        pp_val = getattr(self.cfg, "ppskin", 0)
+        self.ppskin_var.set(next((s_lbl for idx, s_lbl in self._ppskin_options if idx == pp_val), self._ppskin_options[0][1]))
         self.wp_var.set(bool(self.cfg.wallpaper))
         self._draw_preview()
 
@@ -1113,15 +1156,20 @@ class PicoManagerApp(tk.Tk):
         sd = self._require_sd()
         if not sd:
             return
-        self.cfg.background = "080828"  # PU-20 dark fallback (rings are always drawn unless wallpaper=1)
         for k, var in self.color_vars.items():
-            setattr(self.cfg, k, var.get().strip().lstrip("#").upper())
+            val = var.get().strip().lstrip("#").upper()
+            if len(val) != 6 or any(c not in "0123456789ABCDEF" for c in val):
+                messagebox.showerror("Erro", f"Cor inválida para '{k}': '{var.get()}' (esperado hex de 6 dígitos, ex. 080828)")
+                return
+            setattr(self.cfg, k, val)
         self.cfg.lang = next((i for i, n in LANGUAGES if n == self.lang_var.get()), 8)
         self.cfg.style = 1 if self.style_var.get().startswith("1") else 0
         self.cfg.actopen = next((i for i, n in BUTTON_OPTIONS if n == self.open_btn_var.get()), 14)
         self.cfg.actback = next((i for i, n in BUTTON_OPTIONS if n == self.back_btn_var.get()), 13)
         ss_list = getattr(self, "_active_ss_options", self._ss_options)
         self.cfg.screensaver = next((s for s, n in ss_list if n == self.screensaver_var.get()), self.cfg.screensaver)
+        self.cfg.autostart = next((s for s, n in self._as_options if n == self.autostart_var.get()), 0)
+        self.cfg.ppskin = next((idx for idx, n in self._ppskin_options if n == self.ppskin_var.get()), 0)
         self.cfg.wallpaper = 1 if self.wp_var.get() else 0
         # PicoStation Release 2.4 hybrid-save keys (optional UI vars; preserve loaded values).
         self.cfg.theme = getattr(self.cfg, "theme", 0)

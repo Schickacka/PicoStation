@@ -129,9 +129,7 @@ int pow2frac[8] = {
  *
  * Return:      bitwise-OR of the unsigned outputs (for guard bit calculations)
  **************************************************************************************/
-#ifdef PICO_ON_DEVICE
 __attribute__((section(".time_critical.DequantBlock")))
-#endif
 static int DequantBlock(int *inbuf, int *outbuf, int num, int scale)
 {
 	int tab4[4];
@@ -244,9 +242,7 @@ static int DequantBlock(int *inbuf, int *outbuf, int num, int scale)
  *
  * Notes:       dequantized samples in Q(DQ_FRACBITS_OUT) format 
  **************************************************************************************/
-#ifdef PICO_ON_DEVICE
 __attribute__((section(".time_critical.DequantChannel")))
-#endif
 int DequantChannel(int *sampleBuf, int *workBuf, int *nonZeroBound, FrameHeader *fh, SideInfoSub *sis, 
 					ScaleFactorInfoSub *sfis, CriticalBandInfo *cbi)
 {

@@ -1055,6 +1055,11 @@ static void ppUploadSphereCluts(void) {
     for (int c = 0; c < PU20_CLUT_COUNT; c++) {
         Pu20Rgb base = kSphereBase[c];
 
+        /* Indice 0 transparente (0x0000, STP=0): com o blend desligado
+         * no comando do quad (pu20DrawSphereQuad), os cantos fora do
+         * circulo sao descartados pelo GPU — sem retangulo. A texpage
+         * continua SEMITRANS p/ outros usos; o que manda e o bit de
+         * semi-transparencia do comando (blend=false). */
         s_clutScratch[0] = 0x0000u;
         for (int i = 1; i < 256; i++) {
             int r, g, b;
@@ -1165,8 +1170,45 @@ void pu20DrawSphereQuad(DMAChain *chain, int x0, int y0, int x1, int y1,
 }
 
 void pu20DrawSphereClut(DMAChain *chain, int cx, int cy, int r, int clutIdx) {
-    if (r <= 0) return;
-    pu20DrawSphereQuad(chain, cx - r, cy - r, cx + r, cy + r, clutIdx);
+    uint16_t clut;
+    int seg, px, py, pu, pv, i;
+
+    if (r <= 0 || !s_shellReady) return;
+    if (clutIdx < 0 || clutIdx >= PU20_CLUT_COUNT) clutIdx = 0;
+    clut = s_sphereCluts[clutIdx];
+
+    /* Leque de triangulos TEXTURIZADOS sobre o circulo (mesma textura
+     * Phong + CLUT do gloss original): nenhum texel fora do circulo e
+     * amostrado — o quad deixava os cantos visiveis (quadrado claro/
+     * cinza atras do glifo, pior com filtro de textura no emulador). */
+    seg = (r >= 14) ? 48 : 16;
+    px = cx + r;
+    py = cy;
+    pu = (int) s_sphereTexInfo.u + 47;
+    pv = (int) s_sphereTexInfo.v + 24;
+    for (i = 1; i <= seg; i++) {
+        int a  = (360 * i) / seg;
+        int ca = pu20CosQ12(a);
+        int sa = pu20SinQ12(a);
+        /* Arredonda (nao trunca): truncar puxava os vertices dos
+         * quadrantes negativos p/ dentro e o circulo virava flor. */
+        int nx = cx + ((r * ca + (ca >= 0 ? 2048 : -2048)) >> 12);
+        int ny = cy + ((r * sa + (sa >= 0 ? 2048 : -2048)) >> 12);
+        int nu = (int) s_sphereTexInfo.u + 24 +
+                 ((23 * ca + (ca >= 0 ? 2048 : -2048)) >> 12);
+        int nv = (int) s_sphereTexInfo.v + 24 +
+                 ((23 * sa + (sa >= 0 ? 2048 : -2048)) >> 12);
+        uint32_t *p = allocatePacket(chain, 7);
+
+        p[0] = gp0_triangle(true, false) | gp0_rgb(255, 255, 255);
+        p[1] = gp0_xy(cx, cy);
+        p[2] = gp0_uv(s_sphereTexInfo.u + 24, s_sphereTexInfo.v + 24, clut);
+        p[3] = gp0_xy(px, py);
+        p[4] = gp0_uv((unsigned) pu, (unsigned) pv, s_sphereTexInfo.page);
+        p[5] = gp0_xy(nx, ny);
+        p[6] = gp0_uv((unsigned) nu, (unsigned) nv, 0);
+        px = nx; py = ny; pu = nu; pv = nv;
+    }
 }
 
 static int ppNearestSphereClut(Pu20Rgb base) {
@@ -1266,8 +1308,7 @@ void pu20DrawTransport(DMAChain *chain, int cx, int cy, int r, Pu20Rgb base,
 }
 
 void pu20DrawTransportIconScaled(DMAChain *chain, int icon, int cx, int cy,
-                                 bool large) {
-    Pu20Rgb ink = { 0x00, 0x04, 0x0C };
+                                 bool large, Pu20Rgb ink) {
 
     if (icon < 0 || icon > 6) return;
 
@@ -1318,7 +1359,8 @@ void pu20DrawTransportIconScaled(DMAChain *chain, int icon, int cx, int cy,
 }
 
 void pu20DrawTransportIcon(DMAChain *chain, int icon, int cx, int cy) {
-    pu20DrawTransportIconScaled(chain, icon, cx, cy, icon == PU20_ICON_PLAY);
+    pu20DrawTransportIconScaled(chain, icon, cx, cy, icon == PU20_ICON_PLAY,
+                                (Pu20Rgb){ 0x00, 0x00, 0x00 });
 }
 
 /* --- Generated BIOS-style pt-BR font (with oy baseline + drop shadow) ----- */
@@ -1367,11 +1409,18 @@ static void pu20FontPass(DMAChain *chain, const Pu20FontRef *f, int x, int y,
                          int maxX, const char *text, Pu20Rgb color) {
     uint32_t *page = allocatePacket(chain, 1);
     uint32_t mod   = ppModRgb(color);
+    int prevCh = 0;
 
     page[0] = gp0_texpage(f->tex->page, false, true);
 
     for (; *text;) {
+        int curCh = (unsigned char) *text;
         uint8_t gi = f->index[pu20NextLatin1(&text)];
+
+        /* Kerning A-Y (fonte grande): o Y media descolado do A
+         * (vao 6 px contra 3-4 px dos demais pares, medido na captura). */
+        if (f == &kFonts[1] && prevCh == 'A' && curCh == 'Y') x -= 2;
+        prevCh = curCh;
         const Pu20Glyph *g;
         uint32_t *p;
 
@@ -1407,11 +1456,17 @@ int pu20FontWidth(int size, const char *text) {
     if (size < 0 || size > 1 || !text) return 0;
     f = &kFonts[size];
 
+    {
+        int prevCh = 0;
     for (; *text;) {
+        int curCh = (unsigned char) *text;
         uint8_t gi = f->index[pu20NextLatin1(&text)];
+        if (size == 1 && prevCh == 'A' && curCh == 'Y') w -= 2;
+        prevCh = curCh;
         if (gi == 0xFF) { w += 5; continue; }
         if (f->glyphs[gi].w == 0) { w += f->glyphs[gi].adv; continue; }
         w += (int) f->glyphs[gi].adv + 1;
+    }
     }
     return w;
 }
@@ -1536,12 +1591,21 @@ void pu20DrawTitlePanel(DMAChain *chain, const TextureInfo *font,
 
 void pu20DrawShellButton(DMAChain *chain, int x, int y, int w, int h,
                          bool focused) {
-    /* Authentic PU-20 flat lavender-blue tile (#41418B) seamlessly integrated
-     * over the concentric rings (no heavy dark borders or bottom drop bar). */
+    /* Tile lavanda #41418B + borda interna 1 px: sem borda, o anel claro
+     * atras da fileira de cima camufla a base do botao e a fileira parece
+     * mais fina que a de baixo (mesma altura h, aspecto diferente). */
     Pu20Rgb fill = focused ? (Pu20Rgb){ 0x56, 0x56, 0xB4 }
                            : (Pu20Rgb){ 0x41, 0x41, 0x8B };
+    const Pu20Rgb edgeHi = { 0xAA, 0xB4, 0xF0 };
+    const Pu20Rgb edgeLo = { 0x06, 0x06, 0x18 };
 
+    /* Bordas horizontais com 2 px (1 px em 640x480i flickera) e
+     * verticais com 1 px: o retangulo inteiro se le sobre os aneis. */
     fillRect(chain, x, y, w, h, fill);
+    fillRect(chain, x, y, w, 2, edgeHi);
+    fillRect(chain, x, y, 1, h, edgeHi);
+    fillRect(chain, x, y + h - 2, w, 2, edgeLo);
+    fillRect(chain, x + w - 1, y, 1, h, edgeLo);
 }
 
 void pu20DrawMenuButton(DMAChain *chain, const TextureInfo *font,
@@ -1705,59 +1769,45 @@ void pu20DrawShellBackground(DMAChain *chain, int w, int h, uint32_t frame) {
 }
 
 void pu20DrawSlimBackground(DMAChain *chain, int w, int h, uint32_t frame) {
-    /* Authentic PSone (SCPH-101 / PM-41) pearl-silver gradient + 3D beveled tile grid */
+    /* Fundo bloqueado PSone: mesmos quadrados do PicoPlayer (20 px a 320
+     * = proporcao dos 40 px a 640) com bisel e gradiente horizontal, nos
+     * mesmos cinzas da skin PSone do player (pedido do usuario). */
     (void) frame;
-    const Pu20Rgb gradTop    = { 0xE8, 0xEC, 0xF2 };
-    const Pu20Rgb gradBot    = { 0xC4, 0xCB, 0xD6 };
-    const Pu20Rgb tileTopA   = { 0xDF, 0xE4, 0xEC };
-    const Pu20Rgb tileBotA   = { 0xCD, 0xD4, 0xE0 };
-    const Pu20Rgb tileTopB   = { 0xD4, 0xDB, 0xE5 };
-    const Pu20Rgb tileBotB   = { 0xC2, 0xCA, 0xD6 };
-    const Pu20Rgb bevelHi    = { 0xF2, 0xF5, 0xFA };
-    const Pu20Rgb bevelLo    = { 0xB2, 0xBA, 0xC6 };
-    const Pu20Rgb stripBlue  = { 0x4A, 0x7C, 0xE0 };
-    const Pu20Rgb stripLight = { 0x90, 0xB4, 0xF4 };
-    const int tile = 20;
-
-    uint32_t *tp = allocatePacket(chain, 1);
-    tp[0] = gp0_texpage(0, false, true);
-
-    /* Base vertical pearl-silver Gouraud gradient */
-    gQuad(chain, 0, 0, w, h, gradTop, gradTop, gradBot, gradBot, false);
-
-    /* Subtle alternating pearl squares blended vertically to keep the gradient depth */
-    for (int y = 0; y < h; y += tile) {
-        int th = (y + tile <= h) ? tile : (h - y);
-        int t = (h > 1) ? ((y * 255) / (h - 1)) : 0;
-        Pu20Rgb colA, colB;
-        pu20Blend(&tileTopA, &tileBotA, t, &colA);
-        pu20Blend(&tileTopB, &tileBotB, t, &colB);
-        int rowParity = (y / tile) & 1;
-        for (int x = 0; x < w; x += tile) {
-            int tw = (x + tile <= w) ? tile : (w - x);
-            int parity = ((x / tile) ^ rowParity) & 1;
-            fillRect(chain, x, y, tw, th, parity ? colA : colB);
+    {
+        const Pu20Rgb grout = { 74, 76, 72 };
+        const int tile = 20;
+        int cols = (w + tile - 1) / tile;
+        int tx, ty;
+        uint32_t *tp = allocatePacket(chain, 1);
+        tp[0] = gp0_texpage(0, false, true);
+        for (ty = 0; ty < h; ty += tile) {
+            for (tx = 0; tx < w; tx += tile) {
+                int col = tx / tile;
+                int tw = (tx + tile <= w) ? tile : (w - tx);
+                int th = (ty + tile <= h) ? tile : (h - ty);
+                Pu20Rgb base, hi, lo;
+                base.r = (uint8_t) (104 + (74 * col) / (cols - 1));
+                base.g = (uint8_t) (106 + (74 * col) / (cols - 1));
+                base.b = (uint8_t) (102 + (72 * col) / (cols - 1));
+                hi.r = (uint8_t) (((int) base.r * 118) / 100);
+                hi.g = (uint8_t) (((int) base.g * 118) / 100);
+                hi.b = (uint8_t) (((int) base.b * 118) / 100);
+                lo.r = (uint8_t) (((int) base.r * 78) / 100);
+                lo.g = (uint8_t) (((int) base.g * 78) / 100);
+                lo.b = (uint8_t) (((int) base.b * 78) / 100);
+                fillRect(chain, tx, ty, tw, th, base);
+                fillRect(chain, tx, ty, tw, 1, hi);
+                fillRect(chain, tx, ty, 1, th, hi);
+                if (th > 1) fillRect(chain, tx, ty + th - 1, tw, 1, lo);
+                if (tw > 1) fillRect(chain, tx + tw - 1, ty, 1, th, lo);
+            }
         }
-    }
-
-    /* Crisp 1px top/left light bevel and 1px bottom/right soft shadow */
-    for (int y = 0; y < h; y += tile) {
-        int th = (y + tile <= h) ? tile : (h - y);
-        fillRect(chain, 0, y, w, 1, bevelHi);
-        if (th > 1) fillRect(chain, 0, y + th - 1, w, 1, bevelLo);
-    }
-    for (int x = 0; x < w; x += tile) {
-        int tw = (x + tile <= w) ? tile : (w - x);
-        fillRect(chain, x, 0, 1, h, bevelHi);
-        if (tw > 1) fillRect(chain, x + tw - 1, 0, 1, h, bevelLo);
-    }
-
-    /* Subtle PSone cool royal-blue top & bottom chrome accent strips */
-    fillRect(chain, 0, 0, w, 2, stripBlue);
-    fillRect(chain, 0, 2, w, 1, stripLight);
-    if (h >= 3) {
-        fillRect(chain, 0, h - 3, w, 1, stripLight);
-        fillRect(chain, 0, h - 2, w, 2, stripBlue);
+        for (ty = tile; ty < h; ty += tile) {
+            fillRect(chain, 0, ty, w, 1, grout);
+        }
+        for (tx = tile; tx < w; tx += tile) {
+            fillRect(chain, tx, 0, 1, h, grout);
+        }
     }
 }
 

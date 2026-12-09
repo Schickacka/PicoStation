@@ -14,6 +14,8 @@
 #include "picoplayer.h"
 #include "pp_iso_scan.h"
 #include "pp_mdec.h"
+#include "pp_skin.h"
+#include "pp_viz.h"
 #include "pm_proto.h"
 
 #include <stddef.h>
@@ -22,6 +24,7 @@
 #include <string.h>
 
 #include "pu20_skin.h"
+#include "pm_lang.h"
 
 #include "controller.h"
 #include "file_manager.h"
@@ -52,14 +55,14 @@ extern volatile bool vblank;
 #define PP_GRID_ROWS      4
 #define PP_GRID_PAGE      (PP_GRID_COLS * PP_GRID_ROWS) /* 20 cells */
 
-#define PP_SCOPE_SAMPLES  256
+#define PP_SCOPE_SAMPLES  512
 #define PP_SPECTRUM_BANDS 24
 #define PP_KEYPAD_DIGITS  10
 
 #define PP_CD_FRAMES_PER_SEC 75u
 #define PP_CD_VOLUME         0x7FFFu
 
-#define PP_SCOPE_MODES    22
+#define PP_SCOPE_MODES    24  /* BIOS sgfx_pattern_count (0x18) */
 
 typedef enum {
     PP_FOCUS_GRID = 0,
@@ -154,6 +157,16 @@ static struct {
     bool     scopeTrails;
     uint32_t scopeFrame;
     uint32_t scopePhase;
+    uint16_t scopeParamA;   /* sgfx param_a 0x52FC (0x10..0x300, def 0x100) */
+    uint8_t  scopeParamB;   /* sgfx param_b 0x52F4 (0..8, capture divider) */
+    uint32_t scopeLevel;    /* sgfx level 0x52F8 (SQUARE += 0x400) */
+    uint16_t scopeFade;     /* sgfx fade var 0x800B60A4 (0xFF00 cleared) */
+    uint8_t  scopeFadeTimer;/* sgfx var 0x800B60A0 (key_circle = 0x23) */
+    uint8_t  scopeAuto;     /* sgfx auto flag 0x5320 */
+    int8_t   scopeAutoDir;  /* sgfx var 0x5314 */
+    uint8_t  scopeAutoTimer;/* sgfx var 0x5318 */
+    uint32_t scopeCapCnt;   /* sgfx frame counter 0x548C */
+    uint8_t  scopeHold;     /* TRIANGLE held (sgfx_set_hold) */
     int      turtleX;
     int      turtleY;
     uint8_t  turtleDir;
@@ -171,7 +184,11 @@ static struct {
 } s_pp;
 
 /* 16-bit PCM scratch for the capture buffers (fixed in BSS, never on stack). */
-static uint8_t s_captureBuf[1024] __attribute__((aligned(4)));
+static uint8_t s_captureBuf[2048] __attribute__((aligned(4)));
+static int16_t s_scopeRawL[512];
+static int16_t s_scopeRawR[512];
+static int32_t s_scopeProcL[512];
+static int32_t s_scopeProcR[512];
 static uint8_t s_probeBuf[2048] __attribute__((aligned(4)));
 static PpTrackMeta s_catalog[PP_MAX_TRACKS];
 static bool s_ppSdMounted = false;
@@ -196,7 +213,11 @@ static bool     s_prevWasVideoMode = false;
 #define PP_ART_RAW_BYTES   (PP_ART_PARTS * PP_ART_PART_BYTES)
 #define PP_ART_MAX_SLOTS   24
 
-static uint8_t    *s_artCache = NULL;
+/* Um slot por alocacao de 17 KB: o heap do PS1 e dominado pelo
+ * fileDataBuffer do menu (4096 x 258 B ~ 1,06 MB), entao um malloc unico
+ * de 406 KB (24 slots) falhava (erro de bancada c102, 2026-12-08). */
+static uint8_t    *s_artSlots[PP_ART_MAX_SLOTS];
+static uint8_t     s_artTmp[PP_ART_RAW_BYTES] __attribute__((aligned(4)));
 static uint8_t     s_artSlotCount = 0;
 static int8_t      s_trackArtSlot[PP_MAX_TRACKS];
 static int8_t      s_uploadedArtSlot = -1;
@@ -232,6 +253,9 @@ static struct {
     uint8_t  unmountChoice;
     bool     hadToast;
     uint16_t toastGen;
+    uint8_t  vuL;
+    uint8_t  vuR;
+    bool     videoMode;
     bool     cursorSaved;
     int16_t  cursorSaveX;
     int16_t  cursorSaveY;
@@ -249,9 +273,9 @@ static void ppVramBlit(DMAChain *chain, int srcX, int srcY, int dstX, int dstY, 
 }
 
 static void ppArtFree(void) {
-    if (s_artCache) {
-        free(s_artCache);
-        s_artCache = NULL;
+    for (uint8_t s = 0; s < s_artSlotCount; s++) {
+        free(s_artSlots[s]);
+        s_artSlots[s] = NULL;
     }
     s_artSlotCount = 0;
     s_uploadedArtSlot = -1;
@@ -263,13 +287,13 @@ static void ppArtFree(void) {
 static void ppEnsureArtUploaded(int catalogIdx) {
     int8_t slot = (catalogIdx >= 0 && catalogIdx < PP_MAX_TRACKS)
                       ? s_trackArtSlot[catalogIdx] : -1;
-    if (slot < 0 || !s_artCache || (uint8_t) slot >= s_artSlotCount) {
+    if (slot < 0 || (uint8_t) slot >= s_artSlotCount || !s_artSlots[slot]) {
         s_uploadedArtSlot = -1;
         return;
     }
     if (slot == s_uploadedArtSlot) return;
 
-    const uint8_t *raw = s_artCache + (size_t) slot * PP_ART_RAW_BYTES;
+    const uint8_t *raw = s_artSlots[slot];
     /* Set bit 15 (STP=1) on every CLUT entry so pure black (0x0000 -> 0x8000)
      * renders as crisp opaque black instead of GPU-transparent! */
     static uint16_t s_opaqueClut[256] __attribute__((aligned(4)));
@@ -342,20 +366,6 @@ static void ppCopyStr(char *dst, size_t dstSize, const char *src) {
         i++;
     }
     dst[i] = '\0';
-}
-
-static int ppFormatClut(uint8_t fmt) {
-    switch (fmt) {
-        case PP_FMT_MP3:  return PU20_CLUT_GREEN;
-        case PP_FMT_WAV:  return PU20_CLUT_INDIGO;
-        case PP_FMT_FLAC: return PU20_CLUT_PURPLE;
-        case PP_FMT_OGG:  return PU20_CLUT_YELLOW;
-        case PP_FMT_XA:   return PU20_CLUT_CYAN;
-        case PP_FMT_DIR:  return PU20_CLUT_GOLD;
-        case PP_FMT_STR:  return PU20_CLUT_CYAN;
-        case PP_FMT_CUE:  return PU20_CLUT_ORANGE;
-        default:          return PU20_CLUT_RED; /* CD-DA */
-    }
 }
 
 static const char *ppFormatTag(uint8_t fmt) {
@@ -753,6 +763,7 @@ static void ppResume(void) {
 
     s_pp.playing = true;
     s_pp.paused  = false;
+    ppToast("REPRODUZIR");
 }
 
 static void ppPause(void) {
@@ -761,6 +772,7 @@ static void ppPause(void) {
     if (ppCommand(CDROM_CMD_PAUSE, NULL, 0)) {
         ppWaitInt2(250);
         s_pp.paused = true;
+        ppToast("PAUSAR");
     }
 }
 
@@ -939,17 +951,23 @@ static void ppManualNext(int dir) {
         next = ppNextAudio(from, dir);
     }
 
-    if (next != 0) ppPlayTrack(next);
+    if (next != 0) {
+        ppToast((dir < 0) ? "ANTERIOR" : "PR\xD3" "XIMA");
+        ppPlayTrack(next);
+    }
 }
 
 static void ppSetTrack(uint8_t track) {
     if (s_pp.dataTrack[track]) return;
     if (s_pp.playing && !s_pp.paused && track == s_pp.curTrack) {
         ppPause();
+        ppToast("PAUSAR");
     } else if (track == s_pp.curTrack && s_pp.paused) {
         ppResume();
         ppSetSelection(track);
+        ppToast("REPRODUZIR");
     } else {
+        ppToast("REPRODUZIR");
         ppPlayTrack(track);
     }
 }
@@ -1099,115 +1117,55 @@ static int16_t ppSampleAt(const uint8_t *data, int index) {
                      ((uint16_t)data[offset + 1] << 8));
 }
 
-static void ppReadCapture(void) {
+/* BIOS sgfx capture (func_80045398 + framequeue gfx_capture_spu):
+ * the SPU capture window is 0x800 bytes: L half0/half1 + R half0/half1
+ * (256 samples each). Every frame the gain func recomputes processed
+ * int32 arrays: proc[i] = raw[i] * param_a >> 8 (var_5490 = 100 and the
+ * magic divide by 100 make the gain exactly param_a). A fresh DMA
+ * capture is requested only every divider[param_b] frames
+ * (func_80043BE4; table 1,2,4,6,12,15,20,30,60). */
+static void ppScopeCaptureStep(void) {
+    static const uint16_t kDiv[9] = { 1, 2, 4, 6, 12, 15, 20, 30, 60 };
+    int gain = (int) s_pp.scopeParamA;
+    int peakL = 0, peakR = 0;
+    int i;
+
+    if (gain < 0x10) gain = 0x10;
+    if (gain > 0x300) gain = 0x300;
+
     if (!s_pp.playing || s_pp.paused) {
-        for (int i = 0; i < PP_SCOPE_SAMPLES; i++) {
-            s_pp.scopeL[i] = 0;
-            s_pp.scopeR[i] = 0;
+        for (i = 0; i < 512; i++) {
+            s_scopeRawL[i] = 0; s_scopeRawR[i] = 0;
+            s_scopeProcL[i] = 0; s_scopeProcR[i] = 0;
         }
         s_pp.levelL = (uint8_t)(s_pp.levelL > 1 ? s_pp.levelL - 1 : 0);
         s_pp.levelR = (uint8_t)(s_pp.levelR > 1 ? s_pp.levelR - 1 : 0);
         return;
     }
 
-    /* SPU_STAT bit 11 (CAPTURE_BUF) tells which half the SPU is currently
-     * writing: read the OPPOSITE (completed) half to avoid waveform tearing. */
-    uint32_t half = (SPU_STAT & SPU_STAT_CAPTURE_BUF) ? 0x000u : 0x200u;
+    s_pp.scopeCapCnt++;
+    if ((s_pp.scopeCapCnt % kDiv[s_pp.scopeParamB <= 8u ? s_pp.scopeParamB : 8u]) == 0) {
+        download(0x0000u, s_captureBuf,        0x200, true); /* L half0 */
+        download(0x0200u, s_captureBuf + 0x200, 0x200, true); /* L half1 */
+        download(0x0400u, s_captureBuf + 0x400, 0x200, true); /* R half0 */
+        download(0x0600u, s_captureBuf + 0x600, 0x200, true); /* R half1 */
+        for (i = 0; i < 512; i++) {
+            s_scopeRawL[i] = ppSampleAt(s_captureBuf, i);
+            s_scopeRawR[i] = ppSampleAt(s_captureBuf + 0x400, i);
+        }
+    }
 
-    download(0x0000u + half, s_captureBuf, 0x200, true);
-    download(0x0400u + half, s_captureBuf + 0x200, 0x200, true);
-
-    int peakL = 0;
-    int peakR = 0;
-
-    /* Store all 256 stereo samples from the SPU capture window while measuring
-     * the peak over the whole window for reactive SoundScope modes. */
-    for (int i = 0; i < 256; i++) {
-        int16_t l = ppSampleAt(s_captureBuf, i);
-        int16_t r = ppSampleAt(s_captureBuf + 0x200, i);
-
-        int al = l < 0 ? -l : l;
-        int ar = r < 0 ? -r : r;
-
+    for (i = 0; i < 512; i++) {
+        int al, ar;
+        s_scopeProcL[i] = ((int32_t) s_scopeRawL[i] * gain) >> 8;
+        s_scopeProcR[i] = ((int32_t) s_scopeRawR[i] * gain) >> 8;
+        al = s_scopeRawL[i] < 0 ? -(int) s_scopeRawL[i] : s_scopeRawL[i];
+        ar = s_scopeRawR[i] < 0 ? -(int) s_scopeRawR[i] : s_scopeRawR[i];
         if (al > peakL) peakL = al;
         if (ar > peakR) peakR = ar;
-
-        s_pp.scopeL[i] = l;
-        s_pp.scopeR[i] = r;
     }
-
-    int levelL = peakL >> 11;
-    int levelR = peakR >> 11;
-
-    if (levelL > 15) levelL = 15;
-    if (levelR > 15) levelR = 15;
-
-    s_pp.levelL = (uint8_t)levelL;
-    s_pp.levelR = (uint8_t)levelR;
-}
-
-/* 24 distinct Goertzel coefficients: round(2 * cos(2*pi*k/128) * 4096) for
- * quasi-logarithmic bins k = 1..54 across 170 Hz .. 18.6 kHz (N=128 @ 22.05kHz). */
-static const int16_t kBandCoeff[PP_SPECTRUM_BANDS] = {
-    8182, 8153, 8103, 8034, 7945, 7837, 7710, 7564,
-    7327, 7054, 6749, 6411, 5957, 5457, 4916, 4337,
-    3618, 2855, 2057, 1235,  295, -650, -1978, -3270
-};
-
-static uint32_t ppISqrtU32(uint32_t n);
-
-static void ppComputeSpectrum(void) {
-    int mono[128];
-
-    for (int i = 0; i < 128; i++) {
-        mono[i] = ((int)s_pp.scopeL[i * 2] + (int)s_pp.scopeR[i * 2]) >> 5;
-    }
-
-    for (int b = 0; b < PP_SPECTRUM_BANDS; b++) {
-        int32_t s0 = 0, s1 = 0, s2 = 0;
-        int32_t coeff = kBandCoeff[b];
-
-        for (int i = 0; i < 128; i++) {
-            s0 = mono[i] + ((coeff * s1) >> 12) - s2;
-            s2 = s1;
-            s1 = s0;
-        }
-
-        /* Phase-independent Goertzel magnitude with pink-noise treble tilt
-         * so all 24 frequency bands dance vibrantly on real music! */
-        int32_t a1 = s1 >> 5;
-        int32_t a2 = s2 >> 5;
-        if (a1 > 18000) a1 = 18000; else if (a1 < -18000) a1 = -18000;
-        if (a2 > 18000) a2 = 18000; else if (a2 < -18000) a2 = -18000;
-        int32_t pwr = (a1 * a1) + (a2 * a2) - (((coeff * a1) >> 12) * a2);
-        if (pwr < 0) pwr = 0;
-        uint32_t mag = ppISqrtU32((uint32_t) pwr) >> 1;
-        mag = (mag * (16u + (uint32_t) b)) >> 4;
-
-        if (mag > 120u) mag = 120u;
-
-        uint8_t value = (uint8_t)mag;
-        uint8_t decay = (uint8_t) (s_pp.scopeSpeed >= 1 ? s_pp.scopeSpeed : 1);
-
-        if (value > s_pp.spectrum[b]) {
-            /* Faster attack when scopeSpeed is higher, smoother when lower */
-            int diff = (int) value - (int) s_pp.spectrum[b];
-            int step = (diff * (int) decay + 3) / 4;
-            if (step < 1) step = 1;
-            if (step > diff) step = diff;
-            s_pp.spectrum[b] = (uint8_t) (s_pp.spectrum[b] + step);
-        } else if (s_pp.spectrum[b] > 0) {
-            int fall = (decay + 1) / 2;
-            s_pp.spectrum[b] = (s_pp.spectrum[b] > fall)
-                                   ? (uint8_t) (s_pp.spectrum[b] - fall) : 0;
-        }
-
-        if (s_pp.spectrum[b] > s_pp.peak[b]) {
-            s_pp.peak[b] = s_pp.spectrum[b];
-        } else if (s_pp.peak[b] > 0) {
-            s_pp.peak[b]--;
-        }
-    }
+    s_pp.levelL = (uint8_t) (peakL >> 11 > 15 ? 15 : peakL >> 11);
+    s_pp.levelR = (uint8_t) (peakR >> 11 > 15 ? 15 : peakR >> 11);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1406,8 +1364,135 @@ static uint32_t ppDisplayFrames(void) {
     return value;
 }
 
+static void ppDrawPrataPanel(DMAChain *chain, int x, int y, int w, int h,
+                             bool active, const PpSkinPalette *sk) {
+    Pu20Rgb top = active ? sk->accentHi : sk->panelTop;
+    Pu20Rgb bot = active ? sk->accent   : sk->panelBot;
+    Pu20Rgb hi  = active ? sk->accentHi : sk->edgeHi;
+    Pu20Rgb lo  = active ? sk->accent   : sk->edgeLo;
+
+    pu20DrawGradientQuad(chain, x, y, x + w, y + h, top, top, bot, bot, false);
+    /* 2px anti-flicker bevel borders (no 1px horizontal rules in 480i) */
+    ppSolid(chain, x, y, w, 2, hi);
+    ppSolid(chain, x, y, 2, h, hi);
+    ppSolid(chain, x, y + h - 2, w, 2, lo);
+    ppSolid(chain, x + w - 2, y, 2, h, lo);
+}
+
+static void ppDrawTransportGlyph(DMAChain *chain, int icon, int cx, int cy,
+                                 bool large, Pu20Rgb col) {
+    switch (icon) {
+        case PU20_ICON_PLAY:
+            if (large) {
+                pu20DrawGradientTriangle(chain, cx - 10, cy - 9, col,
+                                         cx - 10, cy + 9, col,
+                                         cx + 15, cy, col, false);
+            } else {
+                pu20DrawGradientTriangle(chain, cx - 6, cy - 7, col,
+                                         cx - 6, cy + 7, col,
+                                         cx + 10, cy, col, false);
+            }
+            break;
+        case PU20_ICON_PAUSE:
+            ppSolid(chain, cx - 7, cy - 7, 5, 14, col);
+            ppSolid(chain, cx + 2, cy - 7, 5, 14, col);
+            break;
+        case PU20_ICON_STOP:
+            ppSolid(chain, cx - 6, cy - 6, 13, 13, col);
+            break;
+        case PU20_ICON_PREV:
+            ppSolid(chain, cx - 13, cy - 7, 3, 14, col);
+            pu20DrawGradientTriangle(chain, cx + 2, cy - 7, col,
+                                     cx + 2, cy + 7, col,
+                                     cx - 10, cy, col, false);
+            pu20DrawGradientTriangle(chain, cx + 12, cy - 7, col,
+                                     cx + 12, cy + 7, col,
+                                     cx + 1, cy, col, false);
+            break;
+        case PU20_ICON_NEXT:
+            ppSolid(chain, cx + 10, cy - 7, 3, 14, col);
+            pu20DrawGradientTriangle(chain, cx - 12, cy - 7, col,
+                                     cx - 12, cy + 7, col,
+                                     cx - 1, cy, col, false);
+            pu20DrawGradientTriangle(chain, cx - 2, cy - 7, col,
+                                     cx - 2, cy + 7, col,
+                                     cx + 10, cy, col, false);
+            break;
+        case PU20_ICON_FF:
+            pu20DrawGradientTriangle(chain, cx - 13, cy - 7, col,
+                                     cx - 13, cy + 7, col,
+                                     cx + 1, cy, col, false);
+            pu20DrawGradientTriangle(chain, cx, cy - 7, col,
+                                     cx, cy + 7, col,
+                                     cx + 13, cy, col, false);
+            break;
+        default: /* PU20_ICON_REW */
+            pu20DrawGradientTriangle(chain, cx + 13, cy - 7, col,
+                                     cx + 13, cy + 7, col,
+                                     cx - 1, cy, col, false);
+            pu20DrawGradientTriangle(chain, cx, cy - 7, col,
+                                     cx, cy + 7, col,
+                                     cx - 13, cy, col, false);
+            break;
+    }
+}
+
+static void ppDrawProgressBar(DMAChain *chain) {
+    const PpSkinPalette *sk = ppSkinCurrent();
+    int fillW = 0;
+
+    if (s_pp.playing || s_pp.paused) {
+        uint32_t len = ppTrackLength(s_pp.curTrack);
+        if (len > 0u) {
+            uint32_t w = (uint32_t)(((uint64_t)s_pp.posFrame * 248ull) / len);
+            if (w > 248u) w = 248u;
+            fillW = (int)w;
+        }
+    }
+
+    ppSolid(chain, 104, 144, 248, 2, sk->edgeLo);
+    ppSolid(chain, 104, 152, 248, 2, sk->edgeLo);
+    ppSolid(chain, 104, 146, 248, 6, sk->trackEmpty);
+    if (fillW > 0) {
+        ppSolid(chain, 104, 146, fillW, 6, sk->trackFill);
+    }
+}
+
+static void ppDrawVuHorizontal(DMAChain *chain) {
+    const PpSkinPalette *sk = ppSkinCurrent();
+    int lvlL = (int)s_pp.levelL;
+    int lvlR = (int)s_pp.levelR;
+
+    if (s_pp.videoMode) {
+        /* Video: nem o esboco — restaura o fundo limpo da faixa do VU
+         * (snapshot salvo no full draw, mesmo padrao do toast). */
+        ppVramBlit(chain, 246, 480, 92, 405, 260, 32);
+        return;
+    }
+
+    /* VU horizontal (reposicionado a pedido do usuario): 2 fileiras
+     * na faixa vazia logo abaixo dos botoes REPETIR/TEMPO (terminam em
+     * y402), longe do toast/hints (y296..321) e do splat SAIR (x396+).
+     * Segmentos 13x6 passo 15 a partir de x109; rotulos E/D (g_lang)
+     * a esquerda em x96 com o MEIO da letra alinhado ao meio da barra
+     * (glifo 13 px: desenha em barraY-3). Fileiras separadas em 18 px. */
+    for (int s = 0; s < 16; s++) {
+        int x = 109 + s * 15;
+        Pu20Rgb actCol = (s <= 9) ? sk->okGreen
+                                  : ((s <= 13) ? sk->warnAmber : sk->alertRed);
+        ppSolid(chain, x, 409, 13, 6, (s < lvlL) ? actCol : sk->trackEmpty);
+        ppSolid(chain, x, 427, 13, 6, (s < lvlR) ? actCol : sk->trackEmpty);
+    }
+    pu20DrawFontClean(chain, 0, 96, 409 - 3, g_lang->vuLeft, sk->ink);
+    pu20DrawFontClean(chain, 0, 96, 427 - 3, g_lang->vuRight, sk->ink);
+}
+
 static void ppDrawDisplay(DMAChain *chain, const TextureInfo *font) {
     (void) font;
+    const PpSkinPalette *sk = ppSkinCurrent();
+    bool prata     = ppSkinIsPrata();
+    Pu20Rgb txtCol = prata ? sk->ink : ppWhite;
+    Pu20Rgb subCol = prata ? sk->inkDim : ppWhite;
     uint32_t value = ppDisplayFrames();
     int seconds    = (int) ((value / PP_CD_FRAMES_PER_SEC) % 60u);
     int minutes    = (int) ((value / PP_CD_FRAMES_PER_SEC) / 60u);
@@ -1440,44 +1525,84 @@ static void ppDrawDisplay(DMAChain *chain, const TextureInfo *font) {
 
     bool hasAudio = ppHasAudioTracks();
 
-    /* Track sphere (128, 95) r=26 */
-    pu20DrawSphereClut(chain, 128, 95, 26, PU20_CLUT_INDIGO);
-    ppDrawDigits(chain, 128, 86, buffer);
-
-    /* Golden 3D minus sign: shown ONLY when counting remaining track or disc
-     * time (timeMode 1 or 2), hidden during positive elapsed time (timeMode 0). */
-    if (hasAudio && (s_pp.timeMode == 1 || s_pp.timeMode == 2)) {
-        pu20DrawSphereQuad(chain, 171, 91, 195, 97, PU20_CLUT_GOLD);
+    /* Track sphere (128, 95) r=26 or flat panel (102, 69, 52, 52) */
+    if (prata) {
+        ppDrawPrataPanel(chain, 102, 69, 52, 52, false, sk);
+        pu20DrawFont(chain, 1, 128 - pu20FontWidth(1, buffer) / 2, 86, buffer, txtCol);
+    } else {
+        pu20DrawSphereClut(chain, 128, 95, 26, PU20_CLUT_INDIGO);
+        ppDrawDigits(chain, 128, 86, buffer);
     }
 
-    /* Minutes sphere (225, 95) r=26 (blank when no audio disc, matching BIOS) */
-    pu20DrawSphereClut(chain, 225, 95, 26, PU20_CLUT_INDIGO);
+    /* Minus sign: shown ONLY when counting remaining track or disc time.
+     * Preto na Prata (o accent cinza sumia no painel claro). */
+    if (hasAudio && (s_pp.timeMode == 1 || s_pp.timeMode == 2)) {
+        if (prata) {
+            ppSolid(chain, 171, 91, 24, 6, sk->ink);
+        } else {
+            pu20DrawSphereQuad(chain, 171, 91, 195, 97, PU20_CLUT_GOLD);
+        }
+    }
+
+    /* Minutes sphere (225, 95) r=26 or flat panel (199, 69, 52, 52) */
+    if (prata) {
+        ppDrawPrataPanel(chain, 199, 69, 52, 52, false, sk);
+    } else {
+        pu20DrawSphereClut(chain, 225, 95, 26, PU20_CLUT_INDIGO);
+    }
     if (hasAudio) {
         buffer[0] = (char) ('0' + minutes / 10);
         buffer[1] = (char) ('0' + minutes % 10);
         buffer[2] = '\0';
-        ppDrawDigits(chain, 225, 86, (minutes < 10) ? buffer + 1 : buffer);
+        const char *mstr = (minutes < 10) ? buffer + 1 : buffer;
+        if (prata) {
+            pu20DrawFont(chain, 1, 225 - pu20FontWidth(1, mstr) / 2, 86, mstr, txtCol);
+        } else {
+            ppDrawDigits(chain, 225, 86, mstr);
+        }
     }
 
-    /* MIN small sphere overlapping bottom-left of Minutes sphere */
-    pu20DrawSphereClut(chain, 196, 122, 17, PU20_CLUT_INDIGO);
-    ppCenteredFont(chain, 0, 196, 117, "MIN");
+    /* MIN badge */
+    if (prata) {
+        ppDrawPrataPanel(chain, 179, 113, 34, 18, false, sk);
+        pu20DrawFont(chain, 0, 196 - pu20FontWidth(0, "MIN") / 2, 117, "MIN", subCol);
+    } else {
+        pu20DrawSphereClut(chain, 196, 122, 17, PU20_CLUT_INDIGO);
+        ppCenteredFont(chain, 0, 196, 117, "MIN");
+    }
 
-    /* Golden 3D dot between Minutes and Seconds (262, 115) r=6 */
-    pu20DrawSphereClut(chain, 262, 115, 6, PU20_CLUT_GOLD);
+    /* Separator dot between Minutes and Seconds */
+    if (prata) {
+        ppSolid(chain, 259, 112, 6, 6, sk->accent);
+    } else {
+        pu20DrawSphereClut(chain, 262, 115, 6, PU20_CLUT_GOLD);
+    }
 
-    /* Seconds sphere (300, 95) r=26 (blank when no audio disc, matching BIOS) */
-    pu20DrawSphereClut(chain, 300, 95, 26, PU20_CLUT_INDIGO);
+    /* Seconds sphere (300, 95) r=26 or flat panel (274, 69, 52, 52) */
+    if (prata) {
+        ppDrawPrataPanel(chain, 274, 69, 52, 52, false, sk);
+    } else {
+        pu20DrawSphereClut(chain, 300, 95, 26, PU20_CLUT_INDIGO);
+    }
     if (hasAudio) {
         buffer[0] = (char) ('0' + seconds / 10);
         buffer[1] = (char) ('0' + seconds % 10);
         buffer[2] = '\0';
-        ppDrawDigits(chain, 300, 86, buffer);
+        if (prata) {
+            pu20DrawFont(chain, 1, 300 - pu20FontWidth(1, buffer) / 2, 86, buffer, txtCol);
+        } else {
+            ppDrawDigits(chain, 300, 86, buffer);
+        }
     }
 
-    /* SEG small sphere overlapping bottom-right of Seconds sphere (pt-BR) */
-    pu20DrawSphereClut(chain, 328, 122, 17, PU20_CLUT_INDIGO);
-    ppCenteredFont(chain, 0, 328, 117, "SEG");
+    /* SEG badge */
+    if (prata) {
+        ppDrawPrataPanel(chain, 311, 113, 34, 18, false, sk);
+        pu20DrawFont(chain, 0, 328 - pu20FontWidth(0, "SEG") / 2, 117, "SEG", subCol);
+    } else {
+        pu20DrawSphereClut(chain, 328, 122, 17, PU20_CLUT_INDIGO);
+        ppCenteredFont(chain, 0, 328, 117, "SEG");
+    }
 }
 
 static void ppDrawTransportRow(DMAChain *chain) {
@@ -1493,14 +1618,28 @@ static void ppDrawTransportRow(DMAChain *chain) {
         PU20_ICON_REW,
         PU20_ICON_PREV
     };
+    const PpSkinPalette *sk = ppSkinCurrent();
+    bool prata = ppSkinIsPrata();
     int activeIdx = s_pp.playing ? (s_pp.paused ? 4 : 2) : 3;
 
     for (int i = 0; i < PP_TRANSPORT_COUNT; i++) {
-        int r = (i == activeIdx) ? 28 : 22;
-        pu20DrawSphereClut(chain, PP_TRANSPORT_X, kTransportY[i],
-                           r, kTransportClut[i]);
-        pu20DrawTransportIconScaled(chain, iconMap[i], PP_TRANSPORT_X,
-                                    kTransportY[i], i == activeIdx);
+        bool isAct = (i == activeIdx);
+        if (prata) {
+            int s = isAct ? 26 : 21;
+            ppDrawPrataPanel(chain, PP_TRANSPORT_X - s, kTransportY[i] - s,
+                             s * 2, s * 2, isAct, sk);
+            ppDrawTransportGlyph(chain, iconMap[i], PP_TRANSPORT_X,
+                                 kTransportY[i], isAct, isAct ? ppWhite : sk->ink);
+        } else {
+            int r = isAct ? 28 : 22;
+            /* Glifo PRETO sobre a esfera (como na BIOS): a tinta por
+             * familia (pico/4) lia-se cinza/suja sobre o gloss. */
+            pu20DrawSphereClut(chain, PP_TRANSPORT_X, kTransportY[i],
+                               r, kTransportClut[i]);
+            pu20DrawTransportIconScaled(chain, iconMap[i], PP_TRANSPORT_X,
+                                        kTransportY[i], isAct,
+                                        (Pu20Rgb){ 0, 0, 0 });
+        }
     }
     (void) kTransportR;
 }
@@ -1611,10 +1750,11 @@ static void ppDrawMenuBtnIcon(DMAChain *chain, const TextureInfo *font,
 
 static void ppDrawVideoHintsBar(DMAChain *chain, const TextureInfo *font) {
     if (s_pp.browserMode) return;
-    /* Hide bottom hints while music is actively playing (keep classic clean PU-20 look) */
-    if (!s_pp.videoMode && s_pp.playing) return;
+    /* MUDAR FONTE sempre visivel, independente do status do player
+     * (pedido do usuario — antes sumia durante a reproducao). */
 
-    Pu20Rgb hintCol = { 216, 224, 255 };
+    Pu20Rgb hintCol = ppSkinIsPrata() ? ppSkinCurrent()->inkDim
+                                      : (Pu20Rgb){ 216, 224, 255 };
 
     /* Left-aligned tightly under the info/PiP panel (x=109, y=291): [SELECT] TELA CHEIA */
     if (s_pp.videoMode) {
@@ -1627,16 +1767,14 @@ static void ppDrawVideoHintsBar(DMAChain *chain, const TextureInfo *font) {
         const char *lbl = "MUDAR FONTE";
         int lblW = pu20FontWidth(0, lbl);
         int tx   = 350 - lblW;
-        ppDrawMenuBtnIcon(chain, font, 72, 104, 10, 13, tx - 17, 291, 14, 18);
+        /* Meio do icone (18 px) alinhado ao meio do texto (13 px em y296):
+         * icone em y296 + (13-18)/2 = 293 (antes 291, desalinhado). */
+        ppDrawMenuBtnIcon(chain, font, 72, 104, 10, 13, tx - 17, 293, 14, 18);
         pu20DrawFontClean(chain, 0, tx, 296, lbl, hintCol);
     }
 }
 
-static void ppDrawGrid(DMAChain *chain, const TextureInfo *font) {
-    /* Evolved PU-20 right-hand panel: scrollable SD:/PicoPlayer/ song list
-     * with 3D Phong spheres ahead of every song name (coloured by format,
-     * dynamic full/small sphere size matching PU-20 BIOS semantics) plus
-     * compact format badges (MP3/WAV/FLC/OGG/XA/CDA) and the page sphere. */
+static void ppDrawGridRow(DMAChain *chain, int row, bool partial) {
     const int listX     = 364;
     const int listW     = 262;
     const int listY0    = 106;
@@ -1648,15 +1786,199 @@ static void ppDrawGrid(DMAChain *chain, const TextureInfo *font) {
     const int durW      = 68;
     const int durX      = badgeX - durW - 4; /* 510..578 */
     const int titleMaxX = s_pp.videoMode ? (durX - 6) : 576;
+    const PpSkinPalette *sk = ppSkinCurrent();
+    bool prata          = ppSkinIsPrata();
+    bool hasAudio       = (s_pp.catalogCount > 0);
+
+    int rowY = listY0 + row * rowH;
+    int cy   = rowY + 12;
+    int idx  = (int) s_pp.listScroll + row;
+
+    if (partial) {
+        /* Redescentio parcial (marquee): limpa so esta fileira — cadeia
+         * curta p/ caber no VBlank (sem flicker). A limpeza nao passa do
+         * risco inferior (y325): na ultima fileira ela apagava o
+         * delimitador e o fundo vazava por baixo dele. */
+        int clearH = rowH;
+        if (rowY + clearH > 325) clearH = 325 - rowY;
+        if (clearH > 0) {
+            if (prata) {
+                /* Fatia do gradiente do painel na altura absoluta da fileira. */
+                int tNum = (rowY + clearH / 2) - 102;
+                Pu20Rgb cc;
+                if (tNum < 0) tNum = 0;
+                if (tNum > 224) tNum = 224;
+                cc.r = (uint8_t) ((int) sk->panelTop.r +
+                    ((int) sk->panelBot.r - (int) sk->panelTop.r) * tNum / 224);
+                cc.g = (uint8_t) ((int) sk->panelTop.g +
+                    ((int) sk->panelBot.g - (int) sk->panelTop.g) * tNum / 224);
+                cc.b = (uint8_t) ((int) sk->panelTop.b +
+                    ((int) sk->panelBot.b - (int) sk->panelTop.b) * tNum / 224);
+                ppSolid(chain, 361, rowY, 266, clearH, cc);
+            } else {
+                ppSolid(chain, 361, rowY, 266, clearH, (Pu20Rgb){ 10, 14, 52 });
+            }
+        }
+        if (rowY + rowH > 325) {
+            if (prata) {
+                ppSolid(chain, 360, 324, 268, 2, sk->edgeLo);
+            } else {
+                ppSolid(chain, 360, 325, 268, 1, (Pu20Rgb){ 65, 65, 139 });
+            }
+        }
+    }
+
+    if (!hasAudio || idx >= (int) s_pp.catalogCount) {
+        if (prata) {
+            ppSolid(chain, sphereCx - 3, cy - 3, 6, 6, sk->edgeLo);
+        } else {
+            pu20DrawSphereClut(chain, sphereCx, cy, 4, ppTrackClut(row + 1));
+        }
+        return;
+    }
+
+    const PpTrackMeta *m = &s_catalog[idx];
+    bool focused   = (s_pp.focus == PP_FOCUS_GRID && (int) s_pp.listCursor == idx);
+    bool isCurrent = (!s_pp.browserMode && m->trackNum == s_pp.curTrack);
+    bool isPlaying = (isCurrent && s_pp.playing && !s_pp.paused);
+    /* Browser (.cue/voltar): sem bolinha numerada — so ponteiro e o
+     * destaque da fileira (pedido do usuario; "voltar" nao e numero). */
+    bool bigBall   = !s_pp.browserMode &&
+                     (isCurrent || focused ||
+                      (!s_pp.videoMode && ppTrackHasBigSphere(m->trackNum)) ||
+                      (s_pp.videoMode && idx < s_videoCount));
+    /* Cor da bolinha = bolinha menor do slot (ppTrackClut por fileira),
+     * nao a cor por formato (vermelho fixo no CD-DA). Pedido do usuario. */
+    int  clut      = ppTrackClut(row + 1);
+    Pu20Rgb rowBg  = prata ? sk->accent : (Pu20Rgb){ 65, 65, 139 };
+    Pu20Rgb bdgCol = prata ? (focused ? sk->accentHi : (isCurrent ? sk->accent : sk->trackEmpty))
+                           : (isCurrent ? (Pu20Rgb){ 88, 92, 190 }
+                                        : (Pu20Rgb){ 56, 58, 128 });
+    Pu20Rgb bdgTxt = prata ? ((focused || !isCurrent) ? sk->ink : ppWhite) : ppWhite;
+    const char *tag = ppFormatTag(m->format);
+
+    if (focused) {
+        if (prata) {
+            ppSolid(chain, listX, rowY, listW, 24, rowBg);
+        } else {
+            pu20DrawSemiRect(chain, listX, rowY, listW, 24, rowBg);
+        }
+    }
+
+    /* Sphere/disc ahead of the track name (full r=11 or small dot r=4) */
+    if (bigBall) {
+        char num[3];
+        int showNum = idx + 1;
+        if (s_pp.program) {
+            int qpos = ppProgramPos(m->trackNum);
+            if (qpos > 0) showNum = qpos;
+        }
+        Pu20Rgb discTxt = ppWhite;
+        if (prata) {
+            ppDrawPrataPanel(chain, sphereCx - 11, cy - 10, 22, 20, isCurrent, sk);
+            if (!isCurrent) discTxt = sk->ink;
+        } else {
+            /* Esfera da grade no tamanho anterior (r11) — r20 ficou
+             * grande demais (pedido do usuario, 2026-12-08). */
+            pu20DrawSphereClut(chain, sphereCx, cy, 11, clut);
+        }
+        if (isPlaying) {
+            pu20DrawFont(chain, 0, sphereCx + 1 - pu20FontWidth(0, ">") / 2, cy - 5, ">", discTxt);
+        } else if (showNum >= 10) {
+            num[0] = (char) ('0' + (showNum / 10));
+            num[1] = (char) ('0' + (showNum % 10));
+            num[2] = '\0';
+            pu20DrawFont(chain, 0, sphereCx - pu20FontWidth(0, num) / 2, cy - 5, num, discTxt);
+        } else {
+            num[0] = (char) ('0' + showNum);
+            num[1] = '\0';
+            pu20DrawFont(chain, 0, sphereCx - pu20FontWidth(0, num) / 2, cy - 5, num, discTxt);
+        }
+    } else {
+        if (prata) {
+            ppSolid(chain, sphereCx - 3, cy - 3, 6, 6, sk->edgeLo);
+        } else {
+            /* Esfera pequena da grade = r4 (tamanho anterior). */
+            pu20DrawSphereClut(chain, sphereCx, cy, 4, clut);
+        }
+    }
+
+    /* Track title / ID3 tag (with gentle horizontal marquee on focused row) */
+    {
+        const char *txt = m->title;
+        int len = (int) strlen(txt);
+        int fullW = pu20FontWidth(0, txt);
+        int availW = titleMaxX - titleX;
+        Pu20Rgb titleCol = prata ? (focused ? ppWhite : sk->ink)
+                                 : (isCurrent ? (Pu20Rgb){ 255, 244, 160 } : ppWhite);
+
+        /* Quick BIOS-style fade-to-black -> back-to-white click pulse on
+         * the song name (10 frames total: 10..6 darkens, 5..1 restores). */
+        if (s_pp.trackClickTimer > 0 && s_pp.trackClickIdx == idx) {
+            int t = (int) s_pp.trackClickTimer;
+            int factor = (t > 5) ? ((t - 5) * 255) / 5
+                                 : ((5 - t) * 255) / 5;
+            titleCol.r = (uint8_t) (((int) titleCol.r * factor) / 255);
+            titleCol.g = (uint8_t) (((int) titleCol.g * factor) / 255);
+            titleCol.b = (uint8_t) (((int) titleCol.b * factor) / 255);
+        }
+
+        if (focused && fullW > availW && len > 12) {
+            int step = (int) ((s_pp.frame / 14u) % (uint32_t) (len + 4));
+            if (step > 3 && step < len - 6) {
+                txt += (step - 3);
+            }
+        }
+        pu20DrawFontClippedClean(chain, 0, titleX, rowY + 7, titleMaxX,
+                                 txt, titleCol);
+    }
+
+    /* Compact right-aligned badges:
+     *   Video mode: | HH:MM:SS | EXT | (real file extension: STR / FMV / MOV ...)
+     *   Music/Browser: | EXT | (MP3 / WAV / CUE / DIR / CDA) */
+    if (s_pp.videoMode && idx < s_videoCount) {
+        char durStr[10];
+        char extTag[6];
+        uint32_t durSec = (s_videos[idx].sectors + 75u) / 150u;
+        ppFormatHms(durStr, durSec);
+        ppExtractExtTag(extTag, sizeof(extTag), s_videos[idx].name, "STR");
+
+        Pu20Rgb durCol = prata ? (focused ? sk->accentHi : sk->trackEmpty)
+                               : (isCurrent ? (Pu20Rgb){ 70, 74, 160 }
+                                            : (Pu20Rgb){ 38, 42, 104 });
+        Pu20Rgb durTxt = prata ? sk->ink : (Pu20Rgb){ 196, 232, 255 };
+        ppSolid(chain, durX, rowY + 4, durW, 16, durCol);
+        pu20DrawFontClean(chain, 0, durX + (durW - pu20FontWidth(0, durStr)) / 2,
+                          rowY + 6, durStr, durTxt);
+
+        ppSolid(chain, badgeX, rowY + 4, badgeW, 16, bdgCol);
+        pu20DrawFontClean(chain, 0, badgeX + (badgeW - pu20FontWidth(0, extTag)) / 2,
+                          rowY + 6, extTag, bdgTxt);
+    } else {
+        ppSolid(chain, badgeX, rowY + 4, badgeW, 16, bdgCol);
+        pu20DrawFontClean(chain, 0, badgeX + (badgeW - pu20FontWidth(0, tag)) / 2,
+                          rowY + 6, tag, bdgTxt);
+    }
+}
+
+
+static void ppDrawGrid(DMAChain *chain, const TextureInfo *font) {
+    /* Evolved PU-20 right-hand panel: scrollable SD:/PicoPlayer/ song list
+     * with 3D Phong spheres ahead of every song name (coloured by format,
+     * dynamic full/small sphere size matching PU-20 BIOS semantics) plus
+     * compact format badges (MP3/WAV/FLC/OGG/XA/CDA) and the page sphere. */
+    const PpSkinPalette *sk = ppSkinCurrent();
+    bool prata          = ppSkinIsPrata();
     bool hasAudio       = (s_pp.catalogCount > 0);
 
     (void) font;
     (void) ppDrawTrackBall;
 
-    /* Self-contained dark PU-20 panel for the 8-track list so scrolling/cursor
-     * updates redraw ONLY this 268x224 box (< 0.4 ms, inside VBlank!) without
-     * ever touching the outer concentric rings! */
-    {
+    /* Self-contained dark PU-20 or Studio Prata panel for the 8-track list so
+     * scrolling/cursor updates redraw ONLY this 268x224 box (< 0.4 ms, inside VBlank!) */
+    if (prata) {
+        ppDrawPrataPanel(chain, 360, 102, 268, 224, false, sk);
+    } else {
         Pu20Rgb boxBg  = { 10, 14, 52 };
         Pu20Rgb boxBrd = { 65, 65, 139 };
         ppSolid(chain, 360, 102, 268, 224, boxBg);
@@ -1667,114 +1989,10 @@ static void ppDrawGrid(DMAChain *chain, const TextureInfo *font) {
     }
 
     for (int row = 0; row < PP_LIST_VISIBLE; row++) {
-        int rowY = listY0 + row * rowH;
-        int cy   = rowY + 12;
-        int idx  = (int) s_pp.listScroll + row;
-
-        if (!hasAudio || idx >= (int) s_pp.catalogCount) {
-            /* Authentic PU-20 empty slot dot (r=4) */
-            pu20DrawSphereClut(chain, sphereCx, cy, 4, ppTrackClut(row + 1));
-            continue;
-        }
-
-        const PpTrackMeta *m = &s_catalog[idx];
-        bool focused   = (s_pp.focus == PP_FOCUS_GRID && (int) s_pp.listCursor == idx);
-        bool isCurrent = (!s_pp.browserMode && m->trackNum == s_pp.curTrack);
-        bool isPlaying = (isCurrent && s_pp.playing && !s_pp.paused);
-        bool bigBall   = isCurrent || focused || (!s_pp.browserMode && !s_pp.videoMode && ppTrackHasBigSphere(m->trackNum));
-        int  clut      = ppFormatClut(m->format);
-        Pu20Rgb rowBg  = { 65, 65, 139 };
-        Pu20Rgb bdgCol = isCurrent ? (Pu20Rgb){ 88, 92, 190 }
-                                   : (Pu20Rgb){ 56, 58, 128 };
-        const char *tag = ppFormatTag(m->format);
-
-        if (focused) {
-            pu20DrawSemiRect(chain, listX, rowY, listW, 24, rowBg);
-        }
-
-        /* 3D Phong sphere ahead of the track name (full r=11 or small dot r=4) */
-        if (bigBall) {
-            char num[3];
-            int showNum = idx + 1;
-            if (s_pp.program) {
-                int qpos = ppProgramPos(m->trackNum);
-                if (qpos > 0) showNum = qpos;
-            }
-            pu20DrawSphereClut(chain, sphereCx, cy, 11, clut);
-            if (isPlaying) {
-                ppCenteredFont(chain, 0, sphereCx + 1, cy - 5, ">");
-            } else if (showNum >= 10) {
-                num[0] = (char) ('0' + (showNum / 10));
-                num[1] = (char) ('0' + (showNum % 10));
-                num[2] = '\0';
-                ppCenteredFont(chain, 0, sphereCx, cy - 5, num);
-            } else {
-                num[0] = (char) ('0' + showNum);
-                num[1] = '\0';
-                ppCenteredFont(chain, 0, sphereCx, cy - 5, num);
-            }
-        } else {
-            pu20DrawSphereClut(chain, sphereCx, cy, 4, clut);
-        }
-
-        /* Track title / ID3 tag (with gentle horizontal marquee on focused row) */
-        {
-            const char *txt = m->title;
-            int len = (int) strlen(txt);
-            int fullW = pu20FontWidth(0, txt);
-            int availW = titleMaxX - titleX;
-            Pu20Rgb titleCol = isCurrent ? (Pu20Rgb){ 255, 244, 160 } : ppWhite;
-
-            /* Quick BIOS-style fade-to-black -> back-to-white click pulse on
-             * the song name (10 frames total: 10..6 darkens, 5..1 restores). */
-            if (s_pp.trackClickTimer > 0 && s_pp.trackClickIdx == idx) {
-                int t = (int) s_pp.trackClickTimer;
-                int factor = (t > 5) ? ((t - 5) * 255) / 5
-                                     : ((5 - t) * 255) / 5;
-                titleCol.r = (uint8_t) (((int) titleCol.r * factor) / 255);
-                titleCol.g = (uint8_t) (((int) titleCol.g * factor) / 255);
-                titleCol.b = (uint8_t) (((int) titleCol.b * factor) / 255);
-            }
-
-            if (focused && fullW > availW && len > 12) {
-                int step = (int) ((s_pp.frame / 14u) % (uint32_t) (len + 4));
-                if (step > 3 && step < len - 6) {
-                    txt += (step - 3);
-                }
-            }
-            pu20DrawFontClippedClean(chain, 0, titleX, rowY + 7, titleMaxX,
-                                     txt, titleCol);
-        }
-
-        /* Compact right-aligned badges:
-         *   Video mode: | HH:MM:SS | EXT | (real file extension: STR / FMV / MOV ...)
-         *   Music/Browser: | EXT | (MP3 / WAV / CUE / DIR / CDA) */
-        if (s_pp.videoMode && idx < s_videoCount) {
-            char durStr[10];
-            char extTag[6];
-            uint32_t durSec = (s_videos[idx].sectors + 75u) / 150u;
-            ppFormatHms(durStr, durSec);
-            ppExtractExtTag(extTag, sizeof(extTag), s_videos[idx].name, "STR");
-
-            Pu20Rgb durCol = isCurrent ? (Pu20Rgb){ 70, 74, 160 }
-                                       : (Pu20Rgb){ 38, 42, 104 };
-            ppSolid(chain, durX, rowY + 4, durW, 16, durCol);
-            pu20DrawFontClean(chain, 0, durX + (durW - pu20FontWidth(0, durStr)) / 2,
-                              rowY + 6, durStr, (Pu20Rgb){ 196, 232, 255 });
-
-            ppSolid(chain, badgeX, rowY + 4, badgeW, 16, bdgCol);
-            pu20DrawFontClean(chain, 0, badgeX + (badgeW - pu20FontWidth(0, extTag)) / 2,
-                              rowY + 6, extTag, ppWhite);
-        } else {
-            ppSolid(chain, badgeX, rowY + 4, badgeW, 16, bdgCol);
-            pu20DrawFontClean(chain, 0, badgeX + (badgeW - pu20FontWidth(0, tag)) / 2,
-                              rowY + 6, tag, ppWhite);
-        }
+        ppDrawGridRow(chain, row, false);
     }
 
-    /* List footer: classic PU-20 bottom-right indigo sphere showing current
-     * page (e.g. "1/3"), blank when folder is empty. Keep SELECT Easter egg
-     * hidden just like the original PS1 BIOS! */
+    /* List footer: bottom-right sphere/disc showing current page (e.g. "1/3") */
     if (hasAudio) {
         int totalPages = ((int) s_pp.catalogCount + PP_LIST_VISIBLE - 1) / PP_LIST_VISIBLE;
         int curPage    = ((int) s_pp.listScroll / PP_LIST_VISIBLE) + 1;
@@ -1789,10 +2007,19 @@ static void ppDrawGrid(DMAChain *chain, const TextureInfo *font) {
         pgStr[p++] = (char) ('0' + (totalPages % 10));
         pgStr[p] = '\0';
 
-        pu20DrawSphereClut(chain, 594, 344, 21, PU20_CLUT_INDIGO);
-        ppCenteredFont(chain, 0, 594, 338, pgStr);
+        if (prata) {
+            ppDrawPrataPanel(chain, 572, 326, 44, 36, false, sk);
+            pu20DrawFont(chain, 0, 594 - pu20FontWidth(0, pgStr) / 2, 338, pgStr, sk->ink);
+        } else {
+            pu20DrawSphereClut(chain, 594, 344, 21, PU20_CLUT_INDIGO);
+            ppCenteredFont(chain, 0, 594, 338, pgStr);
+        }
     } else {
-        pu20DrawSphereClut(chain, 594, 344, 21, PU20_CLUT_INDIGO);
+        if (prata) {
+            ppDrawPrataPanel(chain, 572, 326, 44, 36, false, sk);
+        } else {
+            pu20DrawSphereClut(chain, 594, 344, 21, PU20_CLUT_INDIGO);
+        }
     }
 }
 
@@ -1803,6 +2030,8 @@ static void ppDrawKeypad(DMAChain *chain, const TextureInfo *font) {
         PU20_CLUT_GREEN, PU20_CLUT_GOLD, PU20_CLUT_GOLD, PU20_CLUT_YELLOW,
         PU20_CLUT_GREEN, PU20_CLUT_GREEN
     };
+    const PpSkinPalette *sk = ppSkinCurrent();
+    bool prata = ppSkinIsPrata();
 
     for (int i = 0; i < PP_KEYPAD_DIGITS; i++) {
         int col = i % 5;
@@ -1814,8 +2043,13 @@ static void ppDrawKeypad(DMAChain *chain, const TextureInfo *font) {
         num[0] = (char) ('0' + layout[i]);
         num[1] = '\0';
 
-        pu20DrawSphereClut(chain, x, y, PP_GRID_R, keyClut[i]);
-        ppDrawDigits(chain, x, y - 9, num);
+        if (prata) {
+            ppDrawPrataPanel(chain, x - 19, y - 19, 38, 38, false, sk);
+            pu20DrawFont(chain, 1, x - pu20FontWidth(1, num) / 2, y - 9, num, sk->ink);
+        } else {
+            pu20DrawSphereClut(chain, x, y, PP_GRID_R, keyClut[i]);
+            ppDrawDigits(chain, x, y - 9, num);
+        }
     }
 
     /* Show subtle status indicators for tracks >20 present on disc (up to 99). */
@@ -1825,12 +2059,21 @@ static void ppDrawKeypad(DMAChain *chain, const TextureInfo *font) {
         int y = 230 + (i / 5) * 48;
 
         if (track > (int) s_pp.lastTrack) break;
-        pu20DrawSphereClut(chain, x, y, 6, ppTrackClut(track));
+        if (prata) {
+            ppSolid(chain, x - 5, y - 5, 10, 10, sk->accent);
+        } else {
+            pu20DrawSphereClut(chain, x, y, 6, ppTrackClut(track));
+        }
     }
 
     /* Active >20 badge */
-    pu20DrawSphereClut(chain, 594, 332, 24, PU20_CLUT_PURPLE);
-    ppCenteredFont(chain, 1, 594, 323, ">20");
+    if (prata) {
+        ppDrawPrataPanel(chain, 570, 312, 48, 40, true, sk);
+        ppCenteredFont(chain, 1, 594, 323, ">20");
+    } else {
+        pu20DrawSphereClut(chain, 594, 332, 24, PU20_CLUT_PURPLE);
+        ppCenteredFont(chain, 1, 594, 323, ">20");
+    }
 
     (void) font;
 }
@@ -1841,13 +2084,15 @@ static void ppDrawMenu(DMAChain *chain, const TextureInfo *font) {
         int x, y, w, h;
         const char *label;
     } menu[PP_MENU_COUNT] = {
-        { 108, 330, 96, 24, "CONTINUAR" },
-        { 224, 330, 96, 24, "ALEAT\xD3RIO" },
-        { 340, 330, 96, 24, "PROGRAMAR" },
-        { 108, 390, 96, 24, "REPETIR"   },
-        { 224, 390, 96, 24, "TEMPO"     },
+        { 105, 330, 102, 32, "CONTINUAR" },
+        { 221, 330, 102, 32, "ALEAT\xD3RIO" },
+        { 337, 330, 102, 32, "PROGRAMAR" },
+        { 105, 370, 102, 32, "REPETIR"   },
+        { 221, 370, 102, 32, "TEMPO"     },
         {   0,   0,  0,  0, NULL        }
     };
+    const PpSkinPalette *sk = ppSkinCurrent();
+    bool prata = ppSkinIsPrata();
 
     for (int i = 0; i < PP_MENU_COUNT; i++) {
         bool active  = false;
@@ -1857,31 +2102,46 @@ static void ppDrawMenu(DMAChain *chain, const TextureInfo *font) {
         if (i == PP_MENU_REPEAT)  active = (s_pp.repeatMode != PP_REPEAT_OFF);
 
         if (i == PP_MENU_EXIT) {
-            pu20DrawSplat(chain, 480, 410, 214, 58, 0);
+            if (prata) {
+                ppDrawPrataPanel(chain, 396, 388, 168, 42, true, sk);
+            } else {
+                pu20DrawSplat(chain, 480, 410, 214, 58, 0);
+            }
             pu20DrawFont(chain, 1, 480 - pu20FontWidth(1, "SAIR") / 2, 401,
                          "SAIR", ppWhite);
             continue;
         }
 
         {
-            Pu20Rgb txtCol = ppWhite;
+            Pu20Rgb txtCol = (prata && !active) ? sk->ink : ppWhite;
             if (s_pp.menuClickTimer > 0 && s_pp.menuClickIdx == i) {
-                uint8_t v = (uint8_t) (255 - ((int) s_pp.menuClickTimer * 255) / 10);
-                txtCol = (Pu20Rgb){ v, v, v };
+                int factor = 255 - ((int) s_pp.menuClickTimer * 255) / 10;
+                txtCol.r = (uint8_t) (((int) txtCol.r * factor) / 255);
+                txtCol.g = (uint8_t) (((int) txtCol.g * factor) / 255);
+                txtCol.b = (uint8_t) (((int) txtCol.b * factor) / 255);
             }
-            pu20DrawShellButton(chain, menu[i].x, menu[i].y, menu[i].w, menu[i].h,
-                                active);
+            if (prata) {
+                /* Mesmo retangulo nos 5 botoes: o estado ativo nao muda
+                 * o tamanho/cor nesta fileira (antes REPETIR parecia
+                 * maior por estar ativo). */
+                ppDrawPrataPanel(chain, menu[i].x, menu[i].y, menu[i].w, menu[i].h,
+                                 false, sk);
+            } else {
+                pu20DrawShellButton(chain, menu[i].x, menu[i].y, menu[i].w, menu[i].h,
+                                    false);
+            }
+            /* Texto centralizado H+V no botao (glifo 13 px em 26 px). */
             pu20DrawFont(chain, 0,
                          menu[i].x + (menu[i].w - pu20FontWidth(0, menu[i].label)) / 2,
-                         menu[i].y + 7, menu[i].label, txtCol);
+                         menu[i].y + (menu[i].h - 13) / 2, menu[i].label, txtCol);
         }
     }
 }
 
 static void ppGetCursorPos(int *outX, int *outY, bool *outVisible) {
     static const struct { int x, y, w; } kMenuPos[PP_MENU_COUNT] = {
-        { 108, 330, 96 }, { 224, 330, 96 }, { 340, 330, 96 },
-        { 108, 390, 96 }, { 224, 390, 96 }, { 479, 396,  0 }
+        { 105, 330, 102 }, { 221, 330, 102 }, { 337, 330, 102 },
+        { 105, 370, 102 }, { 221, 370, 102 }, { 479, 396,  0 }
     };
     *outVisible = false;
     if (s_pp.exitFade > 0) return;
@@ -1911,7 +2171,7 @@ static void ppGetCursorPos(int *outX, int *outY, bool *outVisible) {
             *outY = 412;
         } else {
             *outX = kMenuPos[idx].x + kMenuPos[idx].w / 2 + 5;
-            *outY = kMenuPos[idx].y + 16;
+            *outY = kMenuPos[idx].y + 20;
         }
         *outVisible = true;
     }
@@ -1997,8 +2257,10 @@ static void ppDrawMarqueeText(DMAChain *chain, int x, int y, int maxX,
 }
 
 static void ppDrawAlbumArtQuad(DMAChain *chain, int x, int y, int size) {
-    /* Solid black backing + crisp 1px PU-20 indigo frame */
-    ppSolid(chain, x - 1, y - 1, size + 2, size + 2, (Pu20Rgb){ 108, 120, 210 });
+    /* Solid black backing + crisp PU-20 indigo or Studio Prata frame */
+    Pu20Rgb frm = ppSkinIsPrata() ? ppSkinCurrent()->edgeLo
+                                  : (Pu20Rgb){ 108, 120, 210 };
+    ppSolid(chain, x - 1, y - 1, size + 2, size + 2, frm);
     ppSolid(chain, x, y, size, size, (Pu20Rgb){ 0, 0, 0 });
 
     uint32_t *p = allocatePacket(chain, 9);
@@ -2036,33 +2298,36 @@ static void ppFormatUint(char *out, uint32_t v) {
 
 static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
     (void) font;
-    /* Authentic PU-20 info frame: crisp 2px border in RGB(65, 65, 139) at
-     * (109, 159, 242, 130). Hosts:
-     *   - SD Music mode: SD:/PicoPlayer/ + Album Art + scrolling ID3 tags
-     *   - Game Video mode: live MDEC PiP video (111,161,238,126) while playing,
-     *     or movie metadata + shortcuts when stopped
-     *   - SD Media Browser mode: instructions for choosing a game .cue or SD Music */
-    Pu20Rgb border   = { 65, 65, 139 };
-    Pu20Rgb colPath  = { 184, 196, 255 };
-    Pu20Rgb colArt   = { 156, 232, 255 };
-    Pu20Rgb colAlb   = { 196, 200, 244 };
-    Pu20Rgb colSpec  = { 255, 220,  96 };
+    /* Authentic PU-20 info frame: crisp 2px border at (109, 159, 242, 130).
+     * Hosts SD Music, Game Video MDEC PiP, or SD Media Browser. */
+    const PpSkinPalette *sk = ppSkinCurrent();
+    bool prata       = ppSkinIsPrata();
+    Pu20Rgb border   = prata ? sk->edgeLo : (Pu20Rgb){ 65, 65, 139 };
+    Pu20Rgb colPath  = prata ? sk->inkDim : (Pu20Rgb){ 184, 196, 255 };
+    Pu20Rgb colArt   = prata ? sk->ink    : (Pu20Rgb){ 156, 232, 255 };
+    Pu20Rgb colAlb   = prata ? sk->inkDim : (Pu20Rgb){ 196, 200, 244 };
+    Pu20Rgb colSpec  = prata ? sk->ink    : (Pu20Rgb){ 255, 220,  96 };
+    Pu20Rgb txtMain  = prata ? sk->ink    : ppWhite;
     const char *modeLabel = "CONTINUAR";
     bool hasArt = false;
 
     /* Mode 0: Unmount image confirmation dialog (triggered by TRIANGLE in Video mode) */
     if (s_pp.unmountConfirm) {
-        Pu20Rgb gold = { 255, 220, 96 };
-        ppSolid(chain, 109, 159, 242, 2, gold);
-        ppSolid(chain, 109, 287, 242, 2, gold);
-        ppSolid(chain, 109, 159, 2, 130, gold);
-        ppSolid(chain, 349, 159, 2, 130, gold);
-        ppSolid(chain, 111, 161, 238, 126, (Pu20Rgb){ 14, 18, 62 });
+        Pu20Rgb hdrCol = prata ? sk->ink : (Pu20Rgb){ 255, 220, 96 };
+        if (prata) {
+            ppDrawPrataPanel(chain, 109, 159, 242, 130, false, sk);
+        } else {
+            ppSolid(chain, 109, 159, 242, 2, hdrCol);
+            ppSolid(chain, 109, 287, 242, 2, hdrCol);
+            ppSolid(chain, 109, 159, 2, 130, hdrCol);
+            ppSolid(chain, 349, 159, 2, 130, hdrCol);
+            ppSolid(chain, 111, 161, 238, 126, (Pu20Rgb){ 14, 18, 62 });
+        }
 
-        pu20DrawFontClippedClean(chain, 0, 118, 166, 342, "DESMONTAR IMAGEM?", gold);
-        ppSolid(chain, 115, 181, 230, 1, border);
-        pu20DrawFontClippedClean(chain, 0, 118, 188, 344, "DESEJA REALMENTE", ppWhite);
-        pu20DrawFontClippedClean(chain, 0, 118, 204, 344, "DESMONTAR A IMAGEM:", ppWhite);
+        pu20DrawFontClippedClean(chain, 0, 118, 166, 342, "DESMONTAR IMAGEM?", hdrCol);
+        ppSolid(chain, 115, 181, 230, prata ? 2 : 1, border);
+        pu20DrawFontClippedClean(chain, 0, 118, 188, 344, "DESEJA REALMENTE", txtMain);
+        pu20DrawFontClippedClean(chain, 0, 118, 204, 344, "DESMONTAR A IMAGEM:", txtMain);
 
         const char *imgName = s_gameTitle[0] ? s_gameTitle : "DISCO ATUAL";
         ppDrawMarqueeText(chain, 118, 224, 344, imgName, colArt);
@@ -2074,24 +2339,30 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
             int bw = 94;
             int bh = 24;
             bool sel = (s_pp.unmountChoice == (uint8_t) b);
-            Pu20Rgb bg  = sel ? (Pu20Rgb){ 76, 98, 214 } : (Pu20Rgb){ 22, 28, 78 };
-            Pu20Rgb brd = sel ? gold : border;
             const char *lbl = (b == 0) ? "N\xC3O" : "SIM";
-            ppSolid(chain, bx, by, bw, bh, bg);
-            ppSolid(chain, bx, by, bw, 1, brd);
-            ppSolid(chain, bx, by + bh - 1, bw, 1, brd);
-            ppSolid(chain, bx, by, 1, bh, brd);
-            ppSolid(chain, bx + bw - 1, by, 1, bh, brd);
-            pu20DrawFontClean(chain, 0, bx + (bw - pu20FontWidth(0, lbl)) / 2,
-                              by + 6, lbl, sel ? ppWhite : colAlb);
+            if (prata) {
+                ppDrawPrataPanel(chain, bx, by, bw, bh, sel, sk);
+                pu20DrawFontClean(chain, 0, bx + (bw - pu20FontWidth(0, lbl)) / 2,
+                                  by + 6, lbl, sel ? ppWhite : sk->ink);
+            } else {
+                Pu20Rgb bg  = sel ? (Pu20Rgb){ 76, 98, 214 } : (Pu20Rgb){ 22, 28, 78 };
+                Pu20Rgb brd = sel ? hdrCol : border;
+                ppSolid(chain, bx, by, bw, bh, bg);
+                ppSolid(chain, bx, by, bw, 1, brd);
+                ppSolid(chain, bx, by + bh - 1, bw, 1, brd);
+                ppSolid(chain, bx, by, 1, bh, brd);
+                ppSolid(chain, bx + bw - 1, by, 1, bh, brd);
+                pu20DrawFontClean(chain, 0, bx + (bw - pu20FontWidth(0, lbl)) / 2,
+                                  by + 6, lbl, sel ? ppWhite : colAlb);
+            }
         }
         return;
     }
 
     /* Always draw outer 2px frame */
-    ppSolid(chain, 109, 159, 242, 2, border);
+    ppSolid(chain, 109, 159, 242, 2, prata ? sk->edgeHi : border);
     ppSolid(chain, 109, 287, 242, 2, border);
-    ppSolid(chain, 109, 159, 2, 130, border);
+    ppSolid(chain, 109, 159, 2, 130, prata ? sk->edgeHi : border);
     ppSolid(chain, 349, 159, 2, 130, border);
 
     /* Mode 1: Live Game Video PiP — leave interior (111,161,238,126) untouched
@@ -2103,15 +2374,20 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
         return;
     }
 
-    ppSolid(chain, 111, 161, 238, 126, (Pu20Rgb){ 10, 14, 52 });
+    if (prata) {
+        pu20DrawGradientQuad(chain, 111, 161, 349, 287,
+                             sk->panelTop, sk->panelTop, sk->panelBot, sk->panelBot, false);
+    } else {
+        ppSolid(chain, 111, 161, 238, 126, (Pu20Rgb){ 10, 14, 52 });
+    }
 
     /* Mode 2: SD Game / Media Browser (opened via TRIANGLE) */
     if (s_pp.browserMode) {
         pu20DrawFontClippedClean(chain, 0, 118, 166, 342,
                                  s_browserDepth ? "SD:/PASTA/" : "SELECIONAR M\xCD" "DIA",
                                  colSpec);
-        ppSolid(chain, 115, 181, 230, 1, border);
-        pu20DrawFontClippedClean(chain, 0, 118, 190, 344, "ESCOLHA UM JOGO (.CUE)", ppWhite);
+        ppSolid(chain, 115, 181, 230, prata ? 2 : 1, border);
+        pu20DrawFontClippedClean(chain, 0, 118, 190, 344, "ESCOLHA UM JOGO (.CUE)", txtMain);
         pu20DrawFontClippedClean(chain, 0, 118, 208, 344, "PARA VER V\xCD" "DEOS STR", colArt);
         pu20DrawFontClippedClean(chain, 0, 118, 226, 344, "OU SD:/PICOPLAYER/ MP3", colAlb);
         pu20DrawFontClippedClean(chain, 0, 118, 248, 344, "X: ABRIR   O: VOLTAR", colSpec);
@@ -2131,7 +2407,7 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
             cnt[2] = '/';
             ppFormatDec2(cnt + 3, s_videoCount);
             pu20DrawFontClean(chain, 0, 342 - pu20FontWidth(0, cnt), 166, cnt, colPath);
-            ppSolid(chain, 115, 181, 230, 1, border);
+            ppSolid(chain, 115, 181, 230, prata ? 2 : 1, border);
 
             const PpVideoEntry *v = &s_videos[inspectIdx];
             char line2[40], line3[40], line4[40], wStr[8], hStr[8], fStr[10], extTag[6];
@@ -2141,7 +2417,7 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
             ppExtractExtTag(extTag, sizeof(extTag), v->name, "STR");
 
             /* Line 1: filename */
-            ppDrawMarqueeText(chain, 118, 192, 344, v->name, ppWhite);
+            ppDrawMarqueeText(chain, 118, 192, 344, v->name, txtMain);
 
             /* Line 2: folder + resolution */
             line2[0] = '\0';
@@ -2175,8 +2451,8 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
             }
             pu20DrawFontClippedClean(chain, 0, 118, 258, 344, line4, colSpec);
         } else {
-            ppSolid(chain, 115, 181, 230, 1, border);
-            pu20DrawFontClippedClean(chain, 0, 118, 200, 344, "NENHUM V\xCD" "DEO STR", ppWhite);
+            ppSolid(chain, 115, 181, 230, prata ? 2 : 1, border);
+            pu20DrawFontClippedClean(chain, 0, 118, 200, 344, "NENHUM V\xCD" "DEO STR", txtMain);
             pu20DrawFontClippedClean(chain, 0, 118, 222, 344, "ENCONTRADO NESTE DISCO", colArt);
         }
         return;
@@ -2195,7 +2471,7 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
         ppFormatDec2(cnt + 3, (int) s_pp.catalogCount);
         pu20DrawFontClean(chain, 0, 342 - pu20FontWidth(0, cnt), 166, cnt, colPath);
 
-        ppSolid(chain, 115, 181, 230, 1, border);
+        ppSolid(chain, 115, 181, 230, prata ? 2 : 1, border);
 
         ppEnsureArtUploaded(inspectIdx);
         hasArt = (s_uploadedArtSlot >= 0);
@@ -2212,7 +2488,7 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
                 ppDrawAlbumArtQuad(chain, 115, 186, 96);
             }
 
-            ppDrawMarqueeText(chain, textX, hasArt ? 188 : 187, textMaxX, m->title, ppWhite);
+            ppDrawMarqueeText(chain, textX, hasArt ? 188 : 187, textMaxX, m->title, txtMain);
             ppDrawMarqueeText(chain, textX, hasArt ? 206 : 205, textMaxX, m->artist, colArt);
             ppDrawMarqueeText(chain, textX, hasArt ? 224 : 223, textMaxX, m->album, colAlb);
 
@@ -2220,8 +2496,8 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
             ppDrawMarqueeText(chain, textX, hasArt ? 244 : 242, textMaxX, specs, colSpec);
         }
     } else {
-        ppSolid(chain, 115, 181, 230, 1, border);
-        pu20DrawFontClippedClean(chain, 0, 118, 196, 342, "NENHUM ARQUIVO", ppWhite);
+        ppSolid(chain, 115, 181, 230, prata ? 2 : 1, border);
+        pu20DrawFontClippedClean(chain, 0, 118, 196, 342, "NENHUM ARQUIVO", txtMain);
         pu20DrawFontClippedClean(chain, 0, 118, 216, 342, "MP3 / WAV / FLAC / OGG", colArt);
         pu20DrawFontClippedClean(chain, 0, 118, 234, 342, "EM SD:/PICOPLAYER/", colAlb);
     }
@@ -2240,10 +2516,10 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
         if (rightTag) {
             ppDrawMarqueeText(chain, 217, 264, 345, rightTag, colSpec);
         } else {
-            ppDrawMarqueeText(chain, 217, 264, 345, modeLabel, ppWhite);
+            ppDrawMarqueeText(chain, 217, 264, 345, modeLabel, txtMain);
         }
     } else {
-        pu20DrawFontClean(chain, 0, 118, 268, modeLabel, ppWhite);
+        pu20DrawFontClean(chain, 0, 118, 268, modeLabel, txtMain);
 
         if (s_pp.repeatMode != PP_REPEAT_OFF) {
             const char *rep = (s_pp.repeatMode == PP_REPEAT_ONE)
@@ -2271,26 +2547,80 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
     bool needFull = s_vis.bgDirty || (s_pp.keypad != s_vis.keypad);
 
     if (needFull) {
+        const PpSkinPalette *sk = ppSkinCurrent();
+        bool prata = ppSkinIsPrata();
         int titleWidth;
         int titleX;
 
-        pu20DrawShellBackground(chain, 640, 480, s_pp.frame);
+        if (prata) {
+            /* Fundo bloqueado da PM-41 (PSone): quadrados de 40 px (mesma
+             * proporcao dos tiles de 20 px do PicoMenu a 320) com bisel
+             * (claro no sup-esq -> escuro no inf-dir), gradiente horizontal
+             * escuro na esquerda ate claro na direita e junta de 2 px. */
+            {
+                const Pu20Rgb grout = { 74, 76, 72 };
+                int tx, ty;
+                for (ty = 0; ty < 480; ty += 40) {
+                    for (tx = 0; tx < 640; tx += 40) {
+                        int col = tx / 40;
+                        Pu20Rgb base, hi, lo;
+                        base.r = (uint8_t) (104 + (74 * col) / 15);
+                        base.g = (uint8_t) (106 + (74 * col) / 15);
+                        base.b = (uint8_t) (102 + (72 * col) / 15);
+                        hi.r = (uint8_t) (((int) base.r * 118) / 100);
+                        hi.g = (uint8_t) (((int) base.g * 118) / 100);
+                        hi.b = (uint8_t) (((int) base.b * 118) / 100);
+                        lo.r = (uint8_t) (((int) base.r * 78) / 100);
+                        lo.g = (uint8_t) (((int) base.g * 78) / 100);
+                        lo.b = (uint8_t) (((int) base.b * 78) / 100);
+                        ppSolid(chain, tx, ty, 40, 40, base);
+                        ppSolid(chain, tx, ty, 40, 2, hi);
+                        ppSolid(chain, tx, ty, 2, 40, hi);
+                        ppSolid(chain, tx, ty + 38, 40, 2, lo);
+                        ppSolid(chain, tx + 38, ty, 2, 40, lo);
+                    }
+                }
+                for (ty = 40; ty < 480; ty += 40) {
+                    ppSolid(chain, 0, ty, 640, 2, grout);
+                }
+                for (tx = 40; tx < 640; tx += 40) {
+                    ppSolid(chain, tx, 0, 2, 480, grout);
+                }
+            }
+        } else {
+            pu20DrawShellBackground(chain, 640, 480, s_pp.frame);
+        }
 
         /* Snapshot clean background slices into free VRAM (x=960..1023 & y=480..510)
          * so transport buttons, minus sign, hints/toast area and cursor restore in 5 us! */
         ppVramBlit(chain, 26, 36, 960, 36, 64, 408);
         ppVramBlit(chain, 168, 86, 960, 448, 32, 20);
         ppVramBlit(chain, 108, 290, 0, 480, 246, 31);
+        /* Faixa do VU limpa (sem segmentos/rotulos) p/ esconder no video:
+         * faixa livre y480..511 a partir de x246 (logo apos o snapshot do
+         * toast, que ocupa x0..245). */
+        ppVramBlit(chain, 92, 405, 246, 480, 260, 32);
 
-        pu20DrawTitlePanelRect(chain, PP_PANEL_TITLE_X, PP_PANEL_TITLE_Y,
-                               PP_PANEL_TITLE_W, PP_PANEL_TITLE_H);
+        if (prata) {
+            ppDrawPrataPanel(chain, PP_PANEL_TITLE_X, PP_PANEL_TITLE_Y,
+                             PP_PANEL_TITLE_W, PP_PANEL_TITLE_H, false, sk);
+        } else {
+            pu20DrawTitlePanelRect(chain, PP_PANEL_TITLE_X, PP_PANEL_TITLE_Y,
+                                   PP_PANEL_TITLE_W, PP_PANEL_TITLE_H);
+        }
         titleWidth = pu20FontWidth(1, "PICOPLAYER");
-        titleX     = PP_PANEL_TITLE_X + (PP_PANEL_TITLE_W - titleWidth) / 2;
-        pu20DrawFont(chain, 1, titleX, PP_PANEL_TITLE_Y + 15, "PICOPLAYER", ppWhite);
+        /* +2/+1 medidos nas capturas: o FontWidth conta o avanco final
+         * do ultimo glifo e o texto media deslocado p/ esquerda
+         * (margens 24x28 janela, 37x44 fullscreen) e 1 px p/ cima. */
+        titleX     = PP_PANEL_TITLE_X + (PP_PANEL_TITLE_W - titleWidth) / 2 + 2;
+        pu20DrawFont(chain, 1, titleX, PP_PANEL_TITLE_Y + 16, "PICOPLAYER",
+                     prata ? sk->ink : ppWhite);
 
         ppDrawDisplay(chain, font);
+        ppDrawProgressBar(chain);
         ppDrawTransportRow(chain);
         ppDrawContinuePanel(chain, font);
+        ppDrawVuHorizontal(chain);
 
         if (s_pp.keypad) {
             ppDrawKeypad(chain, font);
@@ -2301,15 +2631,20 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
         ppDrawMenu(chain, font);
 
         if (hasToast) {
-            ppSolid(chain, 122, 297, 216, 24, (Pu20Rgb){ 18, 22, 62 });
-            ppSolid(chain, 122, 297, 216, 1,  (Pu20Rgb){ 96, 108, 216 });
-            ppSolid(chain, 122, 320, 216, 1,  (Pu20Rgb){ 96, 108, 216 });
-            ppSolid(chain, 122, 297, 1,   24, (Pu20Rgb){ 96, 108, 216 });
-            ppSolid(chain, 337, 297, 1,   24, (Pu20Rgb){ 96, 108, 216 });
-            pu20DrawFontClean(chain, 0, 230 - pu20FontWidth(0, s_pp.toast) / 2, 304, s_pp.toast, ppWhite);
-        } else {
-            ppDrawVideoHintsBar(chain, font);
+            if (prata) {
+                ppDrawPrataPanel(chain, 122, 297, 216, 24, false, sk);
+            } else {
+                ppSolid(chain, 122, 297, 216, 24, (Pu20Rgb){ 18, 22, 62 });
+                ppSolid(chain, 122, 297, 216, 1,  (Pu20Rgb){ 96, 108, 216 });
+                ppSolid(chain, 122, 320, 216, 1,  (Pu20Rgb){ 96, 108, 216 });
+                ppSolid(chain, 122, 297, 1,   24, (Pu20Rgb){ 96, 108, 216 });
+                ppSolid(chain, 337, 297, 1,   24, (Pu20Rgb){ 96, 108, 216 });
+            }
+            pu20DrawFontClean(chain, 0, 230 - pu20FontWidth(0, s_pp.toast) / 2, 304,
+                              s_pp.toast, prata ? sk->ink : ppWhite);
         }
+        /* Sem toast: dicas (MUDAR FONTE sempre visivel). */
+        if (!hasToast) ppDrawVideoHintsBar(chain, font);
 
         s_vis.cursorSaved = false;
         if (curVis) {
@@ -2333,6 +2668,10 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
                           s_pp.entryCount != s_vis.entryCount);
         bool needTrans = (s_pp.playing != s_vis.playing ||
                           s_pp.paused != s_vis.paused);
+        /* Menu redesenhado quando o estado dele muda; dentro do bloco ele
+         * e desenhado sempre, antes do save do cursor. Forcar todo frame
+         * fazia restore/save/draw do cursor todo frame -> flicker do
+         * ponteiro no 480i (nos videos nao flicka: videoLive pula o bloco). */
         bool needMenu  = (s_pp.shuffle != s_vis.shuffle ||
                           s_pp.program != s_vis.program ||
                           s_pp.repeatMode != s_vis.repeatMode ||
@@ -2370,6 +2709,17 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
                            s_pp.program != s_vis.program ||
                            s_pp.trackClickTimer != s_vis.trackClickTimer ||
                            listNeedsMarquee));
+        /* So o passo do marquee mudou: redesenha apenas a fileira focada
+         * (cadeia curta p/ caber no VBlank — era o flicker do ponteiro
+         * nas faixas de titulo longo, que rolam o marquee). */
+        bool marqueeOnly = listNeedsMarquee &&
+                           s_pp.listCursor == s_vis.listCursor &&
+                           s_pp.listScroll == s_vis.listScroll &&
+                           s_pp.curTrack == s_vis.curTrack &&
+                           s_pp.playing == s_vis.playing &&
+                           s_pp.paused == s_vis.paused &&
+                           s_pp.program == s_vis.program &&
+                           s_pp.trackClickTimer == s_vis.trackClickTimer;
         bool needToast = (hasToast != s_vis.hadToast) ||
                          (hasToast && s_pp.toastGen != s_vis.toastGen) ||
                          (!s_pp.videoMode && !s_pp.browserMode && (s_pp.playing != s_vis.playing));
@@ -2379,12 +2729,27 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
                           s_pp.menuIndex != s_vis.menuIndex ||
                           s_pp.transportIndex != s_vis.transportIndex ||
                           s_pp.keypadIndex != s_vis.keypadIndex);
+        bool needVu    = (s_pp.videoMode != s_vis.videoMode) ||
+                         (!s_pp.videoMode &&
+                          (s_pp.levelL != s_vis.vuL || s_pp.levelR != s_vis.vuR));
+        /* O restore do cursor (bloco 36x36) sobrescreve a coluna VU-R
+         * (x363) e a borda esquerda da playlist (x360) com o fundo salvo
+         * ANTES do desenho atual — sem isto o VU "apaga" aos poucos ao
+         * mover o cursor na grade e nao volta (clipping visto em HW). */
         bool anyChange = needDisp || needTrans || needMenu || needInfo ||
-                         needList || needToast || needCur;
+                         needList || needToast || needCur || needVu;
+        /* O cursor so e refeito se algo sob ele mudou: mudanca so de VU
+         * (todo frame na reproducao) nao redesenha o ponteiro — era o
+         * ciclo restore/save/draw por frame que o fazia flickar. */
+        bool cursorCycle = needCur || needList || needMenu || needTrans ||
+                           needDisp || needInfo ||
+                           (needVu && curVis &&
+                            curX + 32 > 96 && curX < 352 &&
+                            curY + 32 > 406 && curY < 437);
 
         if (anyChange) {
             /* Restore pixels under old cursor BEFORE updating any widgets */
-            if (s_vis.cursorSaved) {
+            if (cursorCycle && s_vis.cursorSaved) {
                 ppVramBlit(chain, 960, 0, s_vis.cursorSaveX, s_vis.cursorSaveY, 36, 36);
                 s_vis.cursorSaved = false;
             }
@@ -2393,30 +2758,34 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
                 ppVramBlit(chain, 960, 448, 168, 86, 32, 20);
                 ppDrawDisplay(chain, font);
             }
+            if (needDisp || needTrans) {
+                ppDrawProgressBar(chain);
+            }
             if (needTrans) {
                 ppVramBlit(chain, 960, 36, 26, 36, 64, 408);
                 ppDrawTransportRow(chain);
             }
             if (needInfo)  ppDrawContinuePanel(chain, font);
-            if (needList)  ppDrawGrid(chain, font);
-            if (needMenu)  ppDrawMenu(chain, font);
-            if (needToast) {
-                /* Always restore concentric-ring backdrop under hints/toast band */
-                ppVramBlit(chain, 0, 480, 108, 290, 246, 31);
-                if (hasToast) {
-                    ppSolid(chain, 122, 297, 216, 24, (Pu20Rgb){ 18, 22, 62 });
-                    ppSolid(chain, 122, 297, 216, 1,  (Pu20Rgb){ 96, 108, 216 });
-                    ppSolid(chain, 122, 320, 216, 1,  (Pu20Rgb){ 96, 108, 216 });
-                    ppSolid(chain, 122, 297, 1,   24, (Pu20Rgb){ 96, 108, 216 });
-                    ppSolid(chain, 337, 297, 1,   24, (Pu20Rgb){ 96, 108, 216 });
-                    pu20DrawFontClean(chain, 0, 230 - pu20FontWidth(0, s_pp.toast) / 2, 304, s_pp.toast, ppWhite);
+            if (needVu)    ppDrawVuHorizontal(chain);
+            if (needList) {
+                if (marqueeOnly) {
+                    int mrow = (int) s_pp.listCursor - (int) s_pp.listScroll;
+                    if (mrow < 0) mrow = 0;
+                    if (mrow >= PP_LIST_VISIBLE) mrow = PP_LIST_VISIBLE - 1;
+                    ppDrawGridRow(chain, mrow, true);
                 } else {
-                    ppDrawVideoHintsBar(chain, font);
+                    ppDrawGrid(chain, font);
                 }
             }
+            /* Menu quando o estado dele muda ou o cursor anda, sempre
+             * ANTES do save/desenho do cursor (snapshot fresco). */
+            if (needMenu || needCur) ppDrawMenu(chain, font);
+            /* O toast e desenhado todo frame (fora do bloco anyChange):
+             * o gatilho needToast sozinho nao disparava o bloco quando
+             * nada mais mudava — toasts de transporte sumiam ao vivo. */
 
             /* Save fresh background under new cursor & draw cursor on top */
-            if (curVis) {
+            if (cursorCycle && curVis) {
                 int sx = (curX > 4) ? (curX - 4) : 0;
                 int sy = (curY > 4) ? (curY - 4) : 0;
                 ppVramBlit(chain, sx, sy, 960, 0, 36, 36);
@@ -2425,6 +2794,32 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
                 s_vis.cursorSaved = true;
                 ppDrawCursor(chain, curX, curY);
             }
+        }
+    }
+
+    /* Toast (e hints quando nao ha toast): desenhado todo frame apos o
+     * caminho incremental — o gatilho needToast sozinho nao disparava
+     * anyChange quando o resto da tela nao mudava (toasts de transporte
+     * sumiam). Restore por snapshot como no original: a faixa e limpa
+     * (fundo) e o toast/hints sao redesenhados por cima. */
+    {
+        const PpSkinPalette *sk = ppSkinCurrent();
+        bool prata = ppSkinIsPrata();
+        ppVramBlit(chain, 0, 480, 108, 290, 246, 31);
+        if (hasToast) {
+            if (prata) {
+                ppDrawPrataPanel(chain, 122, 297, 216, 24, false, sk);
+            } else {
+                ppSolid(chain, 122, 297, 216, 24, (Pu20Rgb){ 18, 22, 62 });
+                ppSolid(chain, 122, 297, 216, 1,  (Pu20Rgb){ 96, 108, 216 });
+                ppSolid(chain, 122, 320, 216, 1,  (Pu20Rgb){ 96, 108, 216 });
+                ppSolid(chain, 122, 297, 1,   24, (Pu20Rgb){ 96, 108, 216 });
+                ppSolid(chain, 337, 297, 1,   24, (Pu20Rgb){ 96, 108, 216 });
+            }
+            pu20DrawFontClean(chain, 0, 230 - pu20FontWidth(0, s_pp.toast) / 2, 304,
+                              s_pp.toast, prata ? sk->ink : ppWhite);
+        } else {
+            ppDrawVideoHintsBar(chain, font);
         }
     }
 
@@ -2452,75 +2847,486 @@ static void ppDrawPlayer(DMAChain *chain, const TextureInfo *font) {
     s_vis.unmountChoice   = s_pp.unmountChoice;
     s_vis.hadToast        = hasToast;
     s_vis.toastGen        = s_pp.toastGen;
+    s_vis.vuL             = s_pp.levelL;
+    s_vis.vuR             = s_pp.levelR;
+    s_vis.videoMode       = s_pp.videoMode;
 
     (void) ppCentered;
     (void) ppGridTrack;
 }
 
-/* SoundScope (12 authentic PU-20 modes + trails + 5 palettes + speed) ------ */
+/* SoundScope: engine sgfx da BIOS (v41, 2a copia scph7001), 24 padroes.
+ * Geometria reimplementada funcao a funcao a partir do listing em
+ * tools/psx-bios-decomp-v0.9.2/src/shell/sgfx/v41.s (somente leitura):
+ * usuario -> id permutado [0,1,4,9,2,5,3,6,7,8,15,11,10,16,23,13,12,17,18,19,20,14,21,22]
+ * -> func_8004xxxx. Coordenadas calculadas em 640x480 e divididas por 2
+ * no envio (buffer 320x240). Centro BIOS (320,CY), CY=240 NTSC / 256 PAL.
+ * Cores: pal0/pal1 sao os trios do dispatcher (ppScopeColors); pal2/pal3
+ * sao interpolacoes aproximadas dos trios seguintes da paleta BIOS. */
 
-#define PP_SCOPE_PALETTES 5
+#define PP_SCOPE_PATTERNS 24
 
-static Pu20Rgb ppScopePaletteColor(int idx) {
-    /* 5 palettes cycled with CIRCLE (BIOS style):
-     * 0=Fire/Spectrum, 1=Ice/Cyan, 2=Neon/Magenta, 3=Emerald, 4=Gold/Solar */
-    static const Pu20Rgb pal[PP_SCOPE_PALETTES][6] = {
-        { { 255,   8,   8 }, { 255, 128,   0 }, { 255, 238,   0 },
-          { 148, 255,   0 }, {  24, 255,  32 }, {   0, 255, 110 } },
-        { {  32,  96, 255 }, {  24, 168, 255 }, {  64, 232, 255 },
-          { 160, 248, 255 }, { 224, 255, 255 }, {  80, 192, 255 } },
-        { { 255,  16, 128 }, { 255,  48, 224 }, { 192,  48, 255 },
-          { 112,  64, 255 }, {  48, 192, 255 }, { 255, 128, 224 } },
-        { {   0, 255,  96 }, {  32, 255, 160 }, {  96, 255,  64 },
-          { 180, 255,  32 }, {   0, 216, 128 }, {  64, 255, 200 } },
-        { { 255, 240,  96 }, { 255, 200,  24 }, { 255, 144,  16 },
-          { 255,  88,  16 }, { 255, 224,  48 }, { 255, 255, 180 } }
-    };
-    return pal[s_pp.scopePalette % PP_SCOPE_PALETTES][idx % 6];
-}
-
-static int ppClamp(int v, int lo, int hi) {
-    return (v < lo) ? lo : ((v > hi) ? hi : v);
-}
-
-static uint32_t ppISqrtU32(uint32_t n) {
-    uint32_t r = 0;
-    uint32_t bit = 1u << 30;
-    while (bit > n) bit >>= 2;
+static uint32_t ppIsqrt64(uint64_t x) {
+    uint64_t r = 0;
+    uint64_t bit = 1ull << 62;
+    while (bit > x) bit >>= 2;
     while (bit != 0) {
-        if (n >= r + bit) { n -= r + bit; r = (r >> 1) + bit; }
+        if (x >= r + bit) { x -= r + bit; r = (r >> 1) + bit; }
         else { r >>= 1; }
         bit >>= 2;
     }
+    return (uint32_t) r;
+}
+
+/* Rotaciona o matiz preservando max/min dos canais (equivale ao
+ * AE3C += shift do dispatcher + func_80041BC0, sextantes de 43). */
+static Pu20Rgb ppHueRotate(Pu20Rgb c, int shift) {
+    static const int kStart[6] = { 0, 43, 86, 129, 171, 214 };
+    int r = c.r, g = c.g, b = c.b;
+    int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    int d, h, sec, w, f;
+    Pu20Rgb o;
+    shift &= 255;
+    if (shift == 0 || mx == mn) return c;
+    d = mx - mn;
+    if (mx == r && g >= b)      h = (43 * (g - b)) / d;
+    else if (mx == r)           h = 214 + (43 * (r - b)) / d;
+    else if (mx == g && b >= r) h = 86 + (43 * (b - r)) / d;
+    else if (mx == g)           h = 86 - (43 * (r - b)) / d;
+    else if (mx == b && r >= g) h = 171 + (43 * (r - g)) / d;
+    else                        h = 171 - (43 * (g - r)) / d;
+    h = (h + shift) & 255;
+    sec = 0;
+    while (sec < 5 && h >= kStart[sec + 1]) sec++;
+    w = (sec < 5) ? (kStart[sec + 1] - kStart[sec]) : (256 - kStart[5]);
+    f = ((h - kStart[sec]) * d) / w;
+    switch (sec) {
+    case 0:  o.r = (uint8_t) mx;       o.g = (uint8_t) (mn + f); o.b = (uint8_t) mn;       break;
+    case 1:  o.r = (uint8_t) (mx - f); o.g = (uint8_t) mx;       o.b = (uint8_t) mn;       break;
+    case 2:  o.r = (uint8_t) mn;       o.g = (uint8_t) mx;       o.b = (uint8_t) (mn + f); break;
+    case 3:  o.r = (uint8_t) mn;       o.g = (uint8_t) (mx - f); o.b = (uint8_t) mx;       break;
+    case 4:  o.r = (uint8_t) (mn + f); o.g = (uint8_t) mn;       o.b = (uint8_t) mx;       break;
+    default: o.r = (uint8_t) mx;       o.g = (uint8_t) mn;       o.b = (uint8_t) (mx - f); break;
+    }
+    return o;
+}
+
+/* Pattern colour pairs from func_80045448 cases (jump table by permuted
+ * id D_80075324[pattern]; triples are the .data words at 0x80075438..):
+ *   A=(255,0,0) B=(255,255,0) C=(255,128,0) D=(255,192,0)
+ *   E=(160,0,0) F=(128,0,0)   G=(255,224,0)
+ * func_80041BC0 adds level>>8 (one channel, clamped) after the lerp. */
+static void ppScopeColors(int pattern, Pu20Rgb *c0, Pu20Rgb *c1) {
+    static const uint8_t kPerm[24] = {
+        0, 1, 4, 9, 2, 5, 3, 6, 7, 8, 15, 11,
+        10, 16, 23, 13, 12, 17, 18, 19, 20, 14, 21, 22
+    };
+    /* per permuted-id pair (start,end) from the case bodies */
+    static const Pu20Rgb kA = { 255, 0, 0 },   kB = { 255, 255, 0 };
+    static const Pu20Rgb kC = { 255, 128, 0 }, kD = { 255, 192, 0 };
+    static const Pu20Rgb kE = { 160, 0, 0 },   kF = { 128, 0, 0 };
+    static const Pu20Rgb kG = { 255, 224, 0 };
+    int id = kPerm[pattern % PP_SCOPE_PATTERNS];
+    /* Dispatcher BIOS: AE3C (matiz) += level>>8 a cada frame — o □
+     * (sgfx_key_square, level += 0x400) rotaciona todas as cores. */
+    int shift = (int) ((s_pp.scopeLevel >> 8) & 0xFF);
+
+    *c0 = kB; *c1 = kA;
+    switch (id) {
+    case 0: case 10: case 11: case 13:
+        *c0 = kA; *c1 = kB; break;
+    case 1:
+        *c0 = kA; *c1 = kC; break;
+    case 2: case 3: case 4: case 5: case 9:
+        *c0 = kC; *c1 = kD; break;
+    case 6: case 8:
+        *c0 = kE; *c1 = kG; break;
+    case 7:
+        *c0 = kF; *c1 = kA; break;
+    case 12: case 14:
+        *c0 = kA; *c1 = kG; break;
+    case 15:
+        *c0 = kG; *c1 = kE; break;
+    case 16:
+        *c0 = kC; *c1 = kB; break;
+    case 17:
+        *c0 = kD; *c1 = kB; break;
+    case 18:
+        *c0 = kE; *c1 = kD; break;
+    case 19: case 22:
+        *c0 = kF; *c1 = kG; break;
+    case 20: case 21:
+        *c0 = kA; *c1 = kB; break;
+    default: /* 23 */
+        *c0 = kE; *c1 = kB; break;
+    }
+    if (shift != 0) {
+        *c0 = ppHueRotate(*c0, shift);
+        *c1 = ppHueRotate(*c1, shift);
+    }
+}
+
+static Pu20Rgb ppScopeLerp(Pu20Rgb a, Pu20Rgb b, int t) {
+    Pu20Rgb o;
+    o.r = (uint8_t) (a.r + ((b.r - a.r) * t) / 255);
+    o.g = (uint8_t) (a.g + ((b.g - a.g) * t) / 255);
+    o.b = (uint8_t) (a.b + ((b.b - a.b) * t) / 255);
+    return o;
+}
+
+static int ppClamp(int v, int lo, int hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+/* rsin/rcos PsyQ: angulo em unidades de 4096/volta, retorno Q12. Interpolacao
+ * linear entre graus inteiros de pu20SinQ12 para nao perder resolucao. */
+static int ppSin4096(int a) {
+    int n = a % 4096;
+    int t, deg, frac, s0, s1;
+    if (n < 0) n += 4096;
+    t = n * 360;
+    deg = t >> 12;
+    frac = t & 4095;
+    s0 = pu20SinQ12(deg);
+    s1 = pu20SinQ12(deg + 1);
+    return s0 + (((s1 - s0) * frac) >> 12);
+}
+
+static int ppCos4096(int a) {
+    return ppSin4096(a + 1024);
+}
+
+static bool ppScopeIsPal(void) {
+    return ((GPU_GP1 & GP1_STAT_FB_MODE_BITMASK) == GP1_STAT_FB_MODE_PAL);
+}
+
+/* sgfx_start: N = 480 (NTSC) / 512 (PAL); CY = N/2. */
+static int ppScopeN(void)  { return ppScopeIsPal() ? 512 : 480; }
+static int ppScopeCY(void) { return ppScopeIsPal() ? 256 : 240; }
+
+/* Paleta do frame (trios do dispatcher). pal2/pal3 aproximam os trios
+ * seguintes (0x800B78BC / 0x800B78CC) por interpolacao. */
+static Pu20Rgb s_pal0, s_pal1, s_pal2, s_pal3;
+
+static Pu20Rgb ppPal(int k) {
+    switch (k) {
+    case 0:  return s_pal0;
+    case 1:  return s_pal1;
+    case 2:  return s_pal2;
+    case 3:  return s_pal3;
+    default: return ppScopeLerp(s_pal0, s_pal1, ppClamp((k * 255) / 6, 0, 255));
+    }
+}
+
+static Pu20Rgb ppPalBand(int b) {
+    return ppScopeLerp(s_pal0, s_pal1, (b * 255) / 5);
+}
+
+static Pu20Rgb ppScaleColor(Pu20Rgb c, int num, int den) {
+    Pu20Rgb o;
+    if (den <= 0) den = 1;
+    o.r = (uint8_t) ppClamp((c.r * num) / den, 0, 255);
+    o.g = (uint8_t) ppClamp((c.g * num) / den, 0, 255);
+    o.b = (uint8_t) ppClamp((c.b * num) / den, 0, 255);
+    return o;
+}
+
+/* Envio em coordenadas BIOS 640x480 -> buffer 320x240 (x>>1, y>>1). */
+static int ppBX(int x) { return ppClamp(x >> 1, -64, 383); }
+static int ppBY(int y) { return ppClamp(y >> 1, -64, 303); }
+
+static void ppLineB(DMAChain *chain, int x0, int y0, Pu20Rgb c0,
+                    int x1, int y1, Pu20Rgb c1, bool blend) {
+    pu20DrawGradientLine(chain, ppBX(x0), ppBY(y0), c0,
+                         ppBX(x1), ppBY(y1), c1, blend);
+}
+
+static void ppTriB(DMAChain *chain, int x0, int y0, Pu20Rgb c0,
+                   int x1, int y1, Pu20Rgb c1,
+                   int x2, int y2, Pu20Rgb c2, bool blend) {
+    pu20DrawGradientTriangle(chain, ppBX(x0), ppBY(y0), c0,
+                             ppBX(x1), ppBY(y1), c1,
+                             ppBX(x2), ppBY(y2), c2, blend);
+}
+
+/* Quad sombreado com vertices arbitrarios na ordem do pacote BIOS
+ * (um pacote de 8 words, nao dois triangulos). */
+static void ppQuad4B(DMAChain *chain, int ax, int ay, Pu20Rgb ca,
+                     int bx, int by, Pu20Rgb cb,
+                     int cx, int cy, Pu20Rgb cc,
+                     int dx, int dy, Pu20Rgb cd, bool blend) {
+    uint32_t *p = allocatePacket(chain, 8);
+    p[0] = gp0_shadedQuad(true, false, blend) | gp0_rgb(ca.r, ca.g, ca.b);
+    p[1] = gp0_xy(ppBX(ax), ppBY(ay));
+    p[2] = gp0_rgb(cb.r, cb.g, cb.b);
+    p[3] = gp0_xy(ppBX(bx), ppBY(by));
+    p[4] = gp0_rgb(cc.r, cc.g, cc.b);
+    p[5] = gp0_xy(ppBX(cx), ppBY(cy));
+    p[6] = gp0_rgb(cd.r, cd.g, cd.b);
+    p[7] = gp0_xy(ppBX(dx), ppBY(dy));
+}
+
+static void ppRectB(DMAChain *chain, int x0, int y0, int x1, int y1,
+                    Pu20Rgb c, bool blend) {
+    /* Quad flat 0x28/0x2A (5 words), como nos pacotes da BIOS. */
+    uint32_t *p = allocatePacket(chain, 5);
+    p[0] = gp0_quad(false, blend) | gp0_rgb(c.r, c.g, c.b);
+    p[1] = gp0_xy(ppBX(x0), ppBY(y0));
+    p[2] = gp0_xy(ppBX(x1), ppBY(y0));
+    p[3] = gp0_xy(ppBX(x0), ppBY(y1));
+    p[4] = gp0_xy(ppBX(x1), ppBY(y1));
+}
+
+static uint32_t ppRand16(void) {
+    s_pp.rng = s_pp.rng * 1664525u + 1013904223u;
+    return s_pp.rng >> 16;
+}
+
+/* Estado persistente dos padroes sgfx (globais 0x80075xxx da BIOS). */
+static struct {
+    int32_t phaseCC;    /* p23 [0x800754CC] */
+    int32_t phaseA0;    /* p18 [0x800754A0] */
+    int32_t smoothD0;   /* p23 [0x800754D0] */
+    int32_t smoothEC;   /* p20 [0x800754EC] */
+    int32_t huePos;     /* p20 fase de matiz (AE3C) */
+    uint8_t slot;       /* p18 [0x800754BC] ping-pong */
+    int16_t magBuf[3][512]; /* p18 buffers circulares */
+    /* p19: maquina de segmentos [54D4]/[54DC]/[54E0]/[54E4]/[54E8] */
+    uint8_t segType[15];
+    int16_t segLen[15];
+    int32_t segStartX;
+    int32_t segStartY;
+    int32_t prevCross;
+    int32_t threshCross;
+    int32_t exitCnt;
+    bool    segGen;
+    /* p22: estado angular por banda [0x800756DC] e fase [0x800756F4] */
+    int32_t angleState[6];
+    int32_t phaseF4;
+} s_scopeSt = { .segGen = true };
+
+/* ---- Cadeia espectral: mono256 -> FFT-256 DIF -> 64 bandas ------------- */
+/* Sem janela (buffer imaginario zerado na BIOS). Twiddles Q12 construidos
+ * uma vez (func_80042C84). Saida com peak-hold 85% e LUT logaritmica
+ * (func_80074E60): LUT[i] = round(255*log2(1+i/8)/log2(1+1023/8)),
+ * gerada aqui em ponto fixo (confere as ancoras da tabela da BIOS). */
+static const int16_t kEdge100[65] = {
+    0, 10, 20, 31, 43, 56, 69, 84, 100, 117, 135, 155, 176, 199, 223, 250,
+    278, 308, 341, 376, 413, 454, 497, 544, 594, 649, 707, 769, 836, 908,
+    986, 1069, 1158, 1255, 1358, 1469, 1588, 1717, 1855, 2003, 2162, 2334,
+    2518, 2716, 2928, 3157, 3402, 3666, 3950, 4255, 4583, 4935, 5314, 5720,
+    6158, 6628, 7133, 7676, 8259, 8887, 9561, 10285, 11064, 11901, 12800
+};
+static const int32_t kGains[64] = {
+    2, 4, 6, 9, 12, 16, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40,
+    42, 44, 48, 50, 52, 54, 56, 58, 60, 62, 64, 66, 68, 70, 72, 74,
+    76, 78, 80, 82, 84, 86, 88, 90, 102, 114, 126, 138, 140, 152, 164, 176,
+    188, 200, 222, 234, 246, 268, 280, 292, 304, 316, 328, 340, 352, 364,
+    180, 100
+};
+
+static uint8_t s_logLut[1024];
+static int32_t s_cosT[256];
+static int32_t s_sinT[256];
+static int32_t s_fftRe[256];
+static int32_t s_fftIm[256];
+static int32_t s_fftMag[129];
+static int32_t s_specB[64];
+static bool    s_specInit = false;
+
+static uint32_t ppLog2Q16(uint32_t v) {
+    uint32_t e = 0, r = 0, m, t = v;
+    uint32_t k;
+    while (t >>= 1) e++;
+    m = (v << 16) >> e;              /* mantissa Q16 em [1,2) */
+    for (k = 1; k <= 16; k++) {
+        m = (uint32_t) (((uint64_t) m * m) >> 16);
+        if (m >= (2u << 16)) { m >>= 1; r |= 1u << (16 - k); }
+    }
+    return (e << 16) | r;
+}
+
+static void ppSpecInit(void) {
+    uint32_t den;
+    int i;
+    if (s_specInit) return;
+    s_specInit = true;
+    for (i = 0; i < 256; i++) {
+        s_sinT[i] = ppSin4096(-16 * i);
+        s_cosT[i] = ppCos4096(-16 * i);
+    }
+    den = ppLog2Q16(1031) - (3u << 16);
+    for (i = 0; i < 1024; i++) {
+        uint32_t lx = ppLog2Q16((uint32_t) (8 + i)) - (3u << 16);
+        s_logLut[i] = (uint8_t) ((255u * lx + den / 2) / den);
+    }
+}
+
+/* csqrt PsyQ (libgte/cordic.c): retorna sqrt(x) * 64.13 aprox (CORDIC).
+ * A aproximacao (r<<6)+(r>>3) = r*64.125 basta: o valor real alimenta
+ * shifts >>11 (espectro) ou >>10 (p21), erro <0.01% e invisivel. */
+static int32_t ppCsqrtU64(uint64_t sum) {
+    uint32_t r = ppIsqrt64(sum);
+    return (int32_t) ((r << 6) + (r >> 3));
+}
+
+static int ppRev8(int i) {
+    int r = 0, k;
+    for (k = 0; k < 8; k++) r |= ((i >> k) & 1) << (7 - k);
     return r;
 }
 
-/* Exact PU-20 BIOS audio gain scaling (shell.bin 0x80045398):
- * UP/DOWN adjusts gain (scopeSpeed 1..8 -> 96..480, default 4 -> 256 = 1.0x). */
-static int ppGainScale(int sample) {
-    int gain = 48 + (int) s_pp.scopeSpeed * 52;
-    return (sample * gain) >> 8;
+static uint32_t ppGainScale(int32_t mag, int32_t gain) {
+    uint32_t v = ((uint32_t) (mag >> 11) * (uint32_t) gain) >> 7;
+    return v >= 1024u ? 1023u : v;
+}
+
+static int32_t ppMagEdge(int e100) {
+    int lo = e100 / 100;
+    int frac = e100 % 100;
+    if (frac == 0) return s_fftMag[lo];
+    return s_fftMag[lo] + ((s_fftMag[lo + 1] - s_fftMag[lo]) * frac) / 100;
+}
+
+/* trapezoidal!=0: bandas trapezoidais (func_800426B0, padroes 3 e 8);
+ * trapezoidal==0: bins diretos 0..63 (func_80042578, padroes 13/17/22).
+ * O mono destrutivo em s_scopeProcL[0..255] espelha os wrappers da BIOS;
+ * a captura recalcula os buffers a cada frame antes do desenho. */
+static void ppSpecCompute(int trapezoidal) {
+    int i, s;
+    ppSpecInit();
+    for (i = 0; i < 256; i++)
+        s_scopeProcL[i] = (s_scopeProcL[i] + s_scopeProcR[i]) >> 1;
+    for (i = 0; i < 256; i++) { s_fftRe[i] = s_scopeProcL[i]; s_fftIm[i] = 0; }
+    for (s = 0; s < 8; s++) {
+        int span = 1 << s, half = 128 >> s, base, k;
+        for (base = 0; base < 256; base += 2 * half) {
+            for (k = 0; k < half; k++) {
+                int j = base + k, w = k * span;
+                int32_t sr = s_fftRe[j] + s_fftRe[j + half];
+                int32_t si = s_fftIm[j] + s_fftIm[j + half];
+                int32_t dr = s_fftRe[j] - s_fftRe[j + half];
+                int32_t di = s_fftIm[j] - s_fftIm[j + half];
+                s_fftRe[j] = sr;
+                s_fftIm[j] = si;
+                s_fftRe[j + half] = (int32_t) (((int64_t) dr * s_cosT[w] -
+                                                (int64_t) di * s_sinT[w]) >> 12);
+                s_fftIm[j + half] = (int32_t) (((int64_t) dr * s_sinT[w] +
+                                                (int64_t) di * s_cosT[w]) >> 12);
+            }
+        }
+    }
+    for (i = 0; i < 256; i++) {
+        int j = ppRev8(i);
+        if (j > i) {
+            int32_t tr = s_fftRe[i], ti = s_fftIm[i];
+            s_fftRe[i] = s_fftRe[j]; s_fftIm[i] = s_fftIm[j];
+            s_fftRe[j] = tr;         s_fftIm[j] = ti;
+        }
+    }
+    for (i = 0; i < 256; i++) { s_fftRe[i] >>= 7; s_fftIm[i] >>= 7; }
+
+    if (!trapezoidal) {
+        for (i = 0; i < 64; i++) {
+            uint32_t mag = (uint32_t) ppCsqrtU64(
+                (uint64_t) ((int64_t) s_fftRe[i] * s_fftRe[i]) +
+                (uint64_t) ((int64_t) s_fftIm[i] * s_fftIm[i]));
+            uint32_t inst = ppGainScale((int32_t) mag, kGains[i]);
+            int32_t eff = s_logLut[inst];
+            int32_t dec = (85 * s_specB[i]) / 100;
+            s_specB[i] = eff > dec ? eff : dec;
+        }
+    } else {
+        int b;
+        for (i = 0; i < 129; i++)
+            s_fftMag[i] = ppCsqrtU64(
+                (uint64_t) ((int64_t) s_fftRe[i] * s_fftRe[i]) +
+                (uint64_t) ((int64_t) s_fftIm[i] * s_fftIm[i]));
+        for (b = 1; b <= 64; b++) {
+            int loE = kEdge100[b - 1], hiE = kEdge100[b];
+            int acc = 0, prevX = loE, prevF = ppMagEdge(loE), x;
+            uint32_t inst;
+            int32_t eff, dec;
+            for (x = (loE / 100 + 1) * 100; x < hiE; x += 100) {
+                int f = s_fftMag[x / 100];
+                acc += ((prevF + f) * (x - prevX)) / 2;
+                prevX = x; prevF = f;
+            }
+            acc += ((prevF + ppMagEdge(hiE)) * (hiE - prevX)) / 2;
+            inst = ppGainScale(acc / (hiE - loE), kGains[b - 1]);
+            eff = s_logLut[inst];
+            dec = (85 * s_specB[b - 1]) / 100;
+            s_specB[b - 1] = eff > dec ? eff : dec;
+        }
+    }
+}
+
+/* Bandas 6 ponderadas (p13/p17/p22): fronteiras inclusivas [1,3,7,15,31,63],
+ * pesos [32,16,8,4,2,1] sobre s_specB (saida da cadeia direta). */
+static void ppBandAcc(int32_t acc[6]) {
+    static const int kBound[6] = { 1, 3, 7, 15, 31, 63 };
+    static const int kWeight[6] = { 32, 16, 8, 4, 2, 1 };
+    int b, k, slot = 0;
+    int32_t sum = 0;
+    for (b = 0; b < 6; b++) acc[b] = 0;
+    for (k = 0; k < 64; k++) {
+        sum += s_specB[k];
+        if (k == kBound[slot]) {
+            acc[slot] = sum * kWeight[slot];
+            sum = 0;
+            slot++;
+        }
+    }
+}
+
+/* p19: gerador de segmentos (func_80047A3C). Tipos alternam de familia:
+ * prev -1 -> rand%4; prev 0/1 -> 2+rand%2; prev 2/3 -> rand%2.
+ * len = 125 + rand%150. Posicao inicial pela tabela[0]. */
+static void ppSegGenerate(void) {
+    int prev = -1, k, t0;
+    for (k = 0; k < 15; k++) {
+        int t;
+        uint32_t r = ppRand16();
+        if (prev < 0)       t = (int) (r % 4u);
+        else if (prev < 2)  t = 2 + (int) (r % 2u);
+        else                t = (int) (r % 2u);
+        s_scopeSt.segType[k] = (uint8_t) t;
+        s_scopeSt.segLen[k] = (int16_t) (125 + (int) (ppRand16() % 150u));
+        prev = t;
+    }
+    t0 = s_scopeSt.segType[0];
+    if (t0 == 0) {
+        s_scopeSt.segStartX = 295 + (int) (ppRand16() % 50u);
+        s_scopeSt.segStartY = 0;
+    } else if (t0 == 1) {
+        s_scopeSt.segStartX = 295 + (int) (ppRand16() % 50u);
+        s_scopeSt.segStartY = ppScopeN();
+    } else {
+        /* tipo2 anda para a direita a partir de x=0; tipo3 para a
+         * esquerda a partir de x=639 (0x27F no asm, delay-slot). */
+        s_scopeSt.segStartX = (t0 == 3) ? 639 : 0;
+        s_scopeSt.segStartY = (ppScopeN() / 2) + (int) (ppRand16() % 40u) - 20;
+    }
 }
 
 static void ppDrawScope(DMAChain *chain) {
-    int speed  = (s_pp.scopeSpeed >= 1) ? (int) s_pp.scopeSpeed : 4;
-    int energy = (((int) s_pp.levelL + (int) s_pp.levelR + 1) * (speed + 2)) / 5;
-    int phase  = (int) (s_pp.scopePhase >> 2);
-    Pu20Rgb zero = { 0, 0, 0 };
-
-    /* True double-buffered 320x240p (authentic Sony PU-20 BIOS SoundScope):
-     * schedule front buffer (dispX) to flip inside VBlank via
-     * picoplayer_present_vblank() while drawing into hidden back buffer
-     * (drawX). Eliminates mid-scanout top-of-screen tearing/clipping! */
+    /* double-buffered 320x240 (BIOS scope is double-buffered 640x480) */
     int dispX = s_pp.scopeBuf ? 320 : 0;
     int drawX = s_pp.scopeBuf ? 0 : 320;
-    s_pp.scopeBuf ^= 1u;
+    Pu20Rgb c0, c1;
+    Pu20Rgb blk = { 0, 0, 0 };
+    int pat, j;
+    int CY = ppScopeCY();
+    int NN = ppScopeN();
 
+    s_pp.scopeBuf ^= 1u;
     s_pp.pendingDispX   = (int16_t) dispX;
     s_pp.hasPendingDisp = true;
 
-    if (s_pp.scopeTrailLevel > 0 && s_pp.scopeFrame > 0) {
-        /* Copy previous completed front buffer into back buffer before fading */
+    if (s_pp.scopeFrame > 0) {
         ppVramBlit(chain, dispX, 0, drawX, 0, 320, 240);
     }
 
@@ -2532,465 +3338,593 @@ static void ppDrawScope(DMAChain *chain) {
         setup[3] = gp0_fbOrigin(drawX, 0);
     }
 
-    /* Exact PU-20 BIOS subtraction trail:
-     * SQUARE cycles 4 trail levels: 0=OFF (pure clear), 1=SHORT (32),
-     * 2=MEDIUM (14), 3=LONG (6). Background ALWAYS stays pure (0,0,0)! */
-    if (s_pp.scopeTrailLevel > 0 && s_pp.scopeFrame > 0) {
-        static const uint8_t kFade[4] = { 255, 32, 14, 6 };
-        uint8_t fade = kFade[s_pp.scopeTrailLevel & 3u];
-        pu20DrawSubtractRect(chain, 0, 0, 320, 240, (Pu20Rgb){ fade, fade, fade });
+    /* fade/trail var (sgfx set_hold): TRIANGLE held -> 0x0800 (freeze),
+     * released -> +0x64/frame until 0xFF00 (cleared). The fade tile
+     * subtracts fade>>8 per frame over the copied previous frame.
+     * Burst do CIRCLE (sgfx_draw): timer ativo forca fade = 0xFF00
+     * (limpa o quadro a cada frame durante o sorteio). */
+    if (s_pp.scopeFadeTimer > 0) {
+        s_pp.scopeFade = 0xFF00;
+    } else if (s_pp.scopeHold) {
+        s_pp.scopeFade = 0x0800;
+    } else if (s_pp.scopeFade < 0x7FFF) {
+        s_pp.scopeFade = (uint16_t) (s_pp.scopeFade + 0x64);
     } else {
-        ppSolid(chain, 0, 0, 320, 240, zero);
+        s_pp.scopeFade = 0xFF00;
     }
-    /* Restore normal semi-trans blend so no mode can inherit GP0_BLEND_SUBTRACT */
+    if (s_pp.scopeFrame > 0) {
+        uint8_t fb = (uint8_t) (s_pp.scopeFade >> 8);
+        pu20DrawSubtractRect(chain, 0, 0, 320, 240, (Pu20Rgb){ fb, fb, fb });
+    } else {
+        ppSolid(chain, 0, 0, 320, 240, (Pu20Rgb){ 0, 0, 0 });
+    }
     pu20SetChainBlend(chain, GP0_BLEND_SEMITRANS);
 
-    switch (s_pp.scopeMode % PP_SCOPE_MODES) {
-        case 0: {
-            /* BIOS pos 0 / ID 0: 256 vertical Gouraud spikes from y=120 [c0] to y=120+dy [c1]. */
-            Pu20Rgb c0 = ppScopePaletteColor(0);
-            Pu20Rgb c1 = ppScopePaletteColor(2);
-            for (int i = 0; i < 256; i++) {
-                int x  = 32 + i;
-                int sL = ppGainScale((int) s_pp.scopeL[i]);
-                int sR = ppGainScale((int) s_pp.scopeR[i]);
-                int dy = ppClamp((sL + sR) >> 8, -112, 112);
-                pu20DrawGradientLine(chain, x, 120, c0, x, 120 + dy, c1, false);
-            }
-            break;
+    /* fade-timer random pattern burst (key_circle, func_8004A620) */
+    if (s_pp.scopeFadeTimer > 0) {
+        s_pp.scopeFadeTimer--;
+        if ((s_pp.frame & 1u) != 0) {
+            uint32_t r = (s_pp.rng = s_pp.rng * 1664525u + 1013904223u) >> 16;
+            int a1 = (int) (r % 23u);
+            s_pp.scopeMode = (uint8_t) (a1 < (int) s_pp.scopeMode ? a1 + 1 : a1);
+            if (s_pp.scopeMode > 23) s_pp.scopeMode = 23;
         }
+    }
 
-        case 1: {
-            /* BIOS pos 1 / ID 1: horizontal luminous ribbon modulated by ((L+R)>>7)+128. */
-            Pu20Rgb base = ppScopePaletteColor(0);
-            for (int i = 0; i < 256; i++) {
-                int x   = 32 + i;
-                int sL  = ppGainScale((int) s_pp.scopeL[i]);
-                int sR  = ppGainScale((int) s_pp.scopeR[i]);
-                int amp = ppClamp(((sL + sR) >> 7) + 128, 0, 255);
-                Pu20Rgb topC = { base.r, (uint8_t) amp, base.b };
-                Pu20Rgb botC = { (uint8_t) amp, base.g, (uint8_t)(base.b / 2) };
-                pu20DrawGradientLine(chain, x, 98, topC, x, 142, botC, false);
-            }
-            break;
+    /* func_80045050 apenas decrementa o timer do auto e desenha o
+     * indicador; o param_a so muda enquanto CROSS+UP/DOWN esta segurado
+     * (sgfx_key_*_cross por frame no handler, como na BIOS). */
+    if (s_pp.scopeAutoTimer > 0) {
+        s_pp.scopeAutoTimer--;
+    }
+
+    pat = s_pp.scopeMode % PP_SCOPE_PATTERNS;
+    ppScopeColors(pat, &c0, &c1);
+    s_pal0 = c0;
+    s_pal1 = c1;
+    s_pal2 = ppScopeLerp(c0, c1, 128);
+    s_pal3 = ppScopeLerp(c0, c1, 64);
+
+    if (pat == 3 || pat == 8)       ppSpecCompute(1);
+    else if (pat == 13 || pat == 17 || pat == 22) ppSpecCompute(0);
+
+    switch (pat) {
+    case 0: { /* func_8004860C: barras verticais do centro, mono clamp */
+        for (j = 0; j < 512; j++) {
+            int amp = ppClamp((s_scopeProcL[j] + s_scopeProcR[j]) >> 7, -255, 255);
+            ppLineB(chain, 64 + j, CY, s_pal0, 64 + j, CY + amp, s_pal1, false);
         }
-
-        case 2: {
-            /* BIOS pos 2 / ID 4: 256 stereo differential vertical ribbon (never collapses on mono). */
-            Pu20Rgb c0 = ppScopePaletteColor(0);
-            Pu20Rgb c1 = ppScopePaletteColor(2);
-            for (int i = 0; i < 256; i++) {
-                int x  = 32 + i;
-                int y0 = ppClamp(120 + (ppGainScale((int) s_pp.scopeL[i]) >> 8), 8, 232);
-                int y1 = ppClamp(120 - (ppGainScale((int) s_pp.scopeR[i]) >> 8), 8, 232);
-                if (y0 == y1) { y0 -= 1; y1 += 1; }
-                pu20DrawGradientLine(chain, x, y0, c0, x, y1, c1, false);
-            }
-            break;
+        break;
+    }
+    case 1: { /* func_8004875C: linhas verticais simetricas, cor por amostra */
+        int raio = ppScopeIsPal() ? 47 : 39;
+        for (j = 0; j < 512; j++) {
+            int cinza = ppClamp(((s_scopeProcL[j] + s_scopeProcR[j]) >> 7) + 128, 0, 255);
+            Pu20Rgb vc0 = { s_pal0.r, (uint8_t) cinza, s_pal0.b };
+            Pu20Rgb vc1 = { (uint8_t) cinza, s_pal2.g, s_pal2.b };
+            ppLineB(chain, 64 + j, CY - raio, vc0, 64 + j, CY + raio, vc1, false);
         }
-
-        case 3: {
-            /* BIOS pos 3 / ID 9: glowing red horizontal baseline with bouncing spectrum peaks. */
-            Pu20Rgb lineC = ppScopePaletteColor(0);
-            Pu20Rgb tipC  = ppScopePaletteColor(2);
-            pu20DrawGradientLine(chain, 28, 156, lineC, 292, 156, lineC, false);
-            pu20DrawGradientLine(chain, 28, 157, lineC, 292, 157, lineC, false);
-            for (int b = 0; b < 24; b++) {
-                int x  = 32 + b * 11;
-                int h  = ppClamp(((int) s_pp.spectrum[b] * (speed + 3)) / 5, 1, 136);
-                if (h > 2) {
-                    pu20DrawGradientTriangle(chain, x, 156 - h, tipC,
-                                             x - 5, 156, lineC, x + 5, 156, lineC, false);
+        break;
+    }
+    case 2: { /* func_80048E74: segmento A<->B por coluna */
+        for (j = 0; j < 512; j++) {
+            ppLineB(chain, 64 + j, CY + (s_scopeProcL[j] >> 7), s_pal0,
+                    64 + j, CY + (s_scopeProcR[j] >> 7), s_pal3, false);
+        }
+        break;
+    }
+    case 3: { /* func_80049430: 63 barras de espectro (trapezoidal) */
+        int baseY = CY + (ppScopeIsPal() ? 71 : 60);
+        int i;
+        for (i = 0; i < 63; i++) {
+            int h0 = s_specB[i] * 2;     if (h0 > baseY) h0 = baseY;
+            int h1 = s_specB[i + 1] * 2; if (h1 > baseY) h1 = baseY;
+            ppQuad4B(chain, 68 + 8 * i, baseY, s_pal0,
+                     68 + 8 * i, baseY - h0, s_pal3,
+                     68 + 8 * (i + 1), baseY, s_pal0,
+                     68 + 8 * (i + 1), baseY - h1, s_pal3, false);
+        }
+        pu20DrawGradientQuad(chain, 32, ppBY(baseY), 288, ppBY(baseY) + 1,
+                             s_pal0, s_pal0, s_pal0, s_pal0, false);
+        break;
+    }
+    case 4: { /* func_80048914: nuvem centro -> (B>>6, A>>6) */
+        for (j = 0; j < 512; j++) {
+            ppLineB(chain, 320, CY, s_pal0,
+                    320 + (s_scopeProcR[j] >> 6), CY + (s_scopeProcL[j] >> 6),
+                    s_pal3, false);
+        }
+        break;
+    }
+    case 5: { /* func_80048F98: ticks diagonais mono */
+        for (j = 0; j < 512; j++) {
+            int amp = (s_scopeProcL[j] + s_scopeProcR[j]) >> 7;
+            ppLineB(chain, 60 + j, CY + amp, s_pal3,
+                    68 + j, CY + amp + 8, s_pal0, false);
+        }
+        break;
+    }
+    case 6: { /* func_80048A38: leque de triangulos (511 + fechamento) */
+        int px = 0, py = 0, p0x = 0, p0y = 0, k;
+        for (k = 0; k < 512; k++) {
+            int R = ((s_scopeProcL[k] + s_scopeProcR[k]) >> 9) + 50;
+            int th = -1024 + 8 * k;
+            int x = 320 + ((R * ppCos4096(th)) >> 11);
+            int y = CY + ((R * ppSin4096(th)) >> 11);
+            if (k == 0) { p0x = x; p0y = y; }
+            if (k > 0) {
+                ppTriB(chain, 320, CY, s_pal0, px, py, s_pal3, x, y, s_pal3, false);
+            }
+            px = x; py = y;
+        }
+        ppTriB(chain, 320, CY, s_pal0, px, py, s_pal3, p0x, p0y, s_pal3, false);
+        break;
+    }
+    case 7: { /* func_800490CC: segmentos verticais conectando mono[k]->mono[k+1] */
+        for (j = 0; j < 511; j++) {
+            int y0 = CY + ((s_scopeProcL[j] + s_scopeProcR[j]) >> 7);
+            int y1 = CY + ((s_scopeProcL[j + 1] + s_scopeProcR[j + 1]) >> 7);
+            ppLineB(chain, 64 + j, y0, s_pal3, 64 + j, y1, s_pal3, false);
+        }
+        break;
+    }
+    case 8: { /* func_80049220: losangos de espectro (trapezoidal) */
+        int i;
+        for (i = 0; i < 64; i++) {
+            int h = s_specB[i] * 2;
+            int xc;
+            if (h >= 256) h = 255;
+            xc = 64 + 8 * (i + 1);
+            ppQuad4B(chain, xc, CY + h, ppPal(5),
+                     xc - 18, CY, ppPal(6),
+                     xc + 18, CY, ppPal(6),
+                     xc, CY - h, ppPal(4), false);
+        }
+        break;
+    }
+    case 9: { /* func_80044DAC: Lissajous X=A>>6, Y=(-B)>>6, verde por magnitude */
+        int px = 0, py = 0;
+        Pu20Rgb pc = { 0, 0, 0 };
+        int k;
+        for (k = 0; k < 512; k++) {
+            int dx = s_scopeProcL[k] >> 6;
+            int dy = (-s_scopeProcR[k]) >> 6;
+            int mag = (int) ppIsqrt64((uint64_t) (dx * dx) + (uint64_t) (dy * dy));
+            int br;
+            Pu20Rgb cc;
+            int x = 320 + dx, y = CY + dy;
+            if (k == 0) br = ppClamp(((150 - mag) * 192) / 150, 0, 192);
+            else        br = ppClamp(((256 - mag) * 3) >> 2, 0, 192);
+            cc.r = s_pal3.r; cc.g = (uint8_t) br; cc.b = s_pal3.b;
+            if (k > 0) ppLineB(chain, px, py, pc, x, y, cc, false);
+            px = x; py = y; pc = cc;
+        }
+        break;
+    }
+    case 10: { /* func_80046DE0: histograma de amplitude + quadrados mono */
+        int hist[15];
+        int t8 = (NN + 14) / 15;
+        int x = 64, d, i, jj;
+        for (jj = 0; jj < 15; jj++) hist[jj] = 0;
+        for (d = 0; d < 16; d++) {
+            for (i = 0; i < 32; i++) {
+                int ss = -(s_scopeProcL[d * 32 + i] + s_scopeProcR[d * 32 + i]);
+                int b = (ss >= 0) ? (ss >> 12) : -(((-ss) + 4095) >> 12);
+                if (b >= -7 && b <= 6) hist[b + 7]++;
+            }
+            for (jj = 0; jj < 15; jj++) {
+                if (hist[jj] > 0) {
+                    int h = hist[jj] * 4;
+                    int yc;
+                    Pu20Rgb cc;
+                    if (h > 32) h = 32;
+                    cc = ppScaleColor(s_pal0, h, 32);
+                    yc = CY - (jj - 7) * t8;
+                    ppRectB(chain, x, yc - t8 / 2, x + 32, yc + t8 / 2, cc, false);
+                    hist[jj] = 0;
                 }
             }
-            break;
+            x += 32;
         }
-
-        case 4: {
-            /* BIOS pos 4 / ID 2: 256 radial Gouraud rays from center (160,120). */
-            Pu20Rgb c0 = ppScopePaletteColor(0);
-            Pu20Rgb c1 = ppScopePaletteColor(2);
-            for (int i = 0; i < 256; i++) {
-                int x1 = ppClamp(160 + (ppGainScale((int) s_pp.scopeL[i]) >> 7), 8, 312);
-                int y1 = ppClamp(120 + (ppGainScale((int) s_pp.scopeR[i]) >> 7), 8, 232);
-                pu20DrawGradientLine(chain, 160, 120, c0, x1, y1, c1, false);
-            }
-            break;
+        for (i = 0; i < 512; i++) {
+            int ym = CY + ((s_scopeProcL[i] + s_scopeProcR[i]) >> 7);
+            ppRectB(chain, i + 56, ym - 8, i + 72, ym + 8, s_pal1, true);
         }
-
-        case 5: {
-            /* BIOS pos 7 / ID 6: crisp connected oscilloscope waveform across x=32..287. */
-            Pu20Rgb c = ppScopePaletteColor(2);
-            int py = ppClamp(120 + ((ppGainScale((int) s_pp.scopeL[0]) +
-                                     ppGainScale((int) s_pp.scopeR[0])) >> 8), 10, 230);
-            for (int i = 1; i < 256; i++) {
-                int x = 32 + i;
-                int y = ppClamp(120 + ((ppGainScale((int) s_pp.scopeL[i]) +
-                                        ppGainScale((int) s_pp.scopeR[i])) >> 8), 10, 230);
-                pu20DrawGradientLine(chain, x - 1, py, c, x, y, c, false);
-                py = y;
-            }
-            break;
+        break;
+    }
+    case 11: { /* func_800466CC: barras horizontais por linha (fade preto) */
+        int i;
+        for (i = 0; i < NN; i++) {
+            int s = s_scopeProcL[i] + s_scopeProcR[i];
+            int dx = s >> 7;
+            ppLineB(chain, dx + 220, i, blk, dx + 320, i, s_pal1, true);
+            ppLineB(chain, dx + 320, i, s_pal1, dx + 420, i, blk, true);
         }
-
-        case 6: {
-            /* BIOS pos 8 / ID 7: horizontal symmetric glowing spectrum spindle (24 mirrored quads). */
-            Pu20Rgb cTop = ppScopePaletteColor(2);
-            Pu20Rgb cMid = ppScopePaletteColor(1);
-            for (int b = 0; b < 24; b++) {
-                int x0 = 28 + b * 11;
-                int x1 = x0 + 11;
-                int h  = ppClamp(4 + ((int) s_pp.spectrum[b] * (speed + 3)) / 6, 4, 106);
-                pu20DrawGradientQuad(chain, x0, 120 - h, x1, 120,
-                                     zero, zero, cTop, cTop, false);
-                pu20DrawGradientQuad(chain, x0, 120, x1, 120 + h,
-                                     cMid, cMid, zero, zero, false);
-            }
-            break;
+        break;
+    }
+    case 12: { /* func_8004627C: leque centro->(clamp A>>6, clamp B>>6), 85 tris */
+        int limY = CY - 30;
+        int px = 320 + ppClamp(s_scopeProcL[0] >> 6, -290, 290);
+        int py = CY + ppClamp(s_scopeProcR[0] >> 6, -limY, limY);
+        int i;
+        for (i = 1; i <= 85; i++) {
+            int x = 320 + ppClamp(s_scopeProcL[i] >> 6, -290, 290);
+            int y = CY + ppClamp(s_scopeProcR[i] >> 6, -limY, limY);
+            ppTriB(chain, 320, CY, s_pal0, px, py, s_pal1, x, y, s_pal1, true);
+            px = x; py = y;
         }
-
-        case 7: {
-            /* BIOS pos 9 / ID 8: sparkling central stereo point cloud. */
-            Pu20Rgb base = ppScopePaletteColor(2);
-            for (int i = 0; i < 256; i++) {
-                int dx = ppGainScale((int) s_pp.scopeL[i]) >> 7;
-                int dy = ppGainScale((int) s_pp.scopeR[i]) >> 7;
-                int r  = (int) ppISqrtU32((uint32_t) (dx * dx + dy * dy));
-                int br = ppClamp(255 - r, 64, 255);
-                Pu20Rgb col = {
-                    (uint8_t) (((int) base.r * br) >> 8),
-                    (uint8_t) (((int) base.g * br) >> 8),
-                    (uint8_t) (((int) base.b * br) >> 8)
-                };
-                int x = ppClamp(160 + dx, 8, 310);
-                int y = ppClamp(120 + dy, 8, 230);
-                ppSolid(chain, x, y, 2, 2, col);
-            }
-            break;
+        break;
+    }
+    case 13: { /* func_800497DC: 6 barras trapezoidais ponderadas */
+        int32_t acc[6];
+        int32_t total = 0;
+        int R, x = 64, b;
+        ppBandAcc(acc);
+        for (b = 0; b < 6; b++) total += acc[b];
+        if (total == 0) {
+            for (b = 0; b < 6; b++) acc[b] = 1;
+            total = 6;
         }
-
-        case 8: {
-            /* BIOS pos 10 / ID 15: thick yellow semi-trans square wave + red core bar! */
-            Pu20Rgb yel = ppScopePaletteColor(2);
-            Pu20Rgb red = ppScopePaletteColor(0);
-            pu20SetChainBlend(chain, GP0_BLEND_SEMITRANS);
-            for (int i = 0; i < 128; i++) {
-                int x = 28 + i * 2;
-                int y = ppClamp(120 + ((ppGainScale((int) s_pp.scopeL[i * 2]) +
-                                        ppGainScale((int) s_pp.scopeR[i * 2])) >> 8), 20, 220);
-                pu20DrawSemiRect(chain, x - 3, y - 4, 6, 8, yel);
-            }
-            for (int b = 0; b < 32; b++) {
-                int x = 28 + b * 8;
-                int h = 4 + ((int) s_pp.spectrum[b % PP_SPECTRUM_BANDS] / 8);
-                ppSolid(chain, x, 120 - h / 2, 7, h, red);
-            }
-            break;
+        R = total >> 5;
+        if (R > 240) R = 240;
+        for (b = 0; b < 6; b++) {
+            int div = (int) (((int64_t) acc[b] * 512) / total);
+            int half = x + (div + 1) / 2;
+            Pu20Rgb pc = ppPalBand(b);
+            ppTriB(chain, x, CY - R, blk, half, CY + R, pc, x, CY + R, blk, false);
+            ppTriB(chain, half, CY - R, pc, x + div, CY + R, blk, half, CY + R, pc, false);
+            x += div;
         }
-
-        case 9: {
-            /* BIOS pos 11 / ID 11: full-height vertical glowing yellow wave (all 240 lines!) + white dots. */
-            Pu20Rgb c = ppScopePaletteColor(2);
-            pu20SetChainBlend(chain, GP0_BLEND_ADD);
-            for (int y = 0; y < 240; y++) {
-                int sL  = ppGainScale((int) s_pp.scopeL[y]);
-                int sR  = ppGainScale((int) s_pp.scopeR[y]);
-                int cx  = ppClamp(160 + (sL >> 8), 55, 265);
-                int dot = ppClamp(160 + (sR >> 9), 10, 309);
-                pu20DrawGradientLine(chain, cx - 54, y, zero, cx, y, c, true);
-                pu20DrawGradientLine(chain, cx, y, c, cx + 54, y, zero, true);
-                ppSolid(chain, dot, y, 2, 1, ppWhite);
-            }
-            break;
-        }
-
-        case 10: {
-            /* BIOS pos 12 / ID 10: translucent golden origami/wing triangles connecting stereo path. */
-            Pu20Rgb c0 = ppScopePaletteColor(2);
-            Pu20Rgb c1 = ppScopePaletteColor(1);
-            int xA = 160, yA = 120;
-            int xB = ppClamp(160 + (ppGainScale((int) s_pp.scopeL[0]) >> 7), 12, 308);
-            int yB = ppClamp(120 + (ppGainScale((int) s_pp.scopeR[0]) >> 7), 12, 228);
-
-            pu20SetChainBlend(chain, GP0_BLEND_SEMITRANS);
-            for (int k = 1; k < 16; k++) {
-                int idx = k * 16;
-                int xC  = ppClamp(160 + (ppGainScale((int) s_pp.scopeL[idx]) >> 7), 12, 308);
-                int yC  = ppClamp(120 + (ppGainScale((int) s_pp.scopeR[idx]) >> 7), 12, 228);
-                pu20DrawGradientTriangle(chain, xA, yA, c0, xB, yB, c1, xC, yC, c0, true);
-                xA = xB; yA = yB;
-                xB = xC; yB = yC;
-            }
-            break;
-        }
-
-        case 11: {
-            /* BIOS pos 13 / ID 16: 6 full-height breathing glowing spectrum light pillars! */
-            static const int centers[6] = { 41, 76, 120, 171, 222, 270 };
-            static const int maxHalf[6] = { 17, 22,  27,  27,  26,  24 };
-            for (int b = 0; b < 6; b++) {
-                int lvl = ((int) s_pp.spectrum[b * 4] +
-                           s_pp.spectrum[b * 4 + 1] +
-                           s_pp.spectrum[b * 4 + 2] +
-                           s_pp.spectrum[b * 4 + 3]) / 4;
-                int halfW = ppClamp(5 + (lvl * (maxHalf[b] - 5)) / 75, 5, maxHalf[b]);
-                int cx    = centers[b];
-                Pu20Rgb c = ppScopePaletteColor(b);
-                pu20DrawGradientQuad(chain, cx - halfW, 14, cx, 226,
-                                     zero, c, zero, c, false);
-                pu20DrawGradientQuad(chain, cx, 14, cx + halfW, 226,
-                                     c, zero, c, zero, false);
-            }
-            break;
-        }
-
-        case 12: {
-            /* BIOS pos 14 / ID 23: horizontal 30-block segmented red equalizer bar (amplitude histogram). */
-            int bins[30];
-            Pu20Rgb base = ppScopePaletteColor(0);
-
-            memset(bins, 0, sizeof(bins));
-            for (int i = 0; i < 256; i++) {
-                int sum = ppGainScale((int) s_pp.scopeL[i]) +
-                          ppGainScale((int) s_pp.scopeR[i]);
-                int idx = ppClamp((sum >> 11) + 15, 0, 29);
-                bins[idx]++;
-            }
-            for (int b = 0; b < 30; b++) {
-                int cnt = bins[b] > 16 ? 16 : bins[b];
-                int br  = 40 + cnt * 13;
-                Pu20Rgb col = {
-                    (uint8_t) (((int) base.r * br) >> 8),
-                    (uint8_t) (((int) base.g * br) >> 8),
-                    (uint8_t) (((int) base.b * br) >> 8)
-                };
-                ppSolid(chain, 25 + b * 9, 108, 8, 24, col);
-            }
-            break;
-        }
-
-        case 13: {
-            /* BIOS pos 15 / ID 13: dual side vertical glowing yellow zig-zag waves (full height y=0..239!). */
-            Pu20Rgb cL = ppScopePaletteColor(2);
-            Pu20Rgb cR = ppScopePaletteColor(1);
-            pu20SetChainBlend(chain, GP0_BLEND_ADD);
-            for (int i = 0; i < 120; i++) {
-                int y   = i * 2;
-                int idx = (i * 255) / 119;
-                int xL  = ppClamp(62 + (ppGainScale((int) s_pp.scopeL[idx]) >> 8), 8, 148);
-                int xR  = ppClamp(258 - (ppGainScale((int) s_pp.scopeR[idx]) >> 8), 172, 312);
-                pu20DrawGradientLine(chain, 8, y, zero, xL, y, cL, true);
-                pu20DrawGradientLine(chain, 8, y + 1, zero, xL, y + 1, cL, true);
-                pu20DrawGradientLine(chain, xR, y, cR, 312, y, zero, true);
-                pu20DrawGradientLine(chain, xR, y + 1, cR, 312, y + 1, zero, true);
-            }
-            break;
-        }
-
-        case 14: {
-            /* BIOS pos 16 / ID 12: closed glowing red Lissajous ribbon. */
-            Pu20Rgb c = ppScopePaletteColor(0);
-            int dx0 = ppGainScale((int) s_pp.scopeL[0]) >> 7;
-            int dy0 = ppGainScale((int) s_pp.scopeR[0]) >> 7;
-            int ox0 = ppClamp(160 + dx0, 12, 308);
-            int oy0 = ppClamp(120 + dy0, 12, 228);
-            int ix0 = ppClamp(160 + (dx0 * 210) / 256, 12, 308);
-            int iy0 = ppClamp(120 + (dy0 * 210) / 256, 12, 228);
-
-            pu20SetChainBlend(chain, GP0_BLEND_ADD);
-            for (int i = 2; i < 256; i += 2) {
-                int dx = ppGainScale((int) s_pp.scopeL[i]) >> 7;
-                int dy = ppGainScale((int) s_pp.scopeR[i]) >> 7;
-                int ox1 = ppClamp(160 + dx, 12, 308);
-                int oy1 = ppClamp(120 + dy, 12, 228);
-                int ix1 = ppClamp(160 + (dx * 210) / 256, 12, 308);
-                int iy1 = ppClamp(120 + (dy * 210) / 256, 12, 228);
-                pu20DrawGradientTriangle(chain, ix0, iy0, zero, ox0, oy0, c, ox1, oy1, c, true);
-                pu20DrawGradientTriangle(chain, ix0, iy0, zero, ox1, oy1, c, ix1, iy1, zero, true);
-                ox0 = ox1; oy0 = oy1; ix0 = ix1; iy0 = iy1;
-            }
-            break;
-        }
-
-        case 15: {
-            /* BIOS pos 17 / ID 17: 3-layer translucent mirrored mountain spectrum peaks. */
-            pu20SetChainBlend(chain, GP0_BLEND_SEMITRANS);
-            for (int k = 0; k < 4; k++) {
-                int h = ppClamp(14 + ((int) s_pp.spectrum[k * 3] * 94) / 100, 14, 106);
-                int cx = 52 + k * 72;
-                Pu20Rgb tip = ppScopePaletteColor(2);
-                pu20DrawGradientTriangle(chain, cx, 120 - h, tip, cx - 32, 120, zero, cx + 32, 120, zero, true);
-                pu20DrawGradientTriangle(chain, cx, 120 + h, tip, cx - 32, 120, zero, cx + 32, 120, zero, true);
-            }
-            for (int k = 0; k < 8; k++) {
-                int h = ppClamp(10 + ((int) s_pp.spectrum[(k * 2 + 4) % PP_SPECTRUM_BANDS] * 60) / 100, 10, 68);
-                int cx = 32 + k * 36;
-                Pu20Rgb tip = ppScopePaletteColor(1);
-                pu20DrawGradientTriangle(chain, cx, 120 - h, tip, cx - 19, 120, zero, cx + 19, 120, zero, true);
-                pu20DrawGradientTriangle(chain, cx, 120 + h, tip, cx - 19, 120, zero, cx + 19, 120, zero, true);
-            }
-            for (int k = 0; k < 24; k++) {
-                int h = ppClamp(8 + ((int) s_pp.spectrum[k] * 32) / 100, 8, 38);
-                int cx = 12 + k * 12;
-                Pu20Rgb tip = ppScopePaletteColor(4);
-                pu20DrawGradientTriangle(chain, cx, 120 - h, tip, cx - 8, 120, zero, cx + 8, 120, zero, true);
-                pu20DrawGradientTriangle(chain, cx, 120 + h, tip, cx - 8, 120, zero, cx + 8, 120, zero, true);
-            }
-            break;
-        }
-
-        case 16: {
-            /* BIOS pos 18 / ID 18: 3 concentric pulsing circular rings (1:1 square pixels!). */
-            static const int baseR[3] = { 72, 42, 20 };
-            static const int thick[3] = { 8, 5, 4 };
-            Pu20Rgb ring[3];
-            ring[0] = (s_pp.scopePalette == 0) ? (Pu20Rgb){ 255, 168, 168 } : ppScopePaletteColor(0);
-            ring[1] = (s_pp.scopePalette == 0) ? (Pu20Rgb){ 255, 255, 148 } : ppScopePaletteColor(2);
-            ring[2] = (s_pp.scopePalette == 0) ? (Pu20Rgb){ 255, 255,  48 } : ppScopePaletteColor(4);
-            for (int k = 0; k < 3; k++) {
-                int band = (int) s_pp.spectrum[k * 6];
-                int rOut = ppClamp(baseR[k] + (band * (3 - k)) / 8 + (energy * (k + 1)) / 7, 10, 108);
-                int rIn  = rOut - thick[k];
-                if (rIn < 3) rIn = 3;
-                pu20DrawRing(chain, 160, 120, rIn, rOut, ring[k], 32);
-            }
-            break;
-        }
-
-        case 17: {
-            /* BIOS pos 19 / ID 19: orthogonal pink neon walker (vivid solid tiles, never vanishes!). */
-            Pu20Rgb pink = (s_pp.scopePalette == 0) ? (Pu20Rgb){ 255, 132, 132 }
-                                                    : ppScopePaletteColor(2);
-            if (s_pp.scopeFrame == 0) {
-                s_pp.turtleX = 160;
-                s_pp.turtleY = 120;
-                s_pp.turtleDir = 0;
-            }
-            for (int s = 0; s < 24; s++) {
-                int smp = ppGainScale((int) s_pp.scopeL[s * 10]) +
-                          ppGainScale((int) s_pp.scopeR[s * 10]);
-                int step = smp >> 11;
-                if (step < -8) step = -8;
-                if (step >  8) step =  8;
-                if ((s & 7) == 0 && (step > 1 || step < -1)) {
-                    s_pp.turtleDir = (uint8_t) ((s_pp.turtleDir + 1) & 3u);
+        break;
+    }
+    case 14: { /* func_800482B0: waterfall de histograma (blocos de 16) */
+        int hist[30];
+        int s3 = (NN + 29) / 30;
+        int t4 = s3 / 2;
+        int xc = 64, i, b;
+        for (b = 0; b < 30; b++) hist[b] = 0;
+        for (i = 0; i < 512; i++) {
+            int ss = -(s_scopeProcL[i] + s_scopeProcR[i]);
+            int idx = (ss >= 0) ? (ss >> 11) : -(((-ss) + 2047) >> 11);
+            if (idx >= -15 && idx <= 14) hist[idx + 15]++;
+            if ((i & 15) == 15) {
+                for (b = 0; b < 30; b++) {
+                    if (hist[b] > 0) {
+                        int Yc = CY - (b - 15) * s3;
+                        ppRectB(chain, xc - 10, Yc - 10 - t4,
+                                xc + 26, Yc + 10 + t4, s_pal0, true);
+                        hist[b] = 0;
+                    }
                 }
-                int mag = (step >= 0 ? step + 3 : -step + 3);
-                if (s_pp.turtleDir == 0)      s_pp.turtleX += mag;
-                else if (s_pp.turtleDir == 1) s_pp.turtleY += mag;
-                else if (s_pp.turtleDir == 2) s_pp.turtleX -= mag;
-                else                          s_pp.turtleY -= mag;
-
-                if (s_pp.turtleX < 14)  { s_pp.turtleX = 14;  s_pp.turtleDir = 0; }
-                if (s_pp.turtleX > 306) { s_pp.turtleX = 306; s_pp.turtleDir = 2; }
-                if (s_pp.turtleY < 14)  { s_pp.turtleY = 14;  s_pp.turtleDir = 1; }
-                if (s_pp.turtleY > 226) { s_pp.turtleY = 226; s_pp.turtleDir = 3; }
-
-                ppSolid(chain, s_pp.turtleX - 5, s_pp.turtleY - 5, 10, 10, pink);
+                xc += 16;
             }
-            break;
         }
-
-        case 18: {
-            /* BIOS pos 20 / ID 20: vertical aurora hourglass column (24 rows x 10px = 240px) + white contours. */
-            Pu20Rgb topC = ppScopePaletteColor(0);
-            Pu20Rgb botC = (s_pp.scopePalette == 1)
-                               ? (Pu20Rgb){  48, 128, 255 }
-                               : (Pu20Rgb){ 192,  24, 255 };
-            int prevL = 160, prevR = 160, prevY = 0;
-            for (int row = 0; row < 24; row++) {
-                int y0    = row * 10;
-                int y1    = y0 + 10;
-                int smp   = ppGainScale((int) s_pp.scopeL[(row * 10) % 256]);
-                int amp   = (smp < 0 ? -smp : smp) / 720;
-                int dist  = (row < 12) ? (12 - row) : (row - 12);
-                int coreW = ppClamp(4 + dist * 2 + amp / 2, 4, 38);
-                int glowW = ppClamp(coreW + 30 + energy, 14, 108);
-                Pu20Rgb mid;
-                pu20Blend(&topC, &botC, (row * 255) / 23, &mid);
-                pu20DrawGradientQuad(chain, 160 - glowW, y0, 160 - coreW, y1, zero, mid, zero, mid, false);
-                pu20DrawGradientQuad(chain, 160 - coreW, y0, 160 + coreW, y1, mid, mid, mid, mid, false);
-                pu20DrawGradientQuad(chain, 160 + coreW, y0, 160 + glowW, y1, mid, zero, mid, zero, false);
-                if (row > 0) {
-                    pu20DrawGradientLine(chain, prevL, prevY, ppWhite, 160 - coreW, y0, ppWhite, false);
-                    pu20DrawGradientLine(chain, prevR, prevY, ppWhite, 160 + coreW, y0, ppWhite, false);
+        break;
+    }
+    case 15: { /* func_80046990: duas barras horizontais por linha (A e B) */
+        int i;
+        int64_t sum = 0;
+        int m;
+        for (i = 0; i < NN; i++) {
+            int a = s_scopeProcL[i], b = s_scopeProcR[i];
+            sum += (a < 0 ? -a : a) + (b < 0 ? -b : b);
+        }
+        m = (int) (sum >> 14);
+        /* Linhas pares: num buffer 240p, i e i+1 cairiam na mesma linha
+         * (opacas, a segunda cobre a primeira) — desenhar 1 a cada 2
+         * amostras tem o mesmo resultado visual com metade dos pacotes. */
+        for (i = 0; i < NN; i += 2) {
+            int la = s_scopeProcL[i] >> 6;
+            int rb = s_scopeProcR[i] >> 6;
+            ppLineB(chain, 220 + (la - m), i, blk, 320 + (la - m), i, s_pal1, false);
+            ppLineB(chain, 320 + (la - m), i, s_pal1, 420 + (la - m), i, blk, false);
+            ppLineB(chain, 220 + (rb + m), i, blk, 320 + (rb + m), i, s_pal1, false);
+            ppLineB(chain, 320 + (rb + m), i, s_pal1, 420 + (rb + m), i, blk, false);
+        }
+        break;
+    }
+    case 16: { /* func_80047250: fita centro->externo (escala cruzada /30) */
+        int i;
+        int p0x, p0y, q0x, q0y;
+        /* SC(v) = (30*v + (v<0?255:0))>>8 */
+        p0x = 320 + ((((-s_scopeProcR[0]) >> 6) * 30 +
+                      (((-s_scopeProcR[0]) >> 6) < 0 ? 255 : 0)) >> 8);
+        p0y = CY + (((s_scopeProcL[0] >> 6) * 30 +
+                     ((s_scopeProcL[0] >> 6) < 0 ? 255 : 0)) >> 8);
+        q0x = 320 + (s_scopeProcL[0] >> 6);
+        q0y = CY + ((-s_scopeProcR[0]) >> 6);
+        for (i = 1; i < 256; i++) {
+            int a3 = s_scopeProcL[i] >> 6;
+            int t0 = (-s_scopeProcR[i]) >> 6;
+            int p1x = 320 + ((t0 * 30 + (t0 < 0 ? 255 : 0)) >> 8);
+            int p1y = CY + ((a3 * 30 + (a3 < 0 ? 255 : 0)) >> 8);
+            int q1x = 320 + a3;
+            int q1y = CY + t0;
+            ppQuad4B(chain, p0x, p0y, blk, q0x, q0y, s_pal0,
+                     p1x, p1y, blk, q1x, q1y, s_pal0, true);
+            p0x = p1x; p0y = p1y; q0x = q1x; q0y = q1y;
+        }
+        break;
+    }
+    case 17: { /* func_80049B0C: triangulos de espectro espelhados */
+        static const int kDivs[6]  = { 32, 50, 100, 200, 300, 400 };
+        static const int kPasso[6] = { 20, 40, 60, 80, 100, 120 };
+        int32_t acc[6];
+        int k;
+        ppBandAcc(acc);
+        for (k = 0; k < 6; k++) {
+            int b = 5 - k;
+            int h = ppClamp((int) (acc[b] >> 3), 1, 240);
+            int x0 = (int) ((acc[b] >> 4) % kDivs[k]);
+            int cnt = (kDivs[k] + 511) / kDivs[k];
+            int jj;
+            Pu20Rgb pc = ppPalBand(b);
+            for (jj = 0; jj < cnt; jj++) {
+                ppTriB(chain, x0, CY, blk, x0 + kPasso[k], CY, blk,
+                       x0 + kPasso[k] / 2, CY - h, pc, false);
+                ppTriB(chain, 640 - x0, CY, blk, 640 - (x0 + kPasso[k]), CY, blk,
+                       640 - (x0 + kPasso[k] / 2), CY + h, pc, false);
+                x0 += kDivs[k];
+            }
+        }
+        break;
+    }
+    case 18: { /* func_80043C90: 3 passadas de quadrados polares (frames anteriores) */
+        static const int kOff[3]  = { 70, 45, 20 };
+        static const int kFase[3] = { 0, -256, -512 };
+        static const int kH[3]    = { 10, 5, 2 };
+        static const uint16_t kDivS[9] = { 1, 2, 4, 6, 12, 15, 20, 30, 60 };
+        int slot = s_scopeSt.slot;
+        int pass, i;
+        for (i = 0; i < 512; i++)
+            s_scopeSt.magBuf[slot][i] =
+                (int16_t) ((s_scopeProcL[i] + s_scopeProcR[i]) >> 9);
+        for (pass = 2; pass >= 0; pass--) {
+            int src = (slot + pass) % 3;
+            for (i = 0; i < 512; i++) {
+                int r = (int) s_scopeSt.magBuf[src][i] + kOff[pass];
+                int th = s_scopeSt.phaseA0 + kFase[pass] + 8 * i;
+                int cx = 320 + ((r * ppCos4096(th)) >> 11);
+                int cy = CY + ((r * ppSin4096(th)) >> 11);
+                int h = kH[pass];
+                ppRectB(chain, cx - h, cy - h, cx + h, cy + h, ppPal(pass), false);
+            }
+        }
+        s_scopeSt.phaseA0 += 8;
+        if ((s_pp.scopeCapCnt % kDivS[s_pp.scopeParamB <= 8u ? s_pp.scopeParamB : 8u]) == 0)
+            s_scopeSt.slot = (uint8_t) ((slot + 2) % 3);
+        break;
+    }
+    case 19: { /* func_800474FC: trilha de quadrados por segmentos aleatorios */
+        int seg, x, y, t3 = 0, crossings = 0, prevSign = -1;
+        if (s_scopeSt.segGen) {
+            ppSegGenerate();
+            s_scopeSt.segGen = false;
+        }
+        x = s_scopeSt.segStartX;
+        y = s_scopeSt.segStartY;
+        for (seg = 0; seg < 15; seg++) {
+            int type = s_scopeSt.segType[seg];
+            int len = s_scopeSt.segLen[seg];
+            int dist = 0;
+            while (dist < len) {
+                int rawSum = (int) s_scopeRawL[t3] + (int) s_scopeRawR[t3];
+                int sign = (rawSum >= 0) ? 1 : -1;
+                int mag, cx, cy, lastCx, lastCy;
+                if (sign != prevSign) { crossings++; prevSign = sign; }
+                mag = (s_scopeProcL[t3] + s_scopeProcR[t3]) >> 10;
+                cx = (type < 2) ? x + mag : x;
+                cy = (type < 2) ? y : y + mag;
+                if (x >= -11 && x < 651 && y >= -11 && y < NN + 11) {
+                    ppRectB(chain, cx - 11, cy - 11, cx + 11, cy + 11, s_pal0, true);
                 }
-                prevL = 160 - coreW; prevR = 160 + coreW; prevY = y0;
+                lastCx = cx; lastCy = cy;
+                if (type == 0) y += 4;
+                else if (type == 2) x += 4;
+                else if (type == 3) x -= 4;
+                dist += (type < 2) ? 3 : 4;
+                t3 = (t3 + 1) & 511;
+                if (dist >= len && seg < 14) {
+                    if (type < 2) { x = lastCx - mag; y = lastCy; }
+                    else          { x = lastCx; y = lastCy - mag; }
+                    break;
+                }
             }
-            break;
         }
-
-        case 19: {
-            /* BIOS pos 21 / ID 14: 3D stereo block spiral (1:1 square pixels). */
-            Pu20Rgb c0 = ppScopePaletteColor(0);
-            Pu20Rgb c1 = ppScopePaletteColor(2);
-            pu20SetChainBlend(chain, GP0_BLEND_SEMITRANS);
-            for (int i = 0; i < 128; i++) {
-                int dx = ppGainScale((int) s_pp.scopeL[i * 2]) >> 7;
-                int dy = ppGainScale((int) s_pp.scopeR[i * 2]) >> 7;
-                int sz = (int) (ppISqrtU32((uint32_t) (dx * dx + dy * dy)) >> 3);
-                int cx = ppClamp(160 + dx, 12, 308);
-                int cy = ppClamp(120 + dy, 12, 228);
-                if (sz < 2) sz = 2;
-                if (sz > 10) sz = 10;
-                pu20DrawGradientQuad(chain, cx - sz, cy - sz, cx + sz, cy + sz,
-                                     c0, c1, c0, c1, true);
-            }
-            break;
+        /* Predicado de regeneracao do asm (15755-15793): regen se
+         * contador%240==0, ou (crossings<30 && prevCross>=thresh &&
+         * thresh>=61 && crossings<thresh/2). Saias: thresh recebe o
+         * prevCross anterior a cada saida. */
+        s_scopeSt.exitCnt++;
+        if ((s_scopeSt.exitCnt % 240) == 0 ||
+            (crossings < 30 &&
+             s_scopeSt.prevCross >= s_scopeSt.threshCross &&
+             s_scopeSt.threshCross >= 61 &&
+             crossings < (s_scopeSt.threshCross >> 1))) {
+            s_scopeSt.exitCnt = 0;
+            s_scopeSt.segGen = true;
         }
-
-        case 20: {
-            /* BIOS pos 22 / ID 21: 6 rotating conical frequency discs (true 1:1 circles!). */
-            for (int b = 0; b < 6; b++) {
-                int lvl = ((int) s_pp.spectrum[b * 4] +
-                           s_pp.spectrum[b * 4 + 1] +
-                           s_pp.spectrum[b * 4 + 2] +
-                           s_pp.spectrum[b * 4 + 3]) / 4;
-                int cx  = 59 + b * 40;
-                int r   = ppClamp(9 + (lvl * 22) / 80, 9, 32);
-                int ang = (phase * 4 + b * 55) % 360;
-                pu20DrawShadedDisc(chain, cx, 120, r, ppScopePaletteColor(b), ang, 20);
-            }
-            break;
+        s_scopeSt.threshCross = s_scopeSt.prevCross;
+        s_scopeSt.prevCross = crossings;
+        break;
+    }
+    case 20: { /* func_80047CE0: linha central + laterais com fade (mag a cada 16) */
+        int32_t soma = 0;
+        int32_t sel;
+        int Rr, x;
+        int t1, s6, t2 = 1;
+        int i;
+        for (i = 0; i < NN / 2; i++) {
+            int v = (int) s_scopeRawL[i] + (int) s_scopeRawR[i];
+            soma += (v < 0) ? -v : v;
         }
-
-        default: {
-            /* BIOS pos 23 / ID 22: circular red radar (true 1:1 circle!). */
-            int angle0 = (phase * 4) % 360;
-            Pu20Rgb c     = ppScopePaletteColor(0);
-            Pu20Rgb sweep = { (uint8_t)(c.r / 4), (uint8_t)(c.g / 4), (uint8_t)(c.b / 4) };
-            Pu20Rgb dim   = { (uint8_t)(c.r / 12), (uint8_t)(c.g / 12), (uint8_t)(c.b / 12) };
-
-            pu20SetChainBlend(chain, GP0_BLEND_ADD);
-            for (int w = 0; w < 4; w++) {
-                int a0 = angle0 + w * 10;
-                int a1 = a0 + 10;
-                int x1 = 160 + ((108 * pu20CosQ12(a0)) >> 12);
-                int y1 = 120 + ((108 * pu20SinQ12(a0)) >> 12);
-                int x2 = 160 + ((108 * pu20CosQ12(a1)) >> 12);
-                int y2 = 120 + ((108 * pu20SinQ12(a1)) >> 12);
-                Pu20Rgb col = (w == 3) ? sweep : dim;
-                pu20DrawGradientTriangle(chain, 160, 120, zero, x1, y1, col, x2, y2, col, true);
+        if (soma < s_scopeSt.smoothEC) sel = (s_scopeSt.smoothEC * 248) >> 8;
+        else                            sel = soma;
+        s_scopeSt.smoothEC = sel;
+        Rr = sel >> 14;
+        if (Rr > 200) Rr = 200;
+        t1 = (s_scopeProcL[0] + s_scopeProcR[0]) >> 8;
+        if (t1 < 0) t1 = -t1;
+        s6 = t1;
+        for (x = 0; x < NN + 8; x += 2) { /* ver nota do p15 (linhas pares) */
+            int y = x - 8;
+            int diff, frac, interp, hp, tt;
+            Pu20Rgb cc;
+            if ((x & 15) == 0) {
+                s6 = t1;
+                t1 = (s_scopeProcL[t2] + s_scopeProcR[t2]) >> 8;
+                if (t1 < 0) t1 = -t1;
+                t2++;
             }
-            for (int s = 0; s < 128; s++) {
-                int a   = (s * 360) / 128 + angle0;
-                int sum = ppGainScale((int) s_pp.scopeL[s * 2]) +
-                          ppGainScale((int) s_pp.scopeR[s * 2]);
-                int r   = ppClamp(58 + (sum >> 10) + energy, 22, 106);
-                int x   = 160 + ((r * pu20CosQ12(a)) >> 12);
-                int y   = 120 + ((r * pu20SinQ12(a)) >> 12);
-                ppSolid(chain, x - 2, y - 2, 4, 4, c);
-            }
-            pu20DrawFlatDisc(chain, 160, 120, 17, zero);
-            break;
+            if ((x & 7) == 0) s_scopeSt.huePos--;
+            /* BIOS interpola a magnitude entre leituras (frac reverso) so
+             * para os pontos degenerados (0x40) de comprimento zero, que
+             * nao renderizam; as linhas visiveis usam s6 (mag anterior). */
+            diff = t1 - s6;
+            frac = x - (((x + 15) >> 4) << 4);
+            interp = s6 + (diff * frac) / 16;
+            (void) interp;
+            hp = (int) (s_scopeSt.huePos & 255);
+            tt = (hp < 128) ? (hp * 255) / 127 : ((255 - hp) * 255) / 127;
+            cc = ppScopeLerp(s_pal0, s_pal1, tt);
+            ppLineB(chain, 321 - s6, y, cc, 319 + s6, y, cc, true);
+            ppLineB(chain, 320 - Rr - s6, y, blk, 320 - s6, y, cc, true);
+            ppLineB(chain, 320 + s6, y, cc, 320 + s6 + Rr, y, blk, true);
         }
+        break;
+    }
+    case 21: { /* func_80045FC4: quadrados sombreados em (A>>6, B>>6) */
+        int i;
+        for (i = 0; i < 512; i++) {
+            int sL = s_scopeProcL[i] >> 6;
+            int sR = s_scopeProcR[i] >> 6;
+            int h = (int) (ppCsqrtU64((uint64_t) ((int64_t) sL * sL) +
+                                      (uint64_t) ((int64_t) sR * sR)) >> 10);
+            int cx, cy;
+            if (h < 1) h = 1;
+            cx = 320 + sL;
+            cy = CY + sR;
+            pu20DrawGradientQuad(chain, ppBX(cx - h), ppBY(cy - h),
+                                 ppBX(cx + h), ppBY(cy + h),
+                                 s_pal0, s_pal1, s_pal0, s_pal1, false);
+        }
+        break;
+    }
+    case 22: { /* func_80049F94: 6 aneis de triangulos sobre espectro direto */
+        int32_t acc[6], prod[6];
+        int32_t soma = 0;
+        int escala, dist50, dir = 1, b;
+        ppBandAcc(acc);
+        for (b = 0; b < 6; b++) { prod[b] = acc[b]; soma += prod[b]; }
+        if (soma == 0) {
+            for (b = 0; b < 6; b++) prod[b] = 1;
+            soma = 6;
+        }
+        escala = (int) (soma >> 3);
+        if (escala > 1280) escala = 1280;
+        dist50 = (640 - escala) >> 1;
+        for (b = 0; b < 6; b++) {
+            int Rb = (int) ((((int64_t) escala * prod[b]) / soma) >> 1);
+            int th1, cx, cy, dxp, dyp, jj;
+            Pu20Rgb bandCol, cold;
+            if (Rb == 0) continue;
+            s_scopeSt.angleState[b] += (2000 * dir) / Rb;
+            dir = -dir;
+            th1 = s_scopeSt.angleState[b] + s_scopeSt.phaseF4;
+            dist50 += Rb;
+            cx = 320 + (((dist50 - 320) * ppCos4096(s_scopeSt.phaseF4)) >> 12);
+            cy = CY + (((dist50 - 320) * ppSin4096(s_scopeSt.phaseF4)) >> 12);
+            dxp = (Rb * ppCos4096(th1)) >> 12;
+            dyp = (Rb * ppSin4096(th1)) >> 12;
+            /* BIOS: AE3C += 20 por banda ([90sp] += 0x14) — matiz gira. */
+            bandCol = ppHueRotate(s_pal0, b * 20);
+            cold = bandCol;
+            for (jj = 1; jj <= 32; jj++) {
+                int th = th1 + 128 * jj;
+                int dx = (Rb * ppCos4096(th)) >> 12;
+                int dy = (Rb * ppSin4096(th)) >> 12;
+                int a16 = 16 - jj;
+                Pu20Rgb cnew;
+                if (a16 < 0) a16 = -a16;
+                cnew = ppScaleColor(bandCol, a16, 16);
+                ppTriB(chain, cx, cy, cnew,
+                       cx + dxp, cy + dyp, cold,
+                       cx + dx, cy + dy, cnew, false);
+                cold = cnew;
+                dxp = dx; dyp = dy;
+            }
+            dist50 += Rb;
+        }
+        s_scopeSt.phaseF4 += 8;
+        break;
+    }
+    case 23: { /* func_8004467C: nuvem polar normalizada + anel radial */
+        int mn = 0, mx = 0, off, cand, Rr, i;
+        int phase = s_scopeSt.phaseCC;
+        for (i = 0; i < 512; i++) {
+            int mi = (s_scopeProcL[i] + s_scopeProcR[i]) >> 9;
+            if (i == 0) { mn = mi; mx = mi; }
+            else {
+                if (mi < mn) mn = mi;
+                if (mi > mx) mx = mi;
+            }
+        }
+        off = 20 - mn;
+        cand = 20 + (mx - mn);
+        if (cand < s_scopeSt.smoothD0) cand = (s_scopeSt.smoothD0 * 252) >> 8;
+        s_scopeSt.smoothD0 = cand;
+        Rr = cand + 4;
+        if (Rr > 200) Rr = 200;
+        for (i = 0; i < 512; i++) {
+            int mi = (s_scopeProcL[i] + s_scopeProcR[i]) >> 9;
+            int r = mi + off;
+            int th = 8 * i;
+            int cx = 320 + ((r * ppCos4096(th)) >> 11);
+            int cy = CY + ((r * ppSin4096(th)) >> 11);
+            int64_t tn = 200 + (200 * i) / 512 -
+                         (200 * (phase & 4095)) / 4096;
+            int tt = (int) (tn % 200);
+            Pu20Rgb cc;
+            if (tt < 0) tt += 200;
+            cc = ppScopeLerp(s_pal0, s_pal1, (tt * 255) / 200);
+            ppRectB(chain, cx - 4, cy - 4, cx + 4, cy + 4, cc, false);
+        }
+        {
+            int passo = (s_pp.scopeFade >= 0x2000) ? 128 : 64;
+            int inPx = 320 + ((16 * ppCos4096(phase)) >> 11);
+            int inPy = CY + ((16 * ppSin4096(phase)) >> 11);
+            int outPx = 320 + ((Rr * ppCos4096(phase)) >> 11);
+            int outPy = CY + ((Rr * ppSin4096(phase)) >> 11);
+            Pu20Rgb cold = blk;
+            int jj;
+            for (jj = 1; jj <= 32; jj++) {
+                int th = phase + 128 * jj;
+                int inCx = 320 + ((16 * ppCos4096(th)) >> 11);
+                int inCy = CY + ((16 * ppSin4096(th)) >> 11);
+                int outCx = 320 + ((Rr * ppCos4096(th)) >> 11);
+                int outCy = CY + ((Rr * ppSin4096(th)) >> 11);
+                int ae = (passo * jj) / 32;
+                {
+                    Pu20Rgb cnew = ppScaleColor(s_pal0, ae < 255 ? ae : 255, 255);
+                    ppQuad4B(chain, inPx, inPy, cold, outPx, outPy, cold,
+                             inCx, inCy, cnew, outCx, outCy, cnew, false);
+                    cold = cnew;
+                }
+                inPx = inCx; inPy = inCy; outPx = outCx; outPy = outCy;
+            }
+        }
+        s_scopeSt.phaseCC += 50;
+        break;
+    }
+    default:
+        break;
     }
 
     s_pp.scopeFrame++;
-    s_pp.scopePhase += (uint32_t) speed;
 }
 
-/* Input -------------------------------------------------------------------- */
+
+static bool s_scopeStarted = false;
 
 static void ppOpenKeypad(void) {
     if (!ppHasAudioTracks()) {
@@ -3110,7 +4044,16 @@ static void ppActivateMenu(void) {
     s_pp.menuClickTimer = 10;
 }
 
+static void ppL1Back(void);
+
 static void ppHandleKeypad(uint16_t pressed) {
+    if (pressed & BUTTON_MASK_L1) {
+        ppL1Back();
+        s_pp.keypad = false;
+        s_pp.focus  = PP_FOCUS_GRID;
+        return;
+    }
+
     if (pressed & (BUTTON_MASK_CIRCLE | BUTTON_MASK_TRIANGLE)) {
         s_pp.keypad = false;
         s_pp.focus  = PP_FOCUS_GRID;
@@ -3189,6 +4132,25 @@ static void ppHandleUnmountConfirm(uint16_t pressed) {
     }
 }
 
+static uint32_t s_lastL1Vb = 0;
+
+/* L1 "voltar" estilo player real/BIOS na musica: com >1 s de faixa (e
+ * ultimo restart por L1 ha >=1 s) volta ao inicio da faixa atual;
+ * apertado de novo dentro de 1 s, a posicao ja esta <=1 s apos o
+ * restart e vai para a anterior. */
+static void ppL1Back(void) {
+    if (ppAudioReady() && s_pp.curTrack != 0 &&
+        (int32_t) s_pp.posFrame > 75 &&
+        (g_vblankCounter - s_lastL1Vb) >=
+            (uint32_t) (ppScopeCY() == 256 ? 50u : 60u)) {
+        s_lastL1Vb = g_vblankCounter;
+        ppSeekRelative(-(int) (s_pp.posFrame / 75u) - 1);
+    } else {
+        ppManualNext(-1);
+        ppSetSelection(s_pp.curTrack);
+    }
+}
+
 static void ppHandlePlayerInput(uint16_t pressed, uint16_t buttons) {
     static uint8_t holdL2 = 0;
     static uint8_t holdR2 = 0;
@@ -3217,6 +4179,12 @@ static void ppHandlePlayerInput(uint16_t pressed, uint16_t buttons) {
         s_pp.scope      = true;
         s_pp.scopeFrame = 0;
         s_pp.scopeBuf   = 0;
+        if (!s_scopeStarted) {
+            /* BIOS scope_enable(): first start picks a random pattern */
+            s_scopeStarted = true;
+            s_pp.rng = s_pp.rng * 1664525u + 1013904223u;
+            s_pp.scopeMode = (uint8_t) ((s_pp.rng >> 16) % PP_SCOPE_PATTERNS);
+        }
         ppSetScopeVideoMode();
         return;
     }
@@ -3275,6 +4243,8 @@ static void ppHandlePlayerInput(uint16_t pressed, uint16_t buttons) {
 
     if (s_pp.focus == PP_FOCUS_GRID && s_pp.catalogCount > 0) {
         if (pressed & BUTTON_MASK_L1) {
+            /* Grade = navegador da playlist: L1 pagina (o restart->anterior
+             * do L1 vale em todo o resto, nao aqui). */
             if (s_pp.listScroll >= PP_LIST_VISIBLE) {
                 s_pp.listScroll = (uint8_t) (s_pp.listScroll - PP_LIST_VISIBLE);
             } else {
@@ -3299,8 +4269,7 @@ static void ppHandlePlayerInput(uint16_t pressed, uint16_t buttons) {
             if (s_pp.videoMode) {
                 ppVideoStep(-1);
             } else {
-                ppManualNext(-1);
-                ppSetSelection(s_pp.curTrack);
+                ppL1Back();
             }
         }
         if (pressed & BUTTON_MASK_R1) {
@@ -3495,16 +4464,22 @@ static void ppHandleScopeInput(uint16_t pressed, uint16_t buttons) {
     static uint8_t s_scopeHoldL2 = 0;
     static uint8_t s_scopeHoldR2 = 0;
 
-    /* Authentic PU-20 BIOS SoundScope controls:
-     *   SELECT      : exit back to PicoPlayer
-     *   LEFT/RIGHT  : previous / next visualizer mode (12 modes)
-     *   UP/DOWN     : increase / decrease response speed (1..8)
-     *   CIRCLE      : cycle colour palette (5 palettes)
-     *   SQUARE      : toggle phosphor trails on/off
-     *   TRIANGLE    : next visualizer mode
-     *   L1/R1       : previous / next track
-     *   L2/R2       : seek -5s / +5s (tap or hold to scrub continuously)
-     *   START       : play / pause */
+    /* BIOS scope controls (shell/scope.c scope_update/scope_poll_pad;
+     * ptr_poll_input pad bits: LEFT 0x8000 RIGHT 0x2000 UP 0x1000
+     * DOWN 0x4000 CIRCLE 0x20 CROSS 0x40 SQUARE 0x80 TRIANGLE 0x10,
+     * SELECT press = 0x100 exit, START = 0x800 play/pause,
+     * shoulders = prev/next/FF/REW):
+     *   SELECT      : exit scope
+     *   TRIANGLE(held): sgfx_set_hold(1) freeze trails
+     *   LEFT/RIGHT  : sgfx_key_left/right (pattern -/+ mod 24)
+     *   UP/DOWN     : sgfx_key_up/down (param_b -/+ , 0..8)
+     *   CROSS+UP/DN : segurados, param_a += (pa>>5)+1 por frame (timer 60)
+     *   SQUARE      : sgfx_key_square (level += 0x400)
+     *   CIRCLE      : sgfx_key_circle (fade timer 0x23, random pattern)
+     *   START       : play/pause   L1: restart track, again <1s = prev track; R1: next track
+     *   L2/R2       : rewind / fast-forward scan (hold to scrub) */
+    s_pp.scopeHold = (buttons & BUTTON_MASK_TRIANGLE) ? 1u : 0u;
+
     if (pressed & BUTTON_MASK_SELECT) {
         s_scopeHoldL2 = 0;
         s_scopeHoldR2 = 0;
@@ -3514,35 +4489,46 @@ static void ppHandleScopeInput(uint16_t pressed, uint16_t buttons) {
         return;
     }
 
+    /* Cadeia else-if do scope_update da BIOS (prioridade entre teclas
+     * pressionadas no mesmo frame): LEFT > RIGHT > UP > DOWN > CIRCLE. */
     if (pressed & BUTTON_MASK_LEFT) {
-        s_pp.scopeMode = (uint8_t) ((s_pp.scopeMode + PP_SCOPE_MODES - 1) % PP_SCOPE_MODES);
-        s_pp.scopeFrame = 0;
-    }
-    if (pressed & (BUTTON_MASK_RIGHT | BUTTON_MASK_TRIANGLE)) {
-        s_pp.scopeMode = (uint8_t) ((s_pp.scopeMode + 1) % PP_SCOPE_MODES);
-        s_pp.scopeFrame = 0;
-    }
-
-    if (pressed & BUTTON_MASK_UP) {
-        if (s_pp.scopeSpeed < 8) s_pp.scopeSpeed++;
-    }
-    if (pressed & BUTTON_MASK_DOWN) {
-        if (s_pp.scopeSpeed > 1) s_pp.scopeSpeed--;
+        s_pp.scopeMode = (uint8_t) ((s_pp.scopeMode + PP_SCOPE_PATTERNS - 1) % PP_SCOPE_PATTERNS);
+    } else if (pressed & BUTTON_MASK_RIGHT) {
+        s_pp.scopeMode = (uint8_t) ((s_pp.scopeMode + 1) % PP_SCOPE_PATTERNS);
+    } else if (pressed & BUTTON_MASK_UP) {
+        if (s_pp.scopeParamB > 0) s_pp.scopeParamB--;
+    } else if (pressed & BUTTON_MASK_DOWN) {
+        if (s_pp.scopeParamB < 8) s_pp.scopeParamB++;
+    } else if (pressed & BUTTON_MASK_CIRCLE) {
+        s_pp.scopeFadeTimer = 0x23;
     }
 
-    if (pressed & BUTTON_MASK_CIRCLE) {
-        s_pp.scopePalette = (uint8_t) ((s_pp.scopePalette + 1) % PP_SCOPE_PALETTES);
+    /* Level-triggered (todo frame enquanto segurado), como na BIOS:
+     * SQUARE soma 0x400 ao level por frame (matiz gira rapido segurando). */
+    if (buttons & BUTTON_MASK_SQUARE) {
+        s_pp.scopeLevel += 0x400u;
     }
 
-    if (pressed & BUTTON_MASK_SQUARE) {
-        s_pp.scopeTrailLevel = (uint8_t) ((s_pp.scopeTrailLevel + 1) & 3u);
-        s_pp.scopeTrails     = (s_pp.scopeTrailLevel > 0);
-        s_pp.scopeFrame      = 0;
+    /* CROSS+DOWN / CROSS+UP segurados: set_auto(1) + key_*_cross por frame
+     * (DOWN tem prioridade, else-if da BIOS). param_a += (pa>>5)+1 por frame. */
+    if ((buttons & BUTTON_MASK_X) && (buttons & BUTTON_MASK_DOWN)) {
+        int pa;
+        s_pp.scopeAutoDir = -1;
+        s_pp.scopeAutoTimer = 60;
+        s_pp.scopeAuto = 1;
+        pa = (int) s_pp.scopeParamA - (((int) s_pp.scopeParamA >> 5) + 1);
+        s_pp.scopeParamA = (uint16_t) (pa < 0x10 ? 0x10 : pa);
+    } else if ((buttons & BUTTON_MASK_X) && (buttons & BUTTON_MASK_UP)) {
+        int pa;
+        s_pp.scopeAutoDir = 1;
+        s_pp.scopeAutoTimer = 60;
+        s_pp.scopeAuto = 1;
+        pa = (int) s_pp.scopeParamA + ((int) s_pp.scopeParamA >> 5) + 1;
+        s_pp.scopeParamA = (uint16_t) (pa > 0x300 ? 0x300 : pa);
     }
 
     if (pressed & BUTTON_MASK_L1) {
-        ppManualNext(-1);
-        ppSetSelection(s_pp.curTrack);
+        ppL1Back();
     }
     if (pressed & BUTTON_MASK_R1) {
         ppManualNext(1);
@@ -3601,25 +4587,33 @@ static uint32_t s_sdTrackLen[PP_MAX_TRACKS];
 
 static bool ppLoadTrackArt(uint16_t trackIdx, uint8_t *dstBuf) {
     picoSendCommand(PICO_CMD_PICOPLAYER, (uint16_t)(PICO_PP_GET_ART_MASK | (trackIdx & 0x00FFu)));
+    /* Mirror the game-cover loader (main.c): settle ~1 VBlank so the HC05
+     * clocks the command and Core1 opens the .cov before the first read,
+     * retry instead of aborting on the first INT5 timeout, and re-send
+     * GET_ART on retries 12/24 in case the first command collided. */
+    delayMicroseconds(20000);
     for (uint32_t part = 0; part < PP_ART_PARTS; part++) {
         bool ok = false;
-        for (int retry = 0; retry < 15; retry++) {
+        for (int retry = 0; retry < 36; retry++) {
+            if (part == 0 && (retry == 12 || retry == 24)) {
+                picoSendCommand(PICO_CMD_PICOPLAYER,
+                                (uint16_t)(PICO_PP_GET_ART_MASK | (trackIdx & 0x00FFu)));
+                delayMicroseconds(20000);
+            }
+            (void)getButtons(0, 0);
             memset(s_ppMetaSecBuf, 0, 32);
             startCDROMRead(PICO_LBA_PP_ART_BASE + part, s_ppMetaSecBuf, 1, 2340, true, true);
-            if (!waitingForInt5) {
-                return false;
-            }
-            const uint8_t *hdr = s_ppMetaSecBuf + 12;
-            if (memcmp(hdr, "DEAD", 4) == 0) {
-                return false;
-            }
-            if (memcmp(hdr, "PART", 4) == 0) {
-                uint16_t gotPart = (uint16_t)(hdr[4] | ((uint16_t)hdr[5] << 8));
-                if (gotPart == (uint16_t)part) {
-                    memcpy(dstBuf + part * PP_ART_PART_BYTES, hdr + 6, PP_ART_PART_BYTES);
-                    ok = true;
-                    break;
+            if (waitingForInt5) {
+                const uint8_t *hdr = s_ppMetaSecBuf + 12;
+                if (memcmp(hdr, "PART", 4) == 0) {
+                    uint16_t gotPart = (uint16_t)(hdr[4] | ((uint16_t)hdr[5] << 8));
+                    if (gotPart == (uint16_t)part) {
+                        memcpy(dstBuf + part * PP_ART_PART_BYTES, hdr + 6, PP_ART_PART_BYTES);
+                        ok = true;
+                        break;
+                    }
                 }
+                /* DEAD (art not open yet) and stale sectors just retry. */
             }
             delayMicroseconds(4000);
         }
@@ -3724,39 +4718,39 @@ static uint16_t ppLoadSdCatalog(void) {
     if (anyArt && s_pp.catalogCount > 0) {
         int8_t groupSlot[256];
         memset(groupSlot, -1, sizeof(groupSlot));
-        uint8_t *tmpArt = (uint8_t *)malloc(PP_ART_RAW_BYTES);
-        s_artCache = (uint8_t *)malloc((size_t)PP_ART_MAX_SLOTS * PP_ART_RAW_BYTES);
-        if (tmpArt && s_artCache) {
-            for (uint16_t i = 0; i < s_pp.catalogCount; i++) {
-                (void)getButtons(0, 0); /* Prevent BlueRetro 3s idle reset during cover preload */
-                uint8_t grp = trackArtGroup[i];
-                if (grp == 0) continue;
-                if (grp >= 2u && groupSlot[grp] >= 0) {
-                    s_trackArtSlot[i] = groupSlot[grp];
-                    continue;
-                }
-                if (!ppLoadTrackArt(i, tmpArt)) continue;
+        for (uint16_t i = 0; i < s_pp.catalogCount; i++) {
+            (void)getButtons(0, 0); /* Prevent BlueRetro 3s idle reset during cover preload */
+            uint8_t grp = trackArtGroup[i];
+            if (grp == 0) continue;
+            if (grp >= 2u && groupSlot[grp] >= 0) {
+                s_trackArtSlot[i] = groupSlot[grp];
+                continue;
+            }
+            if (!ppLoadTrackArt(i, s_artTmp)) continue;
 
-                int8_t matched = -1;
-                for (uint8_t s = 0; s < s_artSlotCount; s++) {
-                    if (memcmp(s_artCache + (size_t)s * PP_ART_RAW_BYTES, tmpArt, 16896u) == 0) {
-                        matched = (int8_t)s;
-                        break;
-                    }
-                }
-                if (matched >= 0) {
-                    s_trackArtSlot[i] = matched;
-                } else if (s_artSlotCount < PP_ART_MAX_SLOTS) {
-                    memcpy(s_artCache + (size_t)s_artSlotCount * PP_ART_RAW_BYTES,
-                           tmpArt, PP_ART_RAW_BYTES);
-                    s_trackArtSlot[i] = (int8_t)s_artSlotCount++;
-                }
-                if (grp >= 2u && s_trackArtSlot[i] >= 0) {
-                    groupSlot[grp] = s_trackArtSlot[i];
+            int8_t matched = -1;
+            for (uint8_t s = 0; s < s_artSlotCount; s++) {
+                if (memcmp(s_artSlots[s], s_artTmp, 16896u) == 0) {
+                    matched = (int8_t)s;
+                    break;
                 }
             }
+            if (matched >= 0) {
+                s_trackArtSlot[i] = matched;
+            } else if (s_artSlotCount < PP_ART_MAX_SLOTS) {
+                /* Per-slot 17 KB alloc: a single 406 KB cache malloc fails
+                 * because fileDataBuffer (~1,06 MB) dominates the PS1 heap. */
+                uint8_t *slotBuf = (uint8_t *)malloc(PP_ART_RAW_BYTES);
+                if (slotBuf) {
+                    memcpy(slotBuf, s_artTmp, PP_ART_RAW_BYTES);
+                    s_artSlots[s_artSlotCount] = slotBuf;
+                    s_trackArtSlot[i] = (int8_t)s_artSlotCount++;
+                }
+            }
+            if (grp >= 2u && s_trackArtSlot[i] >= 0) {
+                groupSlot[grp] = s_trackArtSlot[i];
+            }
         }
-        if (tmpArt) free(tmpArt);
         if (s_artSlotCount == 0) {
             ppArtFree();
         }
@@ -3791,6 +4785,14 @@ static void ppStripExtensionCopy(char *dst, size_t dstSize, const char *src) {
     }
 }
 
+/* Devolve o ID do memory card ao proprio PicoMenu ("PICO-00001", o mesmo
+ * do startup em main.c) quando a imagem de jogo montada p/ videos sai. */
+static void ppRestorePicoCardId(void) {
+    if (s_ppGameMounted) {
+        sendGameID("PICO-00001", 0x03u);
+    }
+}
+
 static void ppUnmountToMenuMode(void) {
     ppMdecStop();
     if (!s_pp.videoMode) {
@@ -3814,6 +4816,7 @@ static void ppUnmountToMenuMode(void) {
         }
         ppCommand(CDROM_CMD_NOP, NULL, 0);
         delayMicroseconds(50000);
+        ppRestorePicoCardId();
         s_ppSdMounted   = false;
         s_ppGameMounted = false;
     }
@@ -3988,12 +4991,25 @@ static void ppScanProgressPlayerCb(int probed, int total, int found) {
     setup[2] = gp0_fbOffset2(639, 479);
     setup[3] = gp0_fbOrigin(0, 0);
 
-    Pu20Rgb panelBg = {  10,  14,  52 };
-    Pu20Rgb border  = {  96, 108, 216 };
-    Pu20Rgb colSpec = { 255, 240,  96 };
-    Pu20Rgb colArt  = { 184, 224, 255 };
-    Pu20Rgb barBg   = {  14,  18,  56 };
-    Pu20Rgb barFill = {  64, 210, 255 };
+    /* Cores seguem a skin ativa: no Prata o modal e claro e plano (cinza
+     * sem quadrados p/ ler o texto); no PU-20 mantem o escuro clasico. */
+    const PpSkinPalette *sk = ppSkinCurrent();
+    Pu20Rgb panelBg, border, colSpec, colArt, barBg, barFill;
+    if (ppSkinIsPrata()) {
+        panelBg = sk->panelTop;
+        border  = sk->edgeLo;
+        colSpec = sk->ink;
+        colArt  = sk->inkDim;
+        barBg   = sk->trackEmpty;
+        barFill = sk->accent;
+    } else {
+        panelBg = (Pu20Rgb){  10,  14,  52 };
+        border  = (Pu20Rgb){  96, 108, 216 };
+        colSpec = (Pu20Rgb){ 255, 240,  96 };
+        colArt  = (Pu20Rgb){ 184, 224, 255 };
+        barBg   = (Pu20Rgb){  14,  18,  56 };
+        barFill = (Pu20Rgb){  64, 210, 255 };
+    }
 
     int bx = 123, by = 206, bw = 214, bh = 16;
     if (probed == 0 || total == 0) {
@@ -4057,8 +5073,9 @@ static void ppMountGameAndScan(uint16_t rawFileIdx, const char *displayName,
     ppArtFree();
     if (progressCb) progressCb(0, 0, 0);
 
-    /* Send MOUNT_FILE to RP2040 while in menu_active==true */
-    picoSendCommand(PICO_CMD_MOUNT_FILE, rawFileIdx);
+    /* Send MOUNT_FILE to RP2040 while in menu_active==true; bit 15 tells firmware
+       NOT to overwrite lastgame.txt since this is just inspecting FMVs in PicoPlayer. */
+    picoSendCommand(PICO_CMD_MOUNT_FILE, (uint16_t)(rawFileIdx | 0x8000u));
     delayMicroseconds(180000);
 
     cdromBusy = false;
@@ -4076,6 +5093,15 @@ static void ppMountGameAndScan(uint16_t rawFileIdx, const char *displayName,
     s_ppGameMounted = true;
     s_ppSdMounted   = false;
     vblank = false;
+
+    /* Memory card pelo ID do jogo montado: reset no meio do video boota
+     * o jogo com o card dele; SAIR/unmount devolve "PICO-00001". */
+    {
+        char bootId[32];
+        if (ppIsoReadBootId(bootId, sizeof(bootId))) {
+            sendGameID(bootId, 0x03u);
+        }
+    }
 
     char volId[40];
     volId[0] = '\0';
@@ -4328,9 +5354,11 @@ void picoplayer_enter(void) {
     s_pp.timeMode       = 0;
     s_pp.scope           = false;
     s_pp.scopeMode       = 0;
-    s_pp.scopePalette    = 0;
-    s_pp.scopeSpeed      = 4;
-    s_pp.scopeTrailLevel = 2; /* medium phosphor trails by default */
+    s_pp.scopeParamA     = 0x100;  /* sgfx .data default param_a */
+    s_pp.scopeParamB     = 0;
+    s_pp.scopeLevel      = 0;
+    s_pp.scopeFade       = 0xFF00; /* cleared (set_hold idle state) */
+    s_pp.scopeAutoDir    = 1;
     s_pp.scopeTrails     = true;
     s_pp.scopeFrame      = 0;
     s_pp.scopePhase      = 0;
@@ -4512,6 +5540,7 @@ void picoplayer_finish_exit(void) {
         }
         ppCommand(CDROM_CMD_NOP, NULL, 0);
         delayMicroseconds(50000);
+        ppRestorePicoCardId();
         s_ppSdMounted   = false;
         s_ppGameMounted = false;
     }
@@ -4556,7 +5585,11 @@ bool picoplayer_update_and_draw(DMAChain *chain, const TextureInfo *font,
                             ? (uint8_t) (((int) (s_pp.exitFade - 2) * 255) / 12)
                             : 0u;
             Pu20Rgb exitCol = { v, v, v };
-            pu20DrawSplat(chain, 480, 410, 214, 58, 0);
+            if (ppSkinIsPrata()) {
+                ppDrawPrataPanel(chain, 396, 388, 168, 42, true, ppSkinCurrent());
+            } else {
+                pu20DrawSplat(chain, 480, 410, 214, 58, 0);
+            }
             pu20DrawFont(chain, 1, 480 - pu20FontWidth(1, "SAIR") / 2, 401,
                          "SAIR", exitCol);
         }
@@ -4579,8 +5612,9 @@ bool picoplayer_update_and_draw(DMAChain *chain, const TextureInfo *font,
 
     ppTick();
     if (s_pp.scope) {
-        ppReadCapture();
-        ppComputeSpectrum();
+        ppScopeCaptureStep();
+    } else if (!inVideoFs && !s_pp.videoMode) {
+        ppScopeCaptureStep();
     }
 
     if (s_pp.toastTimer > 0) s_pp.toastTimer--;
