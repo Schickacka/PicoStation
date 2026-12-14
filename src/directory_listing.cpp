@@ -44,6 +44,17 @@ static bool sd_present = false;
 static bool s_dirCountValid = false;
 static uint16_t s_cachedDirCount = 0;
 static uint16_t s_transferBuf[1162];
+
+// Audit finding: ping-pong part cache for menu assets. open*() preloads
+// parts cur+cur+1; read*() serves from cache and prefetches cur+2 while the
+// PS1 consumes the current sector over DMA (no SD read in the delivery path
+// for the common sequential case). Fallback: resync load in assetEnsure().
+enum class AssetKind : uint8_t { NONE = 0, COVER, CHEAT, BG, CFG };
+static AssetKind s_assetKind = AssetKind::NONE;
+static uint8_t   s_assetSlot[2][2316];
+static uint32_t  s_assetBytes[2] = {0, 0};
+static bool      s_assetValid[2] = {false, false};
+static uint32_t  s_assetCur = 0;
 static char     s_lastGameCache[160];
 static bool     s_adcTempInit = false;
 static bool     s_sdUsageCached = false;
@@ -84,6 +95,7 @@ void DirectoryListing::init()
     memset(&bg_fp, 0, sizeof(FIL));
     memset(s_lastGameCache, 0, sizeof(s_lastGameCache));
     memcpy(s_lastGameCache, "DEAD", 4);
+    s_assetKind = AssetKind::NONE;
     
     FRESULT fr = f_mount(&s_fatFS, "", 1);
 	
@@ -106,6 +118,7 @@ void DirectoryListing::gotoRoot()
 { 
     currentDirectory[0] = '\0';
     s_dirCountValid = false;
+    s_assetKind = AssetKind::NONE;
 }
 
 bool DirectoryListing::gotoDirectory(const uint32_t index)
@@ -430,8 +443,60 @@ bool DirectoryListing::getDirectoryEntry(const uint32_t index, char* filePath)
     return false;
 }
 
+static void assetLoadPart(FIL *fp, uint32_t part, uint32_t partSize, uint8_t *dst, uint32_t &bytesOut, bool &validOut)
+{
+    bytesOut = 0;
+    validOut = false;
+    if (!fp || !fp->obj.fs)
+    {
+        return;
+    }
+    if (f_lseek(fp, static_cast<FSIZE_t>(part) * partSize) != FR_OK)
+    {
+        return;
+    }
+    UINT br = 0;
+    if (f_read(fp, dst, partSize, &br) != FR_OK)
+    {
+        return;
+    }
+    bytesOut = br;
+    validOut = br > 0;
+}
+
+static void assetSetup(AssetKind kind, FIL *fp, uint32_t partSize)
+{
+    s_assetKind = kind;
+    s_assetCur = 0;
+    assetLoadPart(fp, 0, partSize, s_assetSlot[0], s_assetBytes[0], s_assetValid[0]);
+    assetLoadPart(fp, 1, partSize, s_assetSlot[1], s_assetBytes[1], s_assetValid[1]);
+}
+
+static bool assetEnsure(AssetKind kind, FIL *fp, uint32_t part, uint32_t partSize)
+{
+    if (s_assetKind != kind)
+    {
+        assetSetup(kind, fp, partSize);
+    }
+    if (s_assetCur != part || !s_assetValid[part & 1u])
+    {
+        s_assetCur = part;
+        assetLoadPart(fp, part, partSize, s_assetSlot[part & 1u], s_assetBytes[part & 1u], s_assetValid[part & 1u]);
+        assetLoadPart(fp, part + 1u, partSize, s_assetSlot[(part + 1u) & 1u], s_assetBytes[(part + 1u) & 1u], s_assetValid[(part + 1u) & 1u]);
+    }
+    return s_assetValid[part & 1u];
+}
+
+static void assetAdvanceAndPrefetch(FIL *fp, uint32_t partSize)
+{
+    const uint32_t done = s_assetCur;
+    assetLoadPart(fp, done + 2u, partSize, s_assetSlot[done & 1u], s_assetBytes[done & 1u], s_assetValid[done & 1u]);
+    s_assetCur = done + 1u;
+}
+
 void DirectoryListing::openCover(const uint32_t index)
 {
+    s_assetKind = AssetKind::NONE;
     char filePath[c_maxFilePathLength + 1];
     
     if (cover_fp.obj.fs)
@@ -469,36 +534,35 @@ void DirectoryListing::openCover(const uint32_t index)
 	DEBUG_PRINT("openCover: %s\n", filePath);
 
 	f_open(&cover_fp, filePath, FA_READ);
+	assetSetup(AssetKind::COVER, &cover_fp, 2114u);
 }
 
 uint16_t* __time_critical_func(DirectoryListing::readCover)(const uint32_t part)
 {
-	UINT readed = 0;
-	
-	memset(s_transferBuf, 0, sizeof(s_transferBuf));
+    memset(s_transferBuf, 0, sizeof(s_transferBuf));
 
-	if (!cover_fp.obj.fs)
-	{
-		DEBUG_PRINT("readCover: not found\n");
-		s_transferBuf[0] = 'D' | ('E' << 8);
-		s_transferBuf[1] = 'A' | ('D' << 8);
-		return s_transferBuf;
-	}
-	
-	f_lseek(&cover_fp, part * 2114);
-	
-	f_read(&cover_fp, &s_transferBuf[3], 2114, &readed);
-	s_transferBuf[0] = 'P' | ('A' << 8);
-	s_transferBuf[1] = 'R' | ('T' << 8);
-	s_transferBuf[2] = static_cast<uint16_t>(part);
-	
-	DEBUG_PRINT("readCover: part %lu\n", static_cast<unsigned long>(part));
-	
-	return s_transferBuf;
+    if (!cover_fp.obj.fs)
+    {
+        s_transferBuf[0] = 'D' | ('E' << 8);
+        s_transferBuf[1] = 'A' | ('D' << 8);
+        return s_transferBuf;
+    }
+
+    if (assetEnsure(AssetKind::COVER, &cover_fp, part, 2114u))
+    {
+        memcpy(&s_transferBuf[3], s_assetSlot[part & 1u], s_assetBytes[part & 1u]);
+    }
+    s_transferBuf[0] = 'P' | ('A' << 8);
+    s_transferBuf[1] = 'R' | ('T' << 8);
+    s_transferBuf[2] = static_cast<uint16_t>(part);
+
+    assetAdvanceAndPrefetch(&cover_fp, 2114u);
+    return s_transferBuf;
 }
 
 void DirectoryListing::openCheat(const uint32_t index)
 {
+    s_assetKind = AssetKind::NONE;
     char filePath[c_maxFilePathLength + 1];
 
     if (cheat_fp.obj.fs)
@@ -528,12 +592,11 @@ void DirectoryListing::openCheat(const uint32_t index)
     memcpy(filePath + len - 4, ".cht", 5);
     DEBUG_PRINT("openCheat: %s\n", filePath);
     f_open(&cheat_fp, filePath, FA_READ);
+    assetSetup(AssetKind::CHEAT, &cheat_fp, 2048u);
 }
 
 uint16_t* __time_critical_func(DirectoryListing::readCheat)(const uint32_t part)
 {
-    UINT readed = 0;
-
     memset(s_transferBuf, 0, sizeof(s_transferBuf));
 
     if (!cheat_fp.obj.fs)
@@ -543,16 +606,23 @@ uint16_t* __time_critical_func(DirectoryListing::readCheat)(const uint32_t part)
         return s_transferBuf;
     }
 
-    f_lseek(&cheat_fp, static_cast<FSIZE_t>(part) * 2048u);
-    f_read(&cheat_fp, &s_transferBuf[3], 2048, &readed);
+    uint32_t readed = 0;
+    if (assetEnsure(AssetKind::CHEAT, &cheat_fp, part, 2048u))
+    {
+        readed = s_assetBytes[part & 1u];
+        memcpy(&s_transferBuf[3], s_assetSlot[part & 1u], readed);
+    }
     s_transferBuf[0] = 'C' | ('H' << 8);
     s_transferBuf[1] = 'T' | ('1' << 8);
     s_transferBuf[2] = static_cast<uint16_t>(readed);
+
+    assetAdvanceAndPrefetch(&cheat_fp, 2048u);
     return s_transferBuf;
 }
 
 void DirectoryListing::openBg(void)
 {
+    s_assetKind = AssetKind::NONE;
     if (bg_fp.obj.fs)
     {
         f_close(&bg_fp);
@@ -565,12 +635,11 @@ void DirectoryListing::openBg(void)
 
     DEBUG_PRINT("openBg\n");
     f_open(&bg_fp, "background.raw", FA_READ);
+    assetSetup(AssetKind::BG, &bg_fp, 2316u);
 }
 
 uint16_t* __time_critical_func(DirectoryListing::readBg)(const uint32_t part)
 {
-    UINT readed = 0;
-
     memset(s_transferBuf, 0, sizeof(s_transferBuf));
 
     if (!bg_fp.obj.fs)
@@ -580,17 +649,24 @@ uint16_t* __time_critical_func(DirectoryListing::readBg)(const uint32_t part)
         return s_transferBuf;
     }
 
-    f_lseek(&bg_fp, static_cast<FSIZE_t>(part) * 2316u);
-    f_read(&bg_fp, &s_transferBuf[4], 2316, &readed);
+    uint32_t readed = 0;
+    if (assetEnsure(AssetKind::BG, &bg_fp, part, 2316u))
+    {
+        readed = s_assetBytes[part & 1u];
+        memcpy(&s_transferBuf[4], s_assetSlot[part & 1u], readed);
+    }
     s_transferBuf[0] = 'P' | ('A' << 8);
     s_transferBuf[1] = 'R' | ('T' << 8);
     s_transferBuf[2] = static_cast<uint16_t>(part);
     s_transferBuf[3] = static_cast<uint16_t>(readed);
+
+    assetAdvanceAndPrefetch(&bg_fp, 2316u);
     return s_transferBuf;
 }
 
 void DirectoryListing::openCfg(void)
 {
+    s_assetKind = AssetKind::NONE;
     if (cfg_fp.obj.fs)
 	{
 		f_close(&cfg_fp);
@@ -604,6 +680,7 @@ void DirectoryListing::openCfg(void)
 	DEBUG_PRINT("openCfg\n");
 
 	f_open(&cfg_fp, "config.ini", FA_READ);
+	assetSetup(AssetKind::CFG, &cfg_fp, 2048u);
 }
 
 
@@ -682,28 +759,26 @@ void DirectoryListing::saveCfg(void)
 
 uint16_t* __time_critical_func(DirectoryListing::readCfg)(void)
 {
-	UINT readed = 0;
-	
-	memset(s_transferBuf, 0, sizeof(s_transferBuf));
-	
-	if (!cfg_fp.obj.fs)
-	{
-		DEBUG_PRINT("readCfg: not found\n");
-		s_transferBuf[0] = 'D' | ('E' << 8);
-		s_transferBuf[1] = 'A' | ('D' << 8);
-		return s_transferBuf;
-	}
-	
-	f_lseek(&cfg_fp, 0);
-	
-	f_read(&cfg_fp, &s_transferBuf[138], 2048, &readed);
-	s_transferBuf[0] = 'C' | ('F' << 8);
-	s_transferBuf[1] = 'G' | ('1' << 8);
-	s_transferBuf[2] = static_cast<uint16_t>(readed);
-	
-	DEBUG_PRINT("readCfg: readed %u\n", readed);
-	
-	return s_transferBuf;
+    memset(s_transferBuf, 0, sizeof(s_transferBuf));
+
+    if (!cfg_fp.obj.fs)
+    {
+        s_transferBuf[0] = 'D' | ('E' << 8);
+        s_transferBuf[1] = 'A' | ('D' << 8);
+        return s_transferBuf;
+    }
+
+    uint32_t readed = 0;
+    if (assetEnsure(AssetKind::CFG, &cfg_fp, 0, 2048u))
+    {
+        readed = s_assetBytes[0];
+        memcpy(reinterpret_cast<uint8_t *>(&s_transferBuf[138]), s_assetSlot[0], readed);
+    }
+    s_transferBuf[0] = 'C' | ('F' << 8);
+    s_transferBuf[1] = 'G' | ('1' << 8);
+    s_transferBuf[2] = static_cast<uint16_t>(readed);
+
+    return s_transferBuf;
 }
 
 struct __attribute__((packed)) PicoSysInfoPacket {
@@ -941,7 +1016,7 @@ void DirectoryListing::openSysInfo(void)
     s_sysInfo.sdTotalMB = s_cachedSdTotalMB;
     s_sysInfo.sdUsedMB  = s_cachedSdUsedMB;
 
-    strncpy(s_sysInfo.fwVersion, "2.5", sizeof(s_sysInfo.fwVersion) - 1u);
+    strncpy(s_sysInfo.fwVersion, "2.6", sizeof(s_sysInfo.fwVersion) - 1u);
 }
 
 uint16_t* __time_critical_func(DirectoryListing::readSysInfo)(void)
@@ -976,13 +1051,32 @@ void DirectoryListing::saveLastGame(const char *cuePath, uint8_t bootMode, const
         buf[total++] = '\n';
     }
 
+    const char *tmpPath = "/lastgame.tmp";
+    const char *dstPath = "/lastgame.txt";
+    const char *bakPath = "/lastgame.bak";
+
     FIL fp;
-    if (f_open(&fp, "/lastgame.txt", FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) { StatusLed::report(StatusLedError::SD_WRITE_ERROR); return; }
+    if (f_open(&fp, tmpPath, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) { StatusLed::report(StatusLedError::SD_WRITE_ERROR); return; }
     UINT bw = 0;
     FRESULT wr = f_write(&fp, buf, static_cast<UINT>(total), &bw);
     FRESULT sy = f_sync(&fp);
     FRESULT cl = f_close(&fp);
-    if (wr != FR_OK || bw != total || sy != FR_OK || cl != FR_OK) { StatusLed::report(StatusLedError::SD_WRITE_ERROR); }
+    if (wr != FR_OK || bw != total || sy != FR_OK || cl != FR_OK) { f_unlink(tmpPath); StatusLed::report(StatusLedError::SD_WRITE_ERROR); return; }
+
+    // Same rotation as saveCfg(): power loss between renames keeps a readable
+    // lastgame.txt (dst -> bak, tmp -> dst, drop bak) instead of none at all.
+    f_unlink(bakPath);
+    FILINFO fi;
+    const bool hadDst = (f_stat(dstPath, &fi) == FR_OK);
+    if (hadDst && f_rename(dstPath, bakPath) != FR_OK) { f_unlink(tmpPath); StatusLed::report(StatusLedError::SD_WRITE_ERROR); return; }
+    if (f_rename(tmpPath, dstPath) != FR_OK)
+    {
+        if (hadDst) { f_rename(bakPath, dstPath); }
+        f_unlink(tmpPath);
+        StatusLed::report(StatusLedError::SD_WRITE_ERROR);
+        return;
+    }
+    f_unlink(bakPath);
 }
 
 void DirectoryListing::clearLastGame(void)

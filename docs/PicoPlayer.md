@@ -53,7 +53,7 @@ Ao pressionar **`□` (Quadrado)** na tela raiz do **PicoMenu**, o RP2040 lê a 
 
 ## Modo Vídeos (FMV / MDEC em Hardware)
 
-O **PicoPlayer 2.1** decodifica e reproduz vídeos diretamente no hardware **MDEC**, **GPU** e **SPU** do PlayStation 1, sem necessidade de conversão prévia no computador.
+O **PicoPlayer 2.2** decodifica e reproduz vídeos diretamente no hardware **MDEC**, **GPU** e **SPU** do PlayStation 1, sem necessidade de conversão prévia no computador.
 
 ### Como acessar
 - **Pelo PicoMenu:** selecione qualquer imagem `.cue` e escolha **Abrir no PicoPlayer** no menu de opções (a imagem é montada sem reiniciar o console e o PicoPlayer já abre na lista de vídeos).
@@ -64,14 +64,15 @@ O **PicoPlayer 2.1** decodifica e reproduz vídeos diretamente no hardware **MDE
 | Camada | Especificações suportadas |
 |---|---|
 | **Descoberta de faixas (Scanner)** | Varredura **ISO9660** iterativa (setor completo 2340 B, imune a setores Form 2 e ciclos de diretório), containers **`.HOG`** e **`ZMOVIE.STR`**, além de **scanner raw-disc automático** com barra de progresso para imagens sem índice ISO9660. |
-| **Vídeo (MDEC em hardware)** | Streams **STR / MDEC** nos formatos **BS v1, v2 e v3** (com detecção automática de velocidade `1×` / `2×`), streams com prefixo de câmera `+0x28`, streams **`SMJ\x01`** (2040 B/setor) e formato **Polyphony IKI (`0x0160 / "IS"`)** com descompressor **GT-ZIP LZSS** em software e recorte exato da altura visível (`rawH`). |
-| **Áudio em hardware** | **XA-ADPCM** nativo via CD-ROM/SPU e **AKAO SPU-ADPCM 44.1 kHz Estéreo** em streaming por ring-buffer DMA4 + `IRQ_SPU` (vozes dedicadas 22/23 com recuperação automática de underrun). |
-| **Apresentação** | **PiP 16-bit** sincronizado pós-VBlank na interface `640×480i` e **Tela Cheia** tear-free em borda fresca de VBlank: **24-bit True Color** (`320×240p` / `320×256p`) e **`512×240p` 16-bit** HDMI-safe para vídeos largos (`> 320px`, com downscale horizontal em GPU para `640×YYY`). |
+| **Vídeo (MDEC em hardware)** | Streams **STR / MDEC** nos formatos **BS v1, v2 e v3** (com detecção automática de velocidade `1×` / `2×`), streams com prefixo de câmera `+0x28`, streams **`SMJ\x01`** (2040 B/setor) e formato **Polyphony IKI (`0x0160 / "IS"`)** com descompressor **GT-ZIP LZSS** em software, leitura byte-safe desalinhada e recorte exato da altura visível (`rawH`). |
+| **Pipeline VLC + MDEC** | Execução **sobreposta** (stepper de VLC em CPU intercalado com fatias `DMA1` do MDEC e uploads GPU) em **Tela Cheia** (`≤ 320 px` 24-bit e `> 320 px` 16-bit escalado) e no **PiP** (`16-bit`). |
+| **Áudio em hardware** | **XA-ADPCM** nativo via CD-ROM/SPU e **AKAO SPU-ADPCM 44.1 kHz Estéreo** via ring-buffer DMA4 + `IRQ_SPU` (vozes 22/23) com adiamento de `DMA3` fora de `DMA1`, prioridade dedicada no `DMA_DPCR` e dreno da FIFO de 64 bytes da SPU entre canais L/R (zero estalos). |
+| **Apresentação** | **PiP 16-bit** em buffer de **40 colunas** (`320 KiB`, fallback automático `20` cols) sincronizado pós-VBlank na interface `640×480i` (UI sincronizada no campo par para zero listras de entrelaçamento), **Tela Cheia** tear-free (`320×240p` 24-bit / `512×240p` 16-bit) e **SoundScope** com transições sem artefatos. |
 
 ### Recursos e controles no Modo Vídeo
 - **Cronômetro `MIN:SEG` 1.000× exato** sincronizado por VBlank de hardware (`g_vblankCounter`).
 - **Pause/Resume no frame exato** (via `GETLOC_P`), **OSD de status por 3 segundos** em Tela Cheia, **avanço automático** ao final de cada vídeo e **diálogo de confirmação (`DESMONTAR IMAGEM?`)** ao pressionar `△`.
-- **VU oculto no vídeo** (área restaurada ao fundo limpo, sem esboço nem rótulos) e **Memory Card pelo ID do jogo**: ao montar a imagem, o GameID do disco (`SYSTEM.CNF`) é enviado ao card; SAIR/unmount restaura `PICO-00001`.
+- **VU oculto no vídeo** (área restaurada ao fundo limpo, sem esboço nem rótulos), **Protetor de Tela** nativo em double-buffering nas grades de áudio e vídeo (nunca dispara durante reprodução/pausa de vídeo) e **Memory Card pelo ID do jogo**: ao montar a imagem, o GameID do disco (`SYSTEM.CNF`) é enviado ao card; SAIR/unmount restaura `PICO-00001`.
 
 | Botão | No modo PiP (`640×480i`) | Em Tela Cheia (`240p`/`256p`) |
 |---|---|---|

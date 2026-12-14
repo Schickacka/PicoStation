@@ -509,6 +509,10 @@ static void buildDirSizeCache(Context &ctx)
     FILINFO fno;
     while (ctx.dirCount < Context::c_maxDirEntries)
     {
+        if (picostation::g_ioQuiesce)
+        {
+            break; // reset requested: bail cooperatively so Core 0 ack-wait ends
+        }
         if (f_readdir(&dir, &fno) != FR_OK || fno.fname[0] == 0)
         {
             break;
@@ -702,6 +706,15 @@ FRESULT picostation::DiscImage::load(const TCHAR *targetCue)
 
     for (int i = 1; i <= m_cueDisc.trackCount; i++)
     {
+        if (g_ioQuiesce)
+        {
+            // Reset requested mid-mount: abort load; the mount-failure path in
+            // the I2S loop cleans up and reaches the loop top (ack) promptly.
+            unload();
+            m_discLoading = false;
+            __dmb();
+            return FR_INVALID_OBJECT;
+        }
         if (!m_cueDisc.tracks[i].file || !m_cueDisc.tracks[i].file->opaque)
         {
             DEBUG_PRINT("track %d has no file\n", i);

@@ -178,7 +178,7 @@ static struct {
     uint8_t  levelL;
     uint8_t  levelR;
 
-    char     toast[24];
+    char     toast[36];
     int16_t  toastTimer;
     uint16_t toastGen;
 } s_pp;
@@ -1197,9 +1197,10 @@ static void ppSetVideoMode(bool wide, bool unblank) {
     waitForGP0Ready();
 
     /* Keep display blanked while switching resolution and wiping old buffers
-     * so previous 320x240 double-buffers never flash on the 640x480i screen. */
-    GPU_GP1 = gp1_dispBlank(true);
-    GPU_GP1 = gp1_resetGPU();
+     * so previous 320x240 double-buffers never flash on the 640x480i screen.
+     * NO gp1_resetGPU here: the FS mode switch (mdecSetFullscreenVideoMode)
+     * transitions cleanly without it, and the reset flushed a garbage
+     * field mid-scanout on scope<->player transitions (visible scribbles). */
     GPU_GP1 = gp1_dispBlank(true);
     GPU_GP1 = gp1_fbRangeH(centerX - offX, centerX + offX);
     GPU_GP1 = gp1_fbRangeV(centerY - offY, centerY + offY);
@@ -1238,8 +1239,8 @@ static void ppSetScopeVideoMode(void) {
     waitForDMADone();
     waitForGP0Ready();
 
-    GPU_GP1 = gp1_dispBlank(true);
-    GPU_GP1 = gp1_resetGPU();
+    /* No gp1_resetGPU (see ppSetVideoMode): it scribbled one garbage field
+     * on every music<->scope transition. */
     GPU_GP1 = gp1_dispBlank(true);
     GPU_GP1 = gp1_fbRangeH(centerX - offX, centerX + offX);
     GPU_GP1 = gp1_fbRangeV(centerY - offY, centerY + offY);
@@ -3938,6 +3939,8 @@ static void ppOpenKeypad(void) {
     s_pp.focus       = PP_FOCUS_KEYPAD;
 }
 
+static void ppL1Back(void);
+
 static void ppActivateTransport(int idx) {
     if (s_pp.browserMode) return;
     if (s_pp.videoMode) {
@@ -3989,9 +3992,8 @@ static void ppActivateTransport(int idx) {
         case 5: /* REW */
             ppSeekRelative(-5);
             break;
-        default: /* PREV */
-            ppManualNext(-1);
-            ppSetSelection(s_pp.curTrack);
+        default: /* PREV: same semantics as L1 (restart, tap again = prev) */
+            ppL1Back();
             break;
     }
 }
@@ -4853,7 +4855,19 @@ static void ppVideoPlay(int videoIdx) {
         }
     } else {
         s_pp.playing = false;
-        ppToast("ERRO AO LER STR");
+        {
+            /* Manual format: this bare-metal TU has no snprintf. */
+            char err[36];
+            const char *pre = "ERRO AO LER STR ";
+            size_t ei = 0;
+            while (pre[ei] && ei < sizeof(err) - 2) { err[ei] = pre[ei]; ei++; }
+            {
+                int code = ppMdecLastError();
+                err[ei++] = (char) ('0' + (code >= 0 && code <= 9 ? code : 9));
+            }
+            err[ei] = '\0';
+            ppToast(err);
+        }
     }
 }
 
@@ -4874,6 +4888,15 @@ static void ppVideoPause(void) {
     ppMdecPause();
     s_pp.paused  = ppMdecIsPaused();
     s_pp.playing = ppMdecIsPlaying();
+#if PP_MDEC_DEBUG_OSD
+    /* PiP has no FS OSD box: surface the same instrumentation via toast. */
+    if (!ppMdecIsFullscreen()) {
+        char dbg[36];
+        if (ppMdecDbgStatsPip(dbg, sizeof(dbg))) {
+            ppToast(dbg);
+        }
+    }
+#endif
 }
 
 static void ppVideoResume(void) {
@@ -5494,6 +5517,39 @@ bool picoplayer_needs_fresh_vblank(void) {
         return ppMdecHasPendingPip();
     }
     return false;
+}
+
+bool picoplayer_is_video_fullscreen(void) {
+    return s_pp.active && s_pp.videoMode && ppMdecIsFullscreen();
+}
+
+bool picoplayer_is_playing(void) {
+    return s_pp.active && s_pp.playing && !s_pp.paused;
+}
+
+bool picoplayer_in_video_mode(void) {
+    return s_pp.active && s_pp.videoMode && ppMdecIsPlaying();
+}
+
+void picoplayer_restore_display(void) {
+    ppSetVideoMode(true, true);
+    s_vis.bgDirty = true;
+    s_vis.cursorSaved = false;
+}
+
+void picoplayer_prepare_screensaver(void) {
+    if (s_pp.scope) {
+        s_pp.scope = false;
+        s_vis.bgDirty = true;
+    }
+    if (s_pp.videoMode && ppMdecIsFullscreen()) {
+        ppMdecSetFullscreen(false);
+        s_vis.bgDirty = true;
+    }
+    /* The menu screensaver drawing assumes the native 320x240p mode
+     * (320-space coordinates, double-buffer halves); drawing it into the
+     * 640x480i player shell left stale UI around a small black rect. */
+    ppSetVideoMode(false, true);
 }
 
 void picoplayer_post_present(void) {

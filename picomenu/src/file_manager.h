@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 #define MAX_FILE_LENGTH 255
-#define MAX_FILE_ITEMS 4096
+#define MAX_FILE_ITEMS 2048
 
 typedef struct
 {

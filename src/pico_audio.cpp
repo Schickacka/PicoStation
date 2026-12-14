@@ -10,6 +10,7 @@
 #include "ff.h"
 #include "hardware/sync.h"
 #include "logging.h"
+#include "pico/stdlib.h"
 #include "pico/time.h"
 #include "picostation.h"
 #include "values.h"
@@ -572,7 +573,8 @@ bool PicoAudio::tryLoadIndex() {
             tr.sampleRateHz < 16000u || tr.sampleRateHz > 48000u ||
             (tr.format == PICO_AUDIO_FMT_WAV && tr.sampleRateHz != 44100u) ||
             tr.lengthSectors < 75u || tr.lengthSectors > kVirtualSingleTrackSectors ||
-            tr.dataBytes < 128u) {
+            tr.dataBytes < 128u || tr.dataOffset >= tr.dataBytes ||
+            strchr(tr.filename, '/') != nullptr || strchr(tr.filename, '\\') != nullptr) {
             return false;
         }
         tr.startSector = 0;
@@ -729,9 +731,16 @@ bool PicoAudio::activate() {
 void PicoAudio::deactivate() {
     m_active = false;
     __dmb();
-    // Drain any in-flight Core 0 send_subq() alarm callback (< 5 us) before
-    // releasing m_arena / pioSamples[2..31] back to PS1 game sector cache.
-    busy_wait_us(50);
+    // Drain any in-flight Core 0 send_subq() alarm callback before releasing
+    // m_arena / pioSamples[2..31] back to PS1 game sector cache. Bounded wait
+    // on the real callback counter (audit finding), not a fixed delay guess.
+    {
+        const uint64_t drainStart = time_us_64();
+        while (g_subqCallbacks > 0 && (time_us_64() - drainStart) < 20000u)
+        {
+            tight_loop_contents();
+        }
+    }
     closeTrackFile();
     m_mp3Dec = nullptr;
     m_arena = nullptr;
@@ -762,6 +771,7 @@ void PicoAudio::closeTrackFile() {
         m_artOpen = false;
     }
     m_openTrackIdx = -1;
+    m_artCurPart = -1;
     m_pcmCount = 0;
     m_mp3BytesLeft = 0;
     m_mp3ReadPtr = m_arena ? m_arena->pb.mp3InBuf : nullptr;
@@ -896,6 +906,9 @@ void PicoAudio::openArt(uint16_t trackIdx) {
         f_close(&m_arena->artFp);
         m_artOpen = false;
     }
+    m_artCurPart = -1;
+    m_artValid[0] = m_artValid[1] = false;
+    m_artBytes[0] = m_artBytes[1] = 0;
     if (trackIdx >= m_trackCount) return;
 
     const TrackEntry &tr = m_arena->tracks[trackIdx];
@@ -907,11 +920,21 @@ void PicoAudio::openArt(uint16_t trackIdx) {
 
     if (f_open(&m_arena->artFp, covPath, FA_READ) == FR_OK) {
         m_artOpen = true;
-        return;
-    }
-    if (f_open(&m_arena->artFp, "/PicoPlayer/cover.cov", FA_READ) == FR_OK) {
+    } else if (f_open(&m_arena->artFp, "/PicoPlayer/cover.cov", FA_READ) == FR_OK) {
         m_artOpen = true;
     }
+    if (!m_artOpen) return;
+
+    // Ping-pong prefetch (audit finding): parts are served sequentially
+    // (5010..5017); preload cur+next into arena slots so the SD read for
+    // part N+1 happens while part N is being consumed over DMA.
+    uint8_t *slot0 = reinterpret_cast<uint8_t *>(m_arena->pb.frameOut);
+    uint8_t *slot1 = reinterpret_cast<uint8_t *>(m_arena->pb.sectorPcm);
+    UINT br = 0;
+    m_artCurPart = 0;
+    if (f_read(&m_arena->artFp, slot0, 2114, &br) == FR_OK) { m_artValid[0] = br > 0; m_artBytes[0] = br; }
+    br = 0;
+    if (f_lseek(&m_arena->artFp, 2114) == FR_OK && f_read(&m_arena->artFp, slot1, 2114, &br) == FR_OK) { m_artValid[1] = br > 0; m_artBytes[1] = br; }
 }
 
 uint16_t *PicoAudio::readArtPart(uint32_t part) {
@@ -922,12 +945,48 @@ uint16_t *PicoAudio::readArtPart(uint32_t part) {
         m_arena->metaBuf[1] = 'A' | ('D' << 8);
         return m_arena->metaBuf;
     }
-    UINT br = 0;
-    f_lseek(&m_arena->artFp, static_cast<FSIZE_t>(part * 2114u));
-    f_read(&m_arena->artFp, &m_arena->metaBuf[3], 2114, &br);
+    uint8_t *slots[2] = { reinterpret_cast<uint8_t *>(m_arena->pb.frameOut),
+                          reinterpret_cast<uint8_t *>(m_arena->pb.sectorPcm) };
+    if (static_cast<int>(part) != m_artCurPart || !m_artValid[part & 1u])
+    {
+        // Resync (non-sequential access or cold cache): load part and part+1.
+        m_artCurPart = static_cast<int>(part);
+        for (uint32_t k = 0; k < 2; k++)
+        {
+            const uint32_t p = part + k;
+            UINT br = 0;
+            m_artValid[p & 1u] = false;
+            m_artBytes[p & 1u] = 0;
+            if (p < 8u && f_lseek(&m_arena->artFp, static_cast<FSIZE_t>(p * 2114u)) == FR_OK &&
+                f_read(&m_arena->artFp, slots[p & 1u], 2114, &br) == FR_OK)
+            {
+                m_artValid[p & 1u] = br > 0;
+                m_artBytes[p & 1u] = br;
+            }
+        }
+    }
+    if (m_artValid[part & 1u])
+    {
+        memcpy(&m_arena->metaBuf[3], slots[part & 1u], m_artBytes[part & 1u]);
+    }
     m_arena->metaBuf[0] = 'P' | ('A' << 8);
     m_arena->metaBuf[1] = 'R' | ('T' << 8);
     m_arena->metaBuf[2] = static_cast<uint16_t>(part);
+    if (m_artCurPart == static_cast<int>(part))
+    {
+        // Prefetch part+2 into the slot just served.
+        const uint32_t np = part + 2u;
+        UINT br = 0;
+        m_artValid[part & 1u] = false;
+        m_artBytes[part & 1u] = 0;
+        if (np < 8u && f_lseek(&m_arena->artFp, static_cast<FSIZE_t>(np * 2114u)) == FR_OK &&
+            f_read(&m_arena->artFp, slots[part & 1u], 2114, &br) == FR_OK)
+        {
+            m_artValid[part & 1u] = br > 0;
+            m_artBytes[part & 1u] = br;
+        }
+        m_artCurPart++;
+    }
     return m_arena->metaBuf;
 }
 
@@ -1228,9 +1287,28 @@ void PicoAudio::readSector(uint32_t *i2sBuffer, const int sector) {
     }
 
     const uint32_t progSec = static_cast<uint32_t>(sector - c_preGap);
-    const uint16_t tIdx = m_selectedTrack;
+    // Seqlock read of (track, seq): writer publishes track, then seq++,
+    // then __dmb. Read seq -> track -> seq; retry/silence on tear.
+    uint16_t tIdx = 0;
+    bool seqOk = false;
+    for (int tries = 0; tries < 3; tries++)
+    {
+        const uint32_t seq0 = m_trackSelectSeq;
+        __dmb();
+        tIdx = m_selectedTrack;
+        __dmb();
+        if (seq0 == m_trackSelectSeq)
+        {
+            seqOk = true;
+            break;
+        }
+    }
+    if (!seqOk)
+    {
+        memset(i2sBuffer, 0, c_cdSamplesBytes * 2);
+        return;
+    }
     const uint32_t selSeq = m_trackSelectSeq;
-    __dmb();
 
     if (tIdx >= m_trackCount) {
         memset(i2sBuffer, 0, c_cdSamplesBytes * 2);

@@ -42,6 +42,21 @@ int8_t cyclesForError(StatusLedError err) {
             return 0;
     }
 }
+uint8_t pulsesForError(StatusLedError err) {
+    switch (err) {
+        case StatusLedError::SD_MOUNT_FAIL:
+            return 1;
+        case StatusLedError::IMAGE_MOUNT_FAIL:
+            return 2;
+        case StatusLedError::SD_READ_ERROR:
+            return 3;
+        case StatusLedError::SD_WRITE_ERROR:
+            return 4;
+        default:
+            return 0;
+    }
+}
+
 
 }  // namespace
 
@@ -94,7 +109,7 @@ void report(StatusLedError err) {
     }
 
     s_currentErr = err;
-    s_shortTotal = static_cast<uint8_t>(err);
+    s_shortTotal = pulsesForError(err);
     s_shortDone = 0;
     s_remainingCycles = cycles;
     s_phase = Phase::LONG_ON;

@@ -1,5 +1,6 @@
 #include "pp_mdec.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -260,7 +261,16 @@ static inline void bsRefill(BsReader *r) {
     while (r->bitsLeft <= 16) {
         uint32_t w = 0;
         if (r->src < r->end) {
-            uint16_t hw; __builtin_memcpy(&hw, r->src, sizeof(hw)); r->src++; w = hw; /* odd lzSize: unaligned-safe */
+            /* Aligned fast path (all standard SMJ/STR streams). Odd offsets
+             * (IKI with odd GT-ZIP lzSize) must NOT use a halfword load:
+             * the R3000 raises an address-error exception on an odd lh. */
+            if (((uintptr_t) r->src & 1u) == 0u) {
+                uint16_t hw; __builtin_memcpy(&hw, r->src, sizeof(hw)); w = hw;
+            } else {
+                const uint8_t *p = (const uint8_t *) r->src;
+                w = (uint32_t) p[0] | ((uint32_t) p[1] << 8);
+            }
+            r->src++;
         }
         r->buf |= w << (16 - r->bitsLeft);
         r->bitsLeft += 16;
@@ -285,7 +295,7 @@ static inline uint32_t bsRead(BsReader *r, int n) {
 
 /* BS v3 DC DPCM Huffman decoder (MPEG-1 intra DC luminance/chrominance).
  * `isLuma`: true for Y0..Y3, false for Cr/Cb. */
-static int bsDecodeV3DcDiff(BsReader *r, bool isLuma) {
+static inline __attribute__((always_inline)) int bsDecodeV3DcDiff(BsReader *r, bool isLuma) {
     uint32_t peek = bsPeek(r, 9);
     int size = 0;
     int bits = 0;
@@ -363,11 +373,27 @@ static size_t ikiGtZipUncompress(const uint8_t *src, size_t srcLen,
 /* Decode one PS1 BS frame (v1/v2/v3, FF7 +0x28 camera prefix, Square SMJ, or
  * Polyphony IKI) into MDEC RLE halfwords in `outRle` (capacity `maxOutHalfwords`,
  * MUST be even). Returns 32-bit MDEC words written, or 0 on invalid frame. */
-uint32_t ppVlcDecodeFrame(const uint8_t *bsData, size_t bsBytes,
-                          uint16_t width, uint16_t height,
-                          uint16_t *outRle, size_t maxOutHalfwords) {
-    if (!bsData || !outRle || bsBytes < 12u || maxOutHalfwords < 16u) return 0;
+typedef struct {
+    BsReader br;
+    uint16_t *dst;
+    uint16_t *dstEnd;
+    uint16_t *outRle;
+    size_t maxOutHalfwords;
+    int blk;
+    int totalBlocks;
+    uint16_t qBits;
+    uint16_t version;
+    uint16_t hdrWords;
+    int dcCr, dcCb, dcY;
+    bool isIki;
+} VlcDec;
+
+static bool vlcDecInit(VlcDec *d, const uint8_t *bsData, size_t bsBytes,
+                       uint16_t width, uint16_t height,
+                       uint16_t *outRle, size_t maxOutHalfwords) {
+    if (!bsData || !outRle || bsBytes < 12u || maxOutHalfwords < 16u) return false;
     buildVlcTables();
+    memset(d, 0, sizeof(*d));
 
     /* BS header (8 bytes):
      *   Standard BS v1/v2/v3: [rleWords, 0x3800, qscale (0..63), version (1..3)]
@@ -394,7 +420,7 @@ uint32_t ppVlcDecodeFrame(const uint8_t *bsData, size_t bsBytes,
         }
     }
 
-    if (bsMagic != 0x3800u) return 0;
+    if (bsMagic != 0x3800u) return false;
 
     int      totalBlocks = 0;
     uint16_t qBits       = 0u;
@@ -406,31 +432,54 @@ uint32_t ppVlcDecodeFrame(const uint8_t *bsData, size_t bsBytes,
         uint16_t ikiW   = qscale;
         uint16_t ikiH   = version;
         uint16_t lzSize = (uint16_t) bsData[8] | ((uint16_t) bsData[9] << 8);
-        if (10u + (size_t) lzSize >= bsBytes) return 0;
+        if (10u + (size_t) lzSize >= bsBytes) return false;
         totalBlocks = ((int) ((ikiW + 15u) >> 4)) * ((int) ((ikiH + 15u) >> 4)) * 6;
-        if (totalBlocks <= 0 || totalBlocks > 4096) return 0;
+        if (totalBlocks <= 0 || totalBlocks > 4096) return false;
         size_t wantBytes = (size_t) totalBlocks * 2u;
         if (ikiGtZipUncompress(bsData + 10u, lzSize, s_ikiDcBuf, wantBytes) < wantBytes) {
-            return 0;
+            return false;
         }
         br.src = (const uint16_t *) (bsData + 10u + lzSize);
         br.end = (const uint16_t *) (bsData + (bsBytes & ~1u));
     } else {
-        if (version < 1u || version > 3u || qscale > 63u) return 0;
+        if (version < 1u || version > 3u || qscale > 63u) return false;
         qBits = (uint16_t) ((qscale & 0x3Fu) << 10);
         totalBlocks = ((int) (width >> 4)) * ((int) (height >> 4)) * 6;
-        if (totalBlocks <= 0 || totalBlocks > 12000) return 0;
+        if (totalBlocks <= 0 || totalBlocks > 12000) return false;
         br.src = (const uint16_t *) (bsData + 8u);
         br.end = (const uint16_t *) (bsData + (bsBytes & ~1u));
     }
 
-    uint16_t *dst    = outRle;
-    uint16_t *dstEnd = outRle + (maxOutHalfwords - 4u);
+    d->outRle = outRle;
+    d->maxOutHalfwords = maxOutHalfwords;
+    d->dst = outRle;
+    d->dstEnd = outRle + (maxOutHalfwords - 4u);
+    d->blk = 0;
+    d->totalBlocks = totalBlocks;
+    d->qBits = qBits;
+    d->version = version;
+    d->hdrWords = hdrWords;
+    d->dcCr = 0; d->dcCb = 0; d->dcY = 0;
+    d->isIki = isIki;
+    d->br = br;
+    return true;
+}
 
-    int dcCr = 0, dcCb = 0, dcY = 0;
-    int blk = 0;
-
-    for (blk = 0; blk < totalBlocks && dst < dstEnd; blk++) {
+/* Decode at most maxBlocks macroblocks of an initialized VlcDec. Returns
+ * true when the whole frame is decoded (blk == totalBlocks). State lives
+ * in *d between calls, so the FS overlap pipeline can interleave slices. */
+static bool vlcDecStep(VlcDec *d, int maxBlocks) {
+    BsReader br = d->br;
+    uint16_t *dst = d->dst;
+    uint16_t *dstEnd = d->dstEnd;
+    const int totalBlocks = d->totalBlocks;
+    const uint16_t qBits = d->qBits;
+    const uint16_t version = d->version;
+    const bool isIki = d->isIki;
+    int dcCr = d->dcCr, dcCb = d->dcCb, dcY = d->dcY;
+    int blk = d->blk;
+    int steps = 0;
+    while (steps < maxBlocks && blk < totalBlocks && dst < dstEnd) {
         /* 1. Decode DC (+ per-block qscale for IKI) */
         uint16_t dcWord;
         if (isIki) {
@@ -536,27 +585,63 @@ uint32_t ppVlcDecodeFrame(const uint8_t *bsData, size_t bsBytes,
                 }
             }
         }
+        blk++;
+        steps++;
     }
+    d->br = br;
+    d->dst = dst;
+    d->blk = blk;
+    d->dcCr = dcCr; d->dcCb = dcCb; d->dcY = dcY;
+    return blk >= totalBlocks;
+}
 
-    /* Reject truncated frames rather than feeding incomplete RLE to MDEC DMA0 */
-    if (blk < totalBlocks) {
-        return 0;
-    }
-
-    /* Pad with EOB (0xFE00) to match at least hdrWords*2 halfwords and 32-word DMA0 alignment */
-    size_t minHalfwords = (size_t) hdrWords * 2u;
-    if (minHalfwords > maxOutHalfwords) minHalfwords = maxOutHalfwords;
+static uint32_t vlcDecFinish(VlcDec *d) {
+    uint16_t *dst = d->dst;
+    uint16_t *outRle = d->outRle;
+    if (d->blk < d->totalBlocks) return 0;
+    size_t minHalfwords = (size_t) d->hdrWords * 2u;
+    if (minHalfwords > d->maxOutHalfwords) minHalfwords = d->maxOutHalfwords;
     while ((size_t) (dst - outRle) < minHalfwords) {
         *dst++ = 0xFE00u;
     }
-    while (((size_t) (dst - outRle) & 63u) != 0u && (size_t) (dst - outRle) < maxOutHalfwords) {
+    while (((size_t) (dst - outRle) & 63u) != 0u && (size_t) (dst - outRle) < d->maxOutHalfwords) {
         *dst++ = 0xFE00u;
     }
-
+    d->dst = dst;
     return (uint32_t) ((size_t) (dst - outRle) >> 1);
 }
 
+uint32_t ppVlcDecodeFrame(const uint8_t *bsData, size_t bsBytes,
+                          uint16_t width, uint16_t height,
+                          uint16_t *outRle, size_t maxOutHalfwords) {
+    VlcDec d;
+    if (!vlcDecInit(&d, bsData, bsBytes, width, height, outRle, maxOutHalfwords)) return 0;
+    vlcDecStep(&d, 0x7FFFFFFF);
+    return vlcDecFinish(&d);
+}
+
 #ifndef PP_MDEC_HOST_TEST
+
+/* ========================================================================= */
+/* 1b. Tick instrumentation clock (Timer2, sysclk/8 = 4.2336 MHz)            */
+/* ========================================================================= */
+
+/* One-shot Timer2 overflow IRQ (armed in ppMdecInit) extends the 16-bit
+ * counter in g_timer2Ext, giving exact microsecond intervals for the
+ * VLC/tick measurements below. Read with a consistent high-half retry. */
+static uint32_t ppNowTicks(void) {
+    uint32_t hi1, hi2, lo;
+    do {
+        hi1 = g_timer2Ext;
+        lo  = TIMER_VALUE(2);
+        hi2 = g_timer2Ext;
+    } while (hi1 != hi2);
+    return (hi1 << 16) | lo;
+}
+
+static uint32_t ppTicksToUs(uint32_t ticks) {
+    return (uint32_t) (((uint64_t) ticks * 1000000ULL) / 4233600ULL);
+}
 
 /* ========================================================================= */
 /* 2. Hardware MDEC Tables & Constants                                       */
@@ -622,6 +707,63 @@ static struct {
     bool     pendingFsFlip;
     int      pendingFsBaseY;
     int      curDispBaseY;
+    uint32_t fsFlipVb;       /* g_vblankCounter captured when the FS flip was armed */
+
+    /* Tick instrumentation (Timer2 extension, shown on the paused FS OSD) */
+    bool     dbgValid;
+    uint32_t dbgVlcUs;       /* last ppVlcDecodeFrame duration */
+    uint32_t dbgVlcMaxUs;
+    uint32_t dbgTickUs;      /* last ppMdecTick render duration */
+    uint32_t dbgTickMaxUs;
+    uint32_t dbgVbDelta;     /* hardware VBlanks spanned by the last tick */
+    uint32_t dbgTickMaxVb;   /* VBlanks spanned by the longest tick */
+    uint32_t dbgRingDrops;   /* frames discarded by the INT1 assembler (ring full) */
+    uint32_t dbgChunkAborts;/* sectors discarded: chunk/frame mismatch in assembler */
+    uint32_t dbgAkaoUnderruns; /* SPU IRQ underrun entries (audible pops) */
+    uint32_t dbgAkaoUpFails;   /* upload() entry-wait failures in ppAkaoPump */
+    uint32_t dbgAkaoPairs;     /* completed stereo pairs staged by INT1 */
+    int      dbgUnderrunBuffered; /* spuBuffered snapshot at last underrun */
+    int      dbgUnderrunStaging;  /* ready RAM staging slots at last underrun */
+    uint32_t dbgLostSectors;   /* DRQ timeouts + AKAO stage rejects (lost sectors) */
+    int      lastPlayError; /* ppMdecPlay failure stage: 1=init/malloc, 2=stream start */
+
+    /* FS overlap pipeline (<=320px 24bpp): VLC of the next frame runs on the
+     * CPU while the MDEC uploads the current one, slice by slice. */
+    uint16_t *rleBufAlt;     /* second RLE buffer (ping-pong with rleBuf) */
+    VlcDec   vlc;            /* stepper state for the in-flight VLC */
+    bool     vlcActive;
+    bool     mdecBusy;       /* FS slice upload in progress */
+    uint16_t *pendBuf;       /* buffer holding the finished VLC result */
+    uint16_t *mdecBuf;       /* buffer currently feeding DMA0 */
+    uint32_t pendRleWords;
+    uint16_t pendW, pendRawH;
+    uint32_t vlcAccUs;       /* pure VLC CPU time accumulated for current frame */
+    uint32_t frameT0, frameVb0;   /* stamps at VLC init of the pending frame */
+    uint32_t mdecT0, mdecVb0;     /* stamps carried into the MDEC phase */
+    int      fsCol, fsNumCols, fsFirstCol, fsVisCols, fsOffXhw, fsColHw, fsOffY, fsBaseY, fsRawH;
+    int      fsMaxVisW, fsFbH;
+    bool     fsOverlapWideScale;
+    uint32_t fsOutBlocks;
+
+    uint32_t dbgPipMdecUs;   /* last PiP decode-to-scratch WALL time (startDecode->finish) */
+    uint16_t dbgPipDstW, dbgPipDstH; /* last presented PiP quad size (px) */
+    uint32_t dbgPipMdecMaxUs;
+    uint32_t dbgPipPhaseUs;  /* last PiP wall from VLC init to decode start */
+    uint32_t dbgPipPhaseMaxUs;
+    uint32_t dbgPresentUs;   /* last ppMdecPresentPip duration */
+    uint32_t dbgPresentMaxUs;
+    uint32_t pipT0;          /* ppNowTicks at pipStartDecode */
+    uint32_t pipVlcDuringUs; /* (legacy) VLC step time while pipBusy */
+    bool     sliceSawBusy;   /* DMA1 enable-bit seen since last arm (poll race guard) */
+
+    /* PiP overlap pipeline (same stepper/buffers, decode-to-scratch slices) */
+    uint8_t  pipKind;        /* pipFrameBuf source: 1=malloc40 2=malloc20 3=static */
+    bool     pipBusy;        /* MDEC -> pipFrameBuf decode in progress */
+    int      pipSrcCol;      /* source column currently armed on DMA1 */
+    int      pipNumCols, pipColStep;
+    uint32_t pipOutBlocks;
+    uint32_t dbgVlcRejects;  /* rendered slots rejected before MDEC DMA (bad dims/VLC) */
+    uint32_t dbgDma3Timeouts;/* DMA3 spins aborted by timeout in the INT1 paths */
 
     /* Pending PiP frame (VLC decoded on CPU; MDEC+GPU upload deferred until
      * right after the UI DMA chain finishes inside VBlank!) */
@@ -630,8 +772,10 @@ static struct {
     uint16_t pendingPipH;     /* MDEC-rounded height (multiple of 16) */
     uint16_t pendingPipRawH;  /* Visible height (e.g. 216 for GT2 640x216) */
     uint32_t pendingPipRleWords;
-    uint16_t *pipFrameBuf;    /* PSRAM: frame PiP em fatias 16x256 (20 fatias) */
+    uint16_t *pipFrameBuf;    /* PSRAM: frame PiP em fatias 16x256 (ate 40 fatias) */
     bool     pipFrameReady;   /* frame ja decodificado no pipFrameBuf */
+    uint16_t pipColsCap;      /* colunas alocadas (40 ou fallback 20) */
+    uint16_t pipStoredCols;   /* colunas gravadas no frame atual */
 
     /* Fullscreen 24bpp top-left OSD state */
     char     curLabel[36];
@@ -650,6 +794,7 @@ static struct {
     uint16_t height;
 
     /* Streaming ISR assembly state */
+    volatile bool cdSectorPending;
     uint32_t hdrBuf[8];
     MdecFrameSlot slots[PP_MDEC_RING_SLOTS];
     volatile int ringWrite;
@@ -722,6 +867,7 @@ static struct {
     volatile int  spuBuffered;
     uint16_t      curPitch;
 } s_akao;
+
 
 static inline uint32_t akaoRd32(const uint8_t *p) {
     return (uint32_t) p[0]
@@ -825,10 +971,17 @@ bool ppMdecHandleSpuIrq(void) {
     SPU_CTRL &= ~SPU_CTRL_IRQ_ENABLE;
     s_akao.irqArmed = false;
 
+    {
+        int rs = 0;
+        for (int i = 0; i < PP_AKAO_RAM_SLOTS; i++) if (s_akao.ramSlots[i].ready) rs++;
+        s_mdec.dbgUnderrunStaging = rs;
+    }
     if (s_akao.irqIsUnderrun) {
         /* Voices just entered DUMMY_BLOCK_OFFSET (real underrun or EOF).
          * Mark spuPlaying=false so ppAkaoPump() will cleanly re-KEY_ON as soon
          * as fresh AKAO chunks arrive — audio can NEVER stay stuck silent! */
+        s_mdec.dbgAkaoUnderruns++;
+        s_mdec.dbgUnderrunBuffered = s_akao.spuBuffered;
         s_akao.irqIsUnderrun = false;
         s_akao.spuHead       = s_akao.spuTail;
         s_akao.spuBuffered   = 0;
@@ -842,6 +995,8 @@ bool ppMdecHandleSpuIrq(void) {
     }
 
     if (s_akao.spuBuffered == 0) {
+        s_mdec.dbgAkaoUnderruns++;
+        s_mdec.dbgUnderrunBuffered = s_akao.spuBuffered;
         SPU_CH_LOOP_ADDR(PP_AKAO_VOX_L) = (uint16_t) (DUMMY_BLOCK_OFFSET >> 3);
         SPU_CH_LOOP_ADDR(PP_AKAO_VOX_R) = (uint16_t) (DUMMY_BLOCK_OFFSET >> 3);
         s_akao.spuPlaying = false;
@@ -860,6 +1015,15 @@ static void ppAkaoFixChunkFlags(uint8_t *buf, uint16_t sz) {
         buf[off + 1u] = 0x02u; /* LOOP_SUSTAIN only */
     }
     buf[sz - 15u] = 0x03u;     /* LOOP_END | LOOP_SUSTAIN on final block */
+}
+
+/* Drain SPU's internal 64-byte DMA write FIFO with IRQs enabled before issuing
+ * the next upload(), preventing truncation of the trailing 0x03 LOOP_END block. */
+static inline void ppAkaoWaitSpuFifo(void) {
+    for (int w = 0; w < 2000 && (SPU_STAT & SPU_STAT_BUSY); w++) {
+        __asm__ volatile("");
+    }
+    delayMicroseconds(60);
 }
 
 static void ppAkaoPump(void) {
@@ -890,12 +1054,14 @@ static void ppAkaoPump(void) {
          * the final 4 ADPCM blocks to SPU RAM! Clearing it prematurely truncates
          * the end of every chunk and causes 15 Hz crackling on real PU-8 hardware! */
         bool irqWas = disableInterrupts();
-        upload(addrL, slot->left,  sz, true);
+        if (upload(addrL, slot->left,  sz, true) == 0) s_mdec.dbgAkaoUpFails++;
         if (irqWas) enableInterrupts();
+        ppAkaoWaitSpuFifo();
 
         irqWas = disableInterrupts();
-        upload(addrR, slot->right, sz, true);
+        if (upload(addrR, slot->right, sz, true) == 0) s_mdec.dbgAkaoUpFails++;
         if (irqWas) enableInterrupts();
+        ppAkaoWaitSpuFifo();
 
         s_akao.curPitch = pitch;
         s_akao.ramRead  = (s_akao.ramRead + 1) % PP_AKAO_RAM_SLOTS;
@@ -966,6 +1132,7 @@ static void mdecInitHardware(void) {
               | DMA_DPCR_CH_ENABLE(DMA_MDEC_OUT)
               | DMA_DPCR_CH_ENABLE(DMA_GPU)
               | DMA_DPCR_CH_ENABLE(DMA_CDROM);
+    DMA_DPCR = (DMA_DPCR & ~0x000FF000u) | 0x00088000u;
 
     DMA_CHCR(DMA_MDEC_IN)  = 0;
     DMA_CHCR(DMA_MDEC_OUT) = 0;
@@ -1274,9 +1441,23 @@ static void mdecUploadFsOsd(int baseY, bool pausedStyle, const char *text) {
             osdPutPx(buf, 11, 4 + row, 255, 220, 80);
         }
         osdDrawString(buf, 17, 4, "PAUSADO", 255, 228, 96);
+#if PP_MDEC_DEBUG_OSD
+        if (s_mdec.dbgValid) {
+            /* Test-build instrumentation (peak values since play started):
+             * U = underruns, X = lost sectors, D = ring drops, C = chunk aborts,
+             * P = AKAO pairs, S = staging ready at underrun. */
+            char dbg[40];
+            if (ppMdecDbgStats(dbg, sizeof(dbg))) {
+                osdDrawString(buf, 65, 4, dbg, 210, 220, 255);
+            }
+        } else if (text && text[0]) {
+            osdDrawString(buf, 65, 4, text, 210, 220, 255);
+        }
+#else
         if (text && text[0]) {
             osdDrawString(buf, 65, 4, text, 210, 220, 255);
         }
+#endif
     } else {
         /* Crisp Play triangle icon (>) in bright cyan */
         for (int row = 0; row < 7; row++) {
@@ -1363,16 +1544,29 @@ static void ppAkaoStageFromCdDma(uint16_t acidx, uint32_t afnum,
     DMA_MADR(DMA_CDROM) = (uint32_t) s_akao.secBuf;
     DMA_BCR(DMA_CDROM)  = 504u; /* 2016 bytes */
     DMA_CHCR(DMA_CDROM) = DMA_CHCR_ENABLE | DMA_CHCR_TRIGGER;
-    while (DMA_CHCR(DMA_CDROM) & DMA_CHCR_ENABLE) {
-        __asm__ volatile("");
+    {
+        int t = 0;
+        while ((DMA_CHCR(DMA_CDROM) & DMA_CHCR_ENABLE) && t < 200000) {
+            __asm__ volatile("");
+            t++;
+        }
+        if (DMA_CHCR(DMA_CDROM) & DMA_CHCR_ENABLE) {
+            /* DMA3 never finished: abort this audio sector instead of
+             * hanging the INT1 path (and every other interrupt) forever. */
+            DMA_CHCR(DMA_CDROM) = 0;
+            s_mdec.dbgDma3Timeouts++;
+            s_akao.asmHasLeft = false;
+            return;
+        }
     }
 
-    if (akaoRd32(s_akao.secBuf + hdrOff) != 0x4F414B41u) return;
+    if (akaoRd32(s_akao.secBuf + hdrOff) != 0x4F414B41u) { s_mdec.dbgLostSectors++; return; }
 
     uint32_t pitch = akaoRd32(s_akao.secBuf + hdrOff + 0x1Cu);
     uint32_t sz    = akaoRd32(s_akao.secBuf + hdrOff + 0x20u);
     if (sz < 16u || sz > PP_AKAO_HALF_STRIDE || (sz & 15u) != 0u ||
         (dataOff + sz) > PP_AKAO_SEC_PAYLOAD) {
+        s_mdec.dbgLostSectors++;
         return;
     }
     if (pitch < 0x0200u || pitch > 0x3FFFu) pitch = 0x1000u;
@@ -1387,6 +1581,7 @@ static void ppAkaoStageFromCdDma(uint16_t acidx, uint32_t afnum,
             s_akao.asmHasLeft  = true;
         } else {
             s_akao.asmHasLeft  = false;
+            s_mdec.dbgLostSectors++;
         }
     } else if (s_akao.asmHasLeft && afnum == s_akao.asmFrameNum &&
                sz == s_akao.asmSize && !aslot->ready) {
@@ -1395,14 +1590,16 @@ static void ppAkaoStageFromCdDma(uint16_t acidx, uint32_t afnum,
         aslot->pitch = s_akao.asmPitch;
         atomic_signal_fence(memory_order_release);
         aslot->ready = true;
+        s_mdec.dbgAkaoPairs++;
         s_akao.ramWrite   = (s_akao.ramWrite + 1) % PP_AKAO_RAM_SLOTS;
         s_akao.asmHasLeft = false;
     } else {
         s_akao.asmHasLeft = false;
+        s_mdec.dbgLostSectors++;
     }
 }
 
-static void ppMdecOnInt1(void) {
+static void ppMdecDrainCdSector(void) {
     if (!s_mdec.playing || s_mdec.paused || s_mdec.eof) {
         ppMdecDiscardSector();
         return;
@@ -1413,6 +1610,7 @@ static void ppMdecOnInt1(void) {
         __asm__ volatile("");
     }
     if (!(CDROM_HSTS & CDROM_HSTS_DRQSTS)) {
+        s_mdec.dbgLostSectors++;
         ppMdecDiscardSector();
         return;
     }
@@ -1421,8 +1619,19 @@ static void ppMdecOnInt1(void) {
     DMA_MADR(DMA_CDROM) = (uint32_t) s_mdec.hdrBuf;
     DMA_BCR(DMA_CDROM)  = 8u;
     DMA_CHCR(DMA_CDROM) = DMA_CHCR_ENABLE | DMA_CHCR_TRIGGER;
-    while (DMA_CHCR(DMA_CDROM) & DMA_CHCR_ENABLE) {
-        __asm__ volatile("");
+    {
+        int t = 0;
+        while ((DMA_CHCR(DMA_CDROM) & DMA_CHCR_ENABLE) && t < 200000) {
+            __asm__ volatile("");
+            t++;
+        }
+        if (DMA_CHCR(DMA_CDROM) & DMA_CHCR_ENABLE) {
+            DMA_CHCR(DMA_CDROM) = 0;
+            s_mdec.dbgDma3Timeouts++;
+            s_mdec.asmActive = false;
+            ppMdecDiscardSector();
+            return;
+        }
     }
 
     s_mdec.sectorsSeen++;
@@ -1536,11 +1745,13 @@ static void ppMdecOnInt1(void) {
         } else {
             /* Ring full: drop this frame cleanly so audio stays in sync */
             s_mdec.asmActive = false;
+            s_mdec.dbgRingDrops++;
         }
     }
 
     if (!s_mdec.asmActive || fnum != s_mdec.asmFrameNum || cidx != s_mdec.asmExpectChunk) {
         s_mdec.asmActive = false;
+        s_mdec.dbgChunkAborts++;
         ppMdecDiscardSector();
         return;
     }
@@ -1560,8 +1771,19 @@ static void ppMdecOnInt1(void) {
     DMA_MADR(DMA_CDROM) = (uint32_t) dmaDst;
     DMA_BCR(DMA_CDROM)  = 504u;
     DMA_CHCR(DMA_CDROM) = DMA_CHCR_ENABLE | DMA_CHCR_TRIGGER;
-    while (DMA_CHCR(DMA_CDROM) & DMA_CHCR_ENABLE) {
-        __asm__ volatile("");
+    {
+        int t = 0;
+        while ((DMA_CHCR(DMA_CDROM) & DMA_CHCR_ENABLE) && t < 200000) {
+            __asm__ volatile("");
+            t++;
+        }
+        if (DMA_CHCR(DMA_CDROM) & DMA_CHCR_ENABLE) {
+            DMA_CHCR(DMA_CDROM) = 0;
+            s_mdec.dbgDma3Timeouts++;
+            s_mdec.asmActive = false;
+            ppMdecDiscardSector();
+            return;
+        }
     }
 
     s_mdec.asmExpectChunk++;
@@ -1592,6 +1814,34 @@ static void ppMdecOnInt1(void) {
         if (s_mdec.curLba >= s_mdec.endLba) {
             s_mdec.eof = true;
         }
+    }
+}
+
+static void ppMdecOnInt1(void) {
+    if (!s_mdec.playing || s_mdec.paused || s_mdec.eof) {
+        s_mdec.cdSectorPending = false;
+        ppMdecDiscardSector();
+        return;
+    }
+    /* PS1 hardware errata (PSn00bSDK): never run DMA3 (CD-ROM) while
+     * DMA1 (MDEC-out) is active — defer sector drain to slice boundary
+     * (~0.9 ms max vs 6.67 ms @2x sector period). */
+    if (DMA_CHCR(DMA_MDEC_OUT) & DMA_CHCR_ENABLE) {
+        s_mdec.cdSectorPending = true;
+        return;
+    }
+    s_mdec.cdSectorPending = false;
+    ppMdecDrainCdSector();
+}
+
+static inline void ppMdecPumpPendingCd(void) {
+    if (s_mdec.cdSectorPending && !(DMA_CHCR(DMA_MDEC_OUT) & DMA_CHCR_ENABLE)) {
+        bool irqWas = disableInterrupts();
+        if (s_mdec.cdSectorPending) {
+            s_mdec.cdSectorPending = false;
+            ppMdecDrainCdSector();
+        }
+        if (irqWas) enableInterrupts();
     }
 }
 
@@ -1724,6 +1974,7 @@ static bool mdecStartCdStream(uint32_t lba) {
 
 static void mdecPauseCdStream(void) {
     bool irqWasEnabled = disableInterrupts();
+    s_mdec.cdSectorPending = false;
     g_cdromInt1Hook = NULL;
     CDROM_ADDRESS = 0;
     CDROM_HCHPCTL = 0;
@@ -1745,11 +1996,11 @@ static void mdecPauseCdStream(void) {
 
 static void ppMdecDecodePipToScratch(void);
 
-static void mdecRenderFrame(const MdecFrameSlot *slot) {
+static bool mdecRenderFrame(const MdecFrameSlot *slot) {
     uint16_t w = slot->width;
     uint16_t rawH = slot->height;
-    if (w < 16u || w > 640u || (w & 15u) != 0u) return;
-    if (rawH < 16u || rawH > 256u) return;
+    if (w < 16u || w > 640u || (w & 15u) != 0u) return false;
+    if (rawH < 16u || rawH > 256u) return false;
     /* Round height up to 16px macroblock boundary (e.g. GT2 640x216 -> 640x224) */
     uint16_t h = (uint16_t) ((rawH + 15u) & ~15u);
     if (h > 256u) h = 256u;
@@ -1759,9 +2010,12 @@ static void mdecRenderFrame(const MdecFrameSlot *slot) {
     s_mdec.curFrame = slot->frameNum;
 
     /* 1. VLC decode BS frame -> 16-bit MDEC RLE words */
+    uint32_t vlcT0 = ppNowTicks();
     uint32_t rleWords = ppVlcDecodeFrame(slot->data, slot->dataBytes,
                                          w, h, s_mdec.rleBuf, PP_MDEC_RLE_HALFWORDS);
-    if (rleWords == 0u || rleWords > 0xFFFFu) return;
+    s_mdec.dbgVlcUs = ppTicksToUs(ppNowTicks() - vlcT0);
+    if (s_mdec.dbgVlcUs > s_mdec.dbgVlcMaxUs) s_mdec.dbgVlcMaxUs = s_mdec.dbgVlcUs;
+    if (rleWords == 0u || rleWords > 0xFFFFu) return false;
 
     bool fs = s_mdec.fullscreen;
     if (!fs) {
@@ -1775,7 +2029,7 @@ static void mdecRenderFrame(const MdecFrameSlot *slot) {
         /* Decodifica ja p/ o scratch (fora do VBlank); a apresentacao em
          * quad unico fica p/ ppMdecPresentPip no proximo VBlank. */
         ppMdecDecodePipToScratch();
-        return;
+        return true;
     }
 
     if (mdecTargetFsW(w) != s_mdec.fsMaxW) {
@@ -1891,6 +2145,7 @@ static void mdecRenderFrame(const MdecFrameSlot *slot) {
         /* Schedule tear-free page flip for the upcoming VBlank */
         s_mdec.pendingFsBaseY = baseY;
         s_mdec.pendingFsFlip  = true;
+        s_mdec.fsFlipVb = g_vblankCounter;
         s_mdec.fsBuf ^= 1u;
     }
 
@@ -1900,11 +2155,486 @@ static void mdecRenderFrame(const MdecFrameSlot *slot) {
     }
     DMA_CHCR(DMA_MDEC_IN)  = 0;
     DMA_CHCR(DMA_MDEC_OUT) = 0;
+    return true;
+}
+
+/* ========================================================================= */
+/* 5b. FS overlap pipeline (<=320px 24bpp only)                              */
+/*                                                                           */
+/* The VLC of the next frame runs on the CPU (in 48-block steps) while the */
+/* MDEC uploads the current frame slice by slice. Two RLE buffers          */
+/* ping-pong: mdecBuf feeds DMA0, the other receives the next VLC. PiP     */
+/* and the >320 wide16 path keep the legacy blocking render untouched.     */
+/* ========================================================================= */
+
+static void fsReleaseSlot(void) {
+    int idx = s_mdec.ringRead;
+    s_mdec.ringRead = (idx + 1) % PP_MDEC_RING_SLOTS;
+    atomic_signal_fence(memory_order_release);
+    s_mdec.slots[idx].ready = false;
+}
+
+/* DMA1 slice completion: plain enable-bit poll, the semantics the legacy
+ * blocking path always used. (A beta17 experiment requiring the busy bit
+ * to be observed first could deadlock when a slice finished entirely
+ * between two polls — reverted; the register read-after-write on this
+ * uncached IO space returns the armed value, as the legacy spins proved.) */
+static bool sliceDonePoll(void) {
+    return (DMA_CHCR(DMA_MDEC_OUT) & DMA_CHCR_ENABLE) == 0;
+}
+
+static void fsArmSlice(void) {
+    s_mdec.sliceSawBusy = false;
+    DMA_MADR(DMA_MDEC_OUT) = (uint32_t) s_mdec.sliceBuf;
+    DMA_BCR(DMA_MDEC_OUT)  = 32u | (s_mdec.fsOutBlocks << 16);
+    DMA_CHCR(DMA_MDEC_OUT) = DMA_CHCR_READ | DMA_CHCR_MODE_SLICE | DMA_CHCR_ENABLE;
+}
+
+static void fsStartMdec(void) {
+    uint16_t w = s_mdec.pendW;
+    uint16_t rawH = s_mdec.pendRawH;
+    uint16_t h = (uint16_t) ((rawH + 15u) & ~15u);
+    if (h > 256u) h = 256u;
+
+    if (mdecTargetFsW(w) != s_mdec.fsMaxW) {
+        mdecSetFullscreenVideoMode();
+    }
+    bool decode24 = !s_mdec.fsWide16;
+    MDEC1 = MDEC_CTRL_RESET;
+    mdecWaitIdle();
+    MDEC1 = MDEC_CTRL_DMA_IN | MDEC_CTRL_DMA_OUT;
+    {
+        uint32_t mdecCmd = MDEC_CMD_OP_DECODE | (s_mdec.pendRleWords & 0xFFFFu);
+        if (decode24) {
+            mdecCmd |= MDEC_CMD_FORMAT_24BPP;
+        } else {
+            mdecCmd |= MDEC_CMD_FORMAT_16BPP | MDEC_CMD_16BPP_MASK;
+        }
+        MDEC0 = mdecCmd;
+    }
+
+    uint32_t inBlocks = (s_mdec.pendRleWords + 31u) >> 5;
+    s_mdec.mdecBuf = s_mdec.pendBuf;
+    DMA_MADR(DMA_MDEC_IN) = (uint32_t) s_mdec.mdecBuf;
+    DMA_BCR(DMA_MDEC_IN)  = 32u | (inBlocks << 16);
+    DMA_CHCR(DMA_MDEC_IN) = DMA_CHCR_WRITE | DMA_CHCR_MODE_SLICE | DMA_CHCR_ENABLE;
+
+    bool isPal = (GPU_GP1 & GP1_STAT_FB_MODE_BITMASK) == GP1_STAT_FB_MODE_PAL;
+    int fbH = isPal ? 256 : 240;
+    s_mdec.fsBaseY = (s_mdec.curDispBaseY == 0) ? fbH : 0;
+    waitForDMADone();
+    waitForGP0Ready();
+
+    int maxVisW = (int) (s_mdec.fsMaxW ? s_mdec.fsMaxW : 320u);
+    int visW = ((int) w > maxVisW) ? maxVisW : (int) w;
+    s_mdec.fsMaxVisW = maxVisW;
+    s_mdec.fsFbH = fbH;
+    s_mdec.fsNumCols = (int) (w >> 4);
+    s_mdec.fsVisCols = visW >> 4;
+    s_mdec.fsFirstCol = (s_mdec.fsNumCols - s_mdec.fsVisCols) / 2;
+    int offXpx = (maxVisW - visW) / 2;
+    s_mdec.fsOffXhw = s_mdec.fsWide16 ? offXpx : ((offXpx * 3) / 2);
+    s_mdec.fsColHw = s_mdec.fsWide16 ? 16 : 24;
+    s_mdec.fsOffY = (fbH - (int) rawH) / 2;
+    if (s_mdec.fsOffY < 0) s_mdec.fsOffY = 0;
+    s_mdec.fsRawH = (int) rawH;
+    if (s_mdec.osdClearFrames > 0u) {
+        mdecClearFsOsdArea(s_mdec.fsBaseY);
+        s_mdec.osdClearFrames--;
+    }
+    s_mdec.fsOutBlocks = ((s_mdec.fsWide16 ? 8u : 12u) * (uint32_t) h) >> 5;
+    s_mdec.fsOverlapWideScale = (s_mdec.fsWide16 && (int) w > maxVisW);
+    s_mdec.mdecT0 = s_mdec.frameT0;
+    s_mdec.mdecVb0 = s_mdec.frameVb0;
+    s_mdec.pendRleWords = 0;
+    s_mdec.fsCol = 0;
+    s_mdec.mdecBusy = true;
+    fsArmSlice();
+}
+
+/* One DMA1 slice finished: upload it to VRAM, arm the next slice, or arm
+ * the page flip when the last slice landed. Returns true on frame finish. */
+static bool fsUploadSliceDone(void) {
+    ppMdecPumpPendingCd();
+    if (s_akao.spuPlaying && s_akao.spuBuffered <= 2 && s_akao.ramSlots[s_akao.ramRead].ready) {
+        ppAkaoPump();
+    }
+    int col = s_mdec.fsCol;
+    if (s_mdec.fsOverlapWideScale) {
+        int k = col & 3;
+        mdecDmaUploadVram(s_mdec.sliceBuf,
+                          PP_MDEC_PIP_VRAM_X + k * 16, PP_MDEC_PIP_VRAM_Y,
+                          16, s_mdec.fsRawH);
+        if (k == 3 || col + 1 == s_mdec.fsNumCols) {
+            int col0  = col & ~3;
+            int batch = (col - col0) + 1;
+            int x0    = (col0 * s_mdec.fsMaxVisW) / s_mdec.fsNumCols;
+            int x1    = ((col0 + batch) * s_mdec.fsMaxVisW) / s_mdec.fsNumCols;
+            if (x1 <= x0) x1 = x0 + 1;
+            mdecDrawScratchQuad(x0, x1,
+                                s_mdec.fsBaseY + s_mdec.fsOffY,
+                                s_mdec.fsBaseY + s_mdec.fsOffY + s_mdec.fsRawH,
+                                batch * 16, s_mdec.fsRawH,
+                                0, s_mdec.fsBaseY,
+                                s_mdec.fsMaxVisW - 1, s_mdec.fsBaseY + s_mdec.fsFbH - 1,
+                                s_mdec.fsMaxVisW, s_mdec.fsFbH * 2);
+        }
+    } else if (col >= s_mdec.fsFirstCol && col < s_mdec.fsFirstCol + s_mdec.fsVisCols) {
+        mdecDmaUploadVram(s_mdec.sliceBuf,
+                          s_mdec.fsOffXhw + (col - s_mdec.fsFirstCol) * s_mdec.fsColHw,
+                          s_mdec.fsBaseY + s_mdec.fsOffY,
+                          s_mdec.fsColHw, s_mdec.fsRawH);
+    }
+    if (col + 1 < s_mdec.fsNumCols) {
+        s_mdec.fsCol++;
+        fsArmSlice();
+        return false;
+    }
+    for (int t = 0; t < 50000 && (DMA_CHCR(DMA_MDEC_IN) & DMA_CHCR_ENABLE); t++) {
+        __asm__ volatile("");
+    }
+    DMA_CHCR(DMA_MDEC_IN)  = 0;
+    DMA_CHCR(DMA_MDEC_OUT) = 0;
+    if (s_mdec.osdActive) {
+        mdecUploadFsOsd(s_mdec.fsBaseY, false, s_mdec.osdText);
+    }
+    s_mdec.pendingFsBaseY = s_mdec.fsBaseY;
+    s_mdec.pendingFsFlip  = true;
+    s_mdec.fsFlipVb = g_vblankCounter;
+    s_mdec.fsBuf ^= 1u;
+    s_mdec.mdecBusy = false;
+    return true;
+}
+
+static bool ppMdecTickFsOverlap(void) {
+    bool anyProgress = false;
+    bool frameDone = false;
+    for (;;) {
+        ppMdecPumpPendingCd();
+        bool progress = false;
+
+        /* Start VLC of the next ready slot into the buffer not feeding DMA0. */
+        if (!s_mdec.vlcActive && s_mdec.pendRleWords == 0u) {
+            MdecFrameSlot *slot = &s_mdec.slots[s_mdec.ringRead];
+            if (slot->ready && slot->width <= 640u) {
+                atomic_signal_fence(memory_order_acquire);
+                uint16_t w = slot->width;
+                uint16_t rawH = slot->height;
+                uint16_t h = (uint16_t) ((rawH + 15u) & ~15u);
+                if (h > 256u) h = 256u;
+                uint16_t *target = (s_mdec.mdecBusy && s_mdec.mdecBuf == s_mdec.rleBufAlt)
+                                       ? s_mdec.rleBuf : s_mdec.rleBufAlt;
+                if (w < 16u || w > 640u || rawH < 16u || rawH > 256u ||
+                    !vlcDecInit(&s_mdec.vlc, slot->data, slot->dataBytes, w, h,
+                               target, PP_MDEC_RLE_HALFWORDS)) {
+                    fsReleaseSlot();
+                    s_mdec.dbgVlcRejects++;
+                } else {
+                    s_mdec.vlcActive = true;
+                    s_mdec.pendBuf = target;
+                    s_mdec.pendW = w;
+                    s_mdec.pendRawH = rawH;
+                    s_mdec.width = w;
+                    s_mdec.height = h;
+                    s_mdec.curFrame = slot->frameNum;
+                    s_mdec.frameT0 = ppNowTicks();
+                    s_mdec.frameVb0 = g_vblankCounter;
+                    s_mdec.vlcAccUs = 0;
+                }
+                progress = true;
+            }
+        }
+
+        if (s_mdec.vlcActive) {
+            uint32_t s0 = ppNowTicks();
+            bool done = vlcDecStep(&s_mdec.vlc, 48);
+            s_mdec.vlcAccUs += ppTicksToUs(ppNowTicks() - s0);
+            progress = true;
+            if (done) {
+                uint32_t words = vlcDecFinish(&s_mdec.vlc);
+                s_mdec.vlcActive = false;
+                s_mdec.dbgVlcUs = s_mdec.vlcAccUs;
+                if (s_mdec.dbgVlcUs > s_mdec.dbgVlcMaxUs) s_mdec.dbgVlcMaxUs = s_mdec.dbgVlcUs;
+                fsReleaseSlot();
+                if (words == 0u || words > 0xFFFFu) {
+                    s_mdec.dbgVlcRejects++;
+                } else {
+                    s_mdec.pendRleWords = words;
+                }
+            }
+        }
+
+        /* Never start the next upload while a flip is still pending: the
+         * hidden-buffer choice (baseY) is only correct after the present
+         * consumed the previous flip and updated curDispBaseY. */
+        if (!s_mdec.mdecBusy && s_mdec.pendRleWords != 0u && !s_mdec.pendingFsFlip) {
+            fsStartMdec();
+            progress = true;
+        }
+
+        if (s_mdec.mdecBusy && sliceDonePoll()) {
+            if (fsUploadSliceDone()) frameDone = true;
+            progress = true;
+        }
+
+        if (progress) {
+            anyProgress = true;
+            if (!s_mdec.mdecBusy) ppAkaoPump();
+        }
+
+        if (frameDone) {
+            ppAkaoPump();
+            s_mdec.dbgTickUs = ppTicksToUs(ppNowTicks() - s_mdec.mdecT0);
+            s_mdec.dbgVbDelta = g_vblankCounter - s_mdec.mdecVb0;
+            if (s_mdec.dbgTickUs > s_mdec.dbgTickMaxUs) {
+                s_mdec.dbgTickMaxUs = s_mdec.dbgTickUs;
+                s_mdec.dbgTickMaxVb = s_mdec.dbgVbDelta;
+            }
+            s_mdec.dbgValid = true;
+            break;
+        }
+
+        /* Only a flip-gated start remains: return so the present can run. */
+        if (!s_mdec.vlcActive && !s_mdec.mdecBusy &&
+            s_mdec.pendRleWords != 0u && s_mdec.pendingFsFlip) {
+            break;
+        }
+
+        if (!s_mdec.vlcActive && s_mdec.pendRleWords == 0u && !s_mdec.mdecBusy) {
+            MdecFrameSlot *slot = &s_mdec.slots[s_mdec.ringRead];
+            if (!slot->ready) {
+                if (s_mdec.eof) {
+                    ppMdecStop();
+                    s_mdec.eof = true;
+                }
+                break;
+            }
+            if (slot->width > 640u) break; /* legacy path handles out-of-range widths */
+        }
+
+        if (!progress) {
+            __asm__ volatile(""); /* slice DMA in flight: poll next iteration */
+        }
+    }
+    return anyProgress;
+}
+
+/* PiP decode-to-scratch, slice-stepped: DMA1 writes each 16px slice
+ * straight into its pipFrameBuf slot while the CPU steps the next VLC. */
+static void pipArmSlice(void) {
+    s_mdec.sliceSawBusy = false;
+    /* Skipped columns are drained into sliceBuf (see legacy path): without
+     * the drain every stored slice shifts by one column. */
+    bool stored = (s_mdec.pipSrcCol % s_mdec.pipColStep) == 0;
+    int dstCol = s_mdec.pipSrcCol / s_mdec.pipColStep;
+    DMA_MADR(DMA_MDEC_OUT) = stored
+        ? (uint32_t) (s_mdec.pipFrameBuf + dstCol * 16 * 256)
+        : (uint32_t) s_mdec.sliceBuf;
+    DMA_BCR(DMA_MDEC_OUT)  = 32u | (s_mdec.pipOutBlocks << 16);
+    DMA_CHCR(DMA_MDEC_OUT) = DMA_CHCR_READ | DMA_CHCR_MODE_SLICE | DMA_CHCR_ENABLE;
+}
+
+static void pipStartDecode(void) {
+    s_mdec.pipNumCols = (int) (s_mdec.pendW >> 4);
+    s_mdec.pipColStep = (s_mdec.pipNumCols > (int) s_mdec.pipColsCap) ? 2 : 1;
+    s_mdec.pipStoredCols = (uint16_t) ((s_mdec.pipNumCols + s_mdec.pipColStep - 1) / s_mdec.pipColStep);
+    uint16_t h = (uint16_t) ((s_mdec.pendRawH + 15u) & ~15u);
+    if (h > 256u) h = 256u;
+    s_mdec.pendingPipW    = s_mdec.pendW;
+    s_mdec.pendingPipH    = h;
+    s_mdec.pendingPipRawH = s_mdec.pendRawH;
+    s_mdec.pipOutBlocks = (8u * (uint32_t) h) >> 5;
+
+    MDEC1 = MDEC_CTRL_RESET;
+    mdecWaitIdle();
+    MDEC1 = MDEC_CTRL_DMA_IN | MDEC_CTRL_DMA_OUT;
+    MDEC0 = MDEC_CMD_OP_DECODE | MDEC_CMD_FORMAT_16BPP | MDEC_CMD_16BPP_MASK
+          | (s_mdec.pendRleWords & 0xFFFFu);
+    uint32_t inBlocks = (s_mdec.pendRleWords + 31u) >> 5;
+    s_mdec.mdecBuf = s_mdec.pendBuf;
+    DMA_MADR(DMA_MDEC_IN) = (uint32_t) s_mdec.mdecBuf;
+    DMA_BCR(DMA_MDEC_IN)  = 32u | (inBlocks << 16);
+    DMA_CHCR(DMA_MDEC_IN) = DMA_CHCR_WRITE | DMA_CHCR_MODE_SLICE | DMA_CHCR_ENABLE;
+
+    s_mdec.mdecT0 = s_mdec.frameT0;
+    s_mdec.mdecVb0 = s_mdec.frameVb0;
+    s_mdec.dbgPipPhaseUs = ppTicksToUs(ppNowTicks() - s_mdec.frameT0);
+    if (s_mdec.dbgPipPhaseUs > s_mdec.dbgPipPhaseMaxUs) s_mdec.dbgPipPhaseMaxUs = s_mdec.dbgPipPhaseUs;
+    s_mdec.pendRleWords = 0;
+    s_mdec.pipSrcCol = 0;
+    s_mdec.pipBusy = true;
+    s_mdec.pipT0 = ppNowTicks();
+    s_mdec.pipVlcDuringUs = 0;
+    pipArmSlice();
+}
+
+/* One PiP slice landed: arm the next or finish the decode-to-scratch. */
+static bool pipSliceDone(void) {
+    ppMdecPumpPendingCd();
+    if (s_akao.spuPlaying && s_akao.spuBuffered <= 2 && s_akao.ramSlots[s_akao.ramRead].ready) {
+        ppAkaoPump();
+    }
+    s_mdec.pipSrcCol += 1;
+    if (s_mdec.pipSrcCol < s_mdec.pipNumCols) {
+        pipArmSlice();
+        return false;
+    }
+    for (int t = 0; t < 50000 && (DMA_CHCR(DMA_MDEC_IN) & DMA_CHCR_ENABLE); t++) {
+        __asm__ volatile("");
+    }
+    DMA_CHCR(DMA_MDEC_IN)  = 0;
+    DMA_CHCR(DMA_MDEC_OUT) = 0;
+    s_mdec.pendingPipRender = false;
+    s_mdec.pipFrameReady    = true;
+    s_mdec.pipBusy = false;
+    {
+        s_mdec.dbgPipMdecUs = ppTicksToUs(ppNowTicks() - s_mdec.pipT0);
+        if (s_mdec.dbgPipMdecUs > s_mdec.dbgPipMdecMaxUs) s_mdec.dbgPipMdecMaxUs = s_mdec.dbgPipMdecUs;
+    }
+    return true;
+}
+
+static bool ppMdecTickPipOverlap(void) {
+    bool anyProgress = false;
+    bool frameDone = false;
+    for (;;) {
+        ppMdecPumpPendingCd();
+        bool progress = false;
+
+        if (!s_mdec.vlcActive && s_mdec.pendRleWords == 0u) {
+            MdecFrameSlot *slot = &s_mdec.slots[s_mdec.ringRead];
+            if (slot->ready) {
+                atomic_signal_fence(memory_order_acquire);
+                uint16_t w = slot->width;
+                uint16_t rawH = slot->height;
+                uint16_t h = (uint16_t) ((rawH + 15u) & ~15u);
+                if (h > 256u) h = 256u;
+                uint16_t *target = (s_mdec.pipBusy && s_mdec.mdecBuf == s_mdec.rleBufAlt)
+                                       ? s_mdec.rleBuf : s_mdec.rleBufAlt;
+                if (w < 16u || w > 640u || rawH < 16u || rawH > 256u ||
+                    !vlcDecInit(&s_mdec.vlc, slot->data, slot->dataBytes, w, h,
+                               target, PP_MDEC_RLE_HALFWORDS)) {
+                    fsReleaseSlot();
+                    s_mdec.dbgVlcRejects++;
+                } else {
+                    s_mdec.vlcActive = true;
+                    s_mdec.pendBuf = target;
+                    s_mdec.pendW = w;
+                    s_mdec.pendRawH = rawH;
+                    s_mdec.width = w;
+                    s_mdec.height = h;
+                    s_mdec.curFrame = slot->frameNum;
+                    s_mdec.frameT0 = ppNowTicks();
+                    s_mdec.frameVb0 = g_vblankCounter;
+                    s_mdec.vlcAccUs = 0;
+                }
+                progress = true;
+            }
+        }
+
+        if (s_mdec.vlcActive) {
+            uint32_t s0 = ppNowTicks();
+            bool done = vlcDecStep(&s_mdec.vlc, 48);
+            {
+                uint32_t stepUs = ppTicksToUs(ppNowTicks() - s0);
+                s_mdec.vlcAccUs += stepUs;
+                if (s_mdec.pipBusy) s_mdec.pipVlcDuringUs += stepUs;
+            }
+            progress = true;
+            if (done) {
+                uint32_t words = vlcDecFinish(&s_mdec.vlc);
+                s_mdec.vlcActive = false;
+                s_mdec.dbgVlcUs = s_mdec.vlcAccUs;
+                if (s_mdec.dbgVlcUs > s_mdec.dbgVlcMaxUs) s_mdec.dbgVlcMaxUs = s_mdec.dbgVlcUs;
+                fsReleaseSlot();
+                if (words == 0u || words > 0xFFFFu) {
+                    s_mdec.dbgVlcRejects++;
+                } else {
+                    s_mdec.pendRleWords = words;
+                    s_mdec.pendingPipRender = true;
+                }
+            }
+        }
+
+        /* Never overwrite pipFrameBuf while a decoded frame awaits present. */
+        if (!s_mdec.pipBusy && s_mdec.pendRleWords != 0u && !s_mdec.pipFrameReady) {
+            pipStartDecode();
+            progress = true;
+        }
+
+        if (s_mdec.pipBusy && sliceDonePoll()) {
+            if (pipSliceDone()) frameDone = true;
+            progress = true;
+        }
+
+        if (progress) {
+            anyProgress = true;
+            if (!s_mdec.pipBusy) ppAkaoPump();
+        }
+
+        if (frameDone) {
+            ppAkaoPump();
+            s_mdec.dbgTickUs = ppTicksToUs(ppNowTicks() - s_mdec.mdecT0);
+            s_mdec.dbgVbDelta = g_vblankCounter - s_mdec.mdecVb0;
+            if (s_mdec.dbgTickUs > s_mdec.dbgTickMaxUs) {
+                s_mdec.dbgTickMaxUs = s_mdec.dbgTickUs;
+                s_mdec.dbgTickMaxVb = s_mdec.dbgVbDelta;
+            }
+            s_mdec.dbgValid = true;
+            break;
+        }
+
+        if (!s_mdec.vlcActive && !s_mdec.pipBusy &&
+            s_mdec.pendRleWords != 0u && s_mdec.pipFrameReady) {
+            break; /* gated on present; return so it can run */
+        }
+
+        if (!s_mdec.vlcActive && s_mdec.pendRleWords == 0u && !s_mdec.pipBusy) {
+            MdecFrameSlot *slot = &s_mdec.slots[s_mdec.ringRead];
+            if (!slot->ready) {
+                if (s_mdec.eof) {
+                    ppMdecStop();
+                    s_mdec.eof = true;
+                }
+                break;
+            }
+        }
+
+        if (!progress) {
+            __asm__ volatile("");
+        }
+    }
+    return anyProgress;
+}
+
+static void fsOverlapReset(void) {
+    s_mdec.vlcActive = false;
+    s_mdec.mdecBusy = false;
+    s_mdec.pipBusy = false;
+    s_mdec.pendRleWords = 0;
+    s_mdec.pipFrameReady = false;
+    DMA_CHCR(DMA_MDEC_OUT) = 0;
+    DMA_CHCR(DMA_MDEC_IN)  = 0;
 }
 
 bool ppMdecHasPendingPip(void) {
     return s_mdec.inited && s_mdec.playing && !s_mdec.fullscreen &&
            (s_mdec.pendingPipRender || s_mdec.pipFrameReady);
+}
+
+/* PiP frame buffer (20 cols = 320px, 640-wide subsampled x2): allocated
+ * at ppMdecInit (early, before heap fragmentation) and retried lazily.
+ * A static BSS150 KiB fallback was tried in beta18 and broke ppMdecInit
+ * heap fitting on hardware — do not reintroduce it. pipKind: 2=malloc20. */
+static bool ppMdecEnsurePipBuf(void) {
+    if (s_mdec.pipFrameBuf) return true;
+    s_mdec.pipColsCap = 40;
+    s_mdec.pipFrameBuf = (uint16_t *) malloc(40u * 16u * 256u * 2u);
+    if (s_mdec.pipFrameBuf) { s_mdec.pipKind = 1; return true; }
+    s_mdec.pipColsCap = 20;
+    s_mdec.pipFrameBuf = (uint16_t *) malloc(20u * 16u * 256u * 2u);
+    if (s_mdec.pipFrameBuf) { s_mdec.pipKind = 2; return true; }
+    return false;
 }
 
 /* Fase 1 do PiP (fora do VBlank): decodifica o frame inteiro p/ o buffer
@@ -1915,14 +2645,18 @@ bool ppMdecHasPendingPip(void) {
 static void ppMdecDecodePipToScratch(void) {
     uint16_t w        = s_mdec.pendingPipW;
     uint16_t h        = s_mdec.pendingPipH;
-    uint16_t rawH     = s_mdec.pendingPipRawH ? s_mdec.pendingPipRawH : h;
     uint32_t rleWords = s_mdec.pendingPipRleWords;
-    int numCols, col0;
+    int numCols;
     uint32_t sliceWords, outBlocks;
 
     if (!s_mdec.pendingPipRender) return;
-    if (w < 16u || w > 320u || h < 16u || h > 256u || rleWords == 0u) return;
-    if (!s_mdec.pipFrameBuf) return; /* sem PSRAM: fica p/ o present legado */
+    if (w < 16u || w > 640u || h < 16u || h > 256u || rleWords == 0u)
+    {
+        s_mdec.pendingPipRender = false;
+        s_mdec.pipFrameReady = false;
+        return;
+    }
+    if (!ppMdecEnsurePipBuf()) return; /* sem PSRAM: fica p/ o present legado */
 
     MDEC1 = MDEC_CTRL_RESET;
     mdecWaitIdle();
@@ -1936,21 +2670,25 @@ static void ppMdecDecodePipToScratch(void) {
     DMA_CHCR(DMA_MDEC_IN) = DMA_CHCR_WRITE | DMA_CHCR_MODE_SLICE | DMA_CHCR_ENABLE;
 
     numCols    = (int) (w >> 4);
+    // Fallback when the 40-col buffer could not be allocated: store every
+    // other column (640 -> 320 subsampled) instead of dropping the frame.
+    const int colStep = (numCols > (int) s_mdec.pipColsCap) ? 2 : 1;
+    s_mdec.pipStoredCols = (uint16_t) ((numCols + colStep - 1) / colStep);
     sliceWords = 8u * (uint32_t) h; /* 16 * h * 2 / 4 */
     outBlocks  = sliceWords >> 5;
-    for (col0 = 0; col0 < numCols; col0 += 4) {
-        int batch = numCols - col0;
-        int k;
-        if (batch > 4) batch = 4;
-        for (k = 0; k < batch; k++) {
-            DMA_MADR(DMA_MDEC_OUT) = (uint32_t) s_mdec.sliceBuf;
-            DMA_BCR(DMA_MDEC_OUT)  = 32u | (outBlocks << 16);
-            DMA_CHCR(DMA_MDEC_OUT) = DMA_CHCR_READ | DMA_CHCR_MODE_SLICE | DMA_CHCR_ENABLE;
-            for (int t = 0; t < 200000 && (DMA_CHCR(DMA_MDEC_OUT) & DMA_CHCR_ENABLE); t++) {
-                __asm__ volatile("");
-            }
-            memcpy(s_mdec.pipFrameBuf + ((col0 + k) * 16 * 256),
-                   s_mdec.sliceBuf, 16u * (uint32_t) rawH * 2u);
+    for (int srcCol = 0, dstCol = 0; srcCol < numCols; srcCol++) {
+        /* Skipped columns must still be drained out of the MDEC FIFO or
+         * every stored slice shifts by one column (the 640-wide PiP showed
+         * the left half stretched 2x). Drain them into sliceBuf as sink. */
+        bool stored = (srcCol % colStep) == 0;
+        DMA_MADR(DMA_MDEC_OUT) = stored
+            ? (uint32_t) (s_mdec.pipFrameBuf + (dstCol * 16 * 256))
+            : (uint32_t) s_mdec.sliceBuf;
+        if (stored) dstCol++;
+        DMA_BCR(DMA_MDEC_OUT)  = 32u | (outBlocks << 16);
+        DMA_CHCR(DMA_MDEC_OUT) = DMA_CHCR_READ | DMA_CHCR_MODE_SLICE | DMA_CHCR_ENABLE;
+        for (int t = 0; t < 200000 && (DMA_CHCR(DMA_MDEC_OUT) & DMA_CHCR_ENABLE); t++) {
+            __asm__ volatile("");
         }
     }
     for (int t = 0; t < 50000 && (DMA_CHCR(DMA_MDEC_IN) & DMA_CHCR_ENABLE); t++) {
@@ -1968,16 +2706,25 @@ void ppMdecPresentPip(void) {
     }
 
     if (s_mdec.pipFrameReady) {
+        uint32_t presT0 = ppNowTicks();
         /* Fase 2 (VBlank): upload por lote do frame PSRAM p/ o scratch
          * provado (896,0) + quad do lote — sem decode aqui (feito no tick),
          * termina antes do feixe chegar em y161 (sem rasgo horizontal). */
         uint16_t w    = s_mdec.pendingPipW;
         uint16_t h    = s_mdec.pendingPipH;
         uint16_t rawH = s_mdec.pendingPipRawH ? s_mdec.pendingPipRawH : h;
+        if (!s_mdec.pipFrameBuf || w < 16u || w > 640u || h < 16u || h > 256u || rawH < 16u || rawH > 256u || s_mdec.pipStoredCols == 0 || s_mdec.pipStoredCols > s_mdec.pipColsCap)
+        {
+            s_mdec.pipFrameReady = false;
+            return;
+        }
+        /* 640/512-wide sources are anamorphic: their pixels are half-width
+         * on a 4:3 display, so physical width in 320-mode units caps at 320.
+         * Using the raw 640 here stretched GT2 PiP ~2x horizontally. */
         int aspectW = (w > 320u) ? 320 : (int) w;
         int dstW = (aspectW * PP_MDEC_PIP_H) / (int) rawH;
         int dstH = PP_MDEC_PIP_H;
-        int numCols = (int) (w >> 4);
+        int numCols = (int) s_mdec.pipStoredCols;
         int dstXBase, dstY0, dstY1, col0;
         uint8_t vMax;
 
@@ -1985,6 +2732,8 @@ void ppMdecPresentPip(void) {
             dstW = PP_MDEC_PIP_W;
             dstH = ((int) rawH * PP_MDEC_PIP_W) / aspectW;
         }
+        s_mdec.dbgPipDstW = (uint16_t) dstW;
+        s_mdec.dbgPipDstH = (uint16_t) dstH;
         dstXBase = PP_MDEC_PIP_X + (PP_MDEC_PIP_W - dstW) / 2;
         dstY0    = PP_MDEC_PIP_Y + (PP_MDEC_PIP_H - dstH) / 2;
         dstY1    = dstY0 + dstH;
@@ -2033,6 +2782,8 @@ void ppMdecPresentPip(void) {
         GPU_GP0 = gp0_fbOffset2(639, 479);
         GPU_GP0 = gp0_fbOrigin(0, 0);
         waitForGP0Ready();
+        s_mdec.dbgPresentUs = ppTicksToUs(ppNowTicks() - presT0);
+        if (s_mdec.dbgPresentUs > s_mdec.dbgPresentMaxUs) s_mdec.dbgPresentMaxUs = s_mdec.dbgPresentUs;
         s_mdec.pipFrameReady = false;
         return;
     }
@@ -2150,18 +2901,28 @@ bool ppMdecInit(void) {
 
     s_mdec.ringRaw  = (uint8_t *)  malloc(PP_MDEC_RING_SLOTS * PP_MDEC_SLOT_BYTES);
     s_mdec.rleBuf   = (uint16_t *) malloc(PP_MDEC_RLE_HALFWORDS * sizeof(uint16_t));
+    s_mdec.rleBufAlt = (uint16_t *) malloc(PP_MDEC_RLE_HALFWORDS * sizeof(uint16_t)); /* optional: NULL disables FS overlap */
     s_mdec.sliceBuf = (uint32_t *) malloc(PP_MDEC_SLICE_BYTES);
-    /* Frame PiP completo em PSRAM (20 fatias de 16x256): a apresentacao no
-     * VBlank faz upload por lote p/ o scratch provado (896,0) — nada de
-     * scratch largo em (640,0), onde mora o atlas da fonte do PicoMenu.
-     * Opcional: se o malloc falhar, decode cai p/ o present legado. */
-    s_mdec.pipFrameBuf = (uint16_t *) malloc(20u * 16u * 256u * 2u);
+    /* PiP frame buffer now (early, unfragmented heap); failure only
+     * disables decode-to-scratch, video still plays via legacy present. */
+    s_mdec.pipColsCap = 40;
+    s_mdec.pipFrameBuf = (uint16_t *) malloc(40u * 16u * 256u * 2u);
+    if (s_mdec.pipFrameBuf) {
+        s_mdec.pipKind = 1;
+    } else {
+        s_mdec.pipColsCap = 20;
+        s_mdec.pipFrameBuf = (uint16_t *) malloc(20u * 16u * 256u * 2u);
+        if (s_mdec.pipFrameBuf) s_mdec.pipKind = 2;
+    }
+    /* pipFrameBuf/pipColsCap/pipKind set by the early alloc above;
+     * ppMdecEnsurePipBuf retries the malloc if it failed there. */
 
     if (!s_mdec.ringRaw || !s_mdec.rleBuf || !s_mdec.sliceBuf) {
         if (s_mdec.ringRaw)  { free(s_mdec.ringRaw);  s_mdec.ringRaw  = NULL; }
         if (s_mdec.rleBuf)   { free(s_mdec.rleBuf);   s_mdec.rleBuf   = NULL; }
+        if (s_mdec.rleBufAlt) { free(s_mdec.rleBufAlt); s_mdec.rleBufAlt = NULL; }
         if (s_mdec.sliceBuf) { free(s_mdec.sliceBuf); s_mdec.sliceBuf = NULL; }
-        if (s_mdec.pipFrameBuf) { free(s_mdec.pipFrameBuf); s_mdec.pipFrameBuf = NULL; }
+        if (s_mdec.pipFrameBuf) { free(s_mdec.pipFrameBuf); s_mdec.pipFrameBuf = NULL; } s_mdec.pipKind = 0;
         return false;
     }
 
@@ -2174,6 +2935,13 @@ bool ppMdecInit(void) {
     ppAkaoInit();
 
     mdecInitHardware();
+
+    /* Arm Timer2 (sysclk/8, free-running) as the instrumentation clock without
+     * firing IRQ_TIMER2 (preserves the Release 2.5 active IRQ set). */
+    g_timer2Ext = 0;
+    TIMER_VALUE(2) = 0;
+    TIMER_CTRL(2) = TIMER_CTRL_PRESCALE;
+
     s_mdec.inited = true;
     return true;
 }
@@ -2187,12 +2955,16 @@ void ppMdecShutdown(void) {
         mdecRestore640iVideoMode();
     }
     MDEC1 = MDEC_CTRL_RESET;
+    /* Disarm the instrumentation timer: no IRQ_TIMER2 from now on. */
+    IRQ_MASK &= ~(1 << IRQ_TIMER2);
+    TIMER_CTRL(2) = 0;
     mdecMuteXaAudio();
 
     if (s_mdec.ringRaw)  { free(s_mdec.ringRaw);  s_mdec.ringRaw  = NULL; }
     if (s_mdec.rleBuf)   { free(s_mdec.rleBuf);   s_mdec.rleBuf   = NULL; }
+    if (s_mdec.rleBufAlt) { free(s_mdec.rleBufAlt); s_mdec.rleBufAlt = NULL; }
     if (s_mdec.sliceBuf) { free(s_mdec.sliceBuf); s_mdec.sliceBuf = NULL; }
-    if (s_mdec.pipFrameBuf) { free(s_mdec.pipFrameBuf); s_mdec.pipFrameBuf = NULL; }
+    if (s_mdec.pipFrameBuf) { free(s_mdec.pipFrameBuf); s_mdec.pipFrameBuf = NULL; } s_mdec.pipKind = 0;
     s_mdec.inited = false;
 }
 
@@ -2214,17 +2986,23 @@ void ppMdecClearPipBackdrop(void) {
 
 bool ppMdecPlay(uint32_t startLba, uint32_t sectors,
                 uint16_t width, uint16_t height, uint16_t totalFrames) {
-    if (!s_mdec.inited && !ppMdecInit()) return false;
+    if (!s_mdec.inited && !ppMdecInit()) {
+        s_mdec.lastPlayError = 1;
+        return false;
+    }
+    s_mdec.lastPlayError = 0;
     ppMdecStop();
     ppAkaoStop();
     s_mdec.pendingPipRender = false;
     s_mdec.pipFrameReady    = false;
+    fsOverlapReset();
 
     for (int i = 0; i < PP_MDEC_RING_SLOTS; i++) {
         s_mdec.slots[i].ready = false;
     }
     s_mdec.ringWrite       = 0;
     s_mdec.ringRead        = 0;
+    s_mdec.cdSectorPending = false;
     s_mdec.asmActive       = false;
     s_mdec.asmLastFrameNum = 0;
     s_mdec.nonStrCount     = 0;
@@ -2269,6 +3047,7 @@ bool ppMdecPlay(uint32_t startLba, uint32_t sectors,
 
     if (!mdecStartCdStream(startLba)) {
         s_mdec.playing = false;
+        s_mdec.lastPlayError = 2;
         return false;
     }
     return true;
@@ -2335,11 +3114,15 @@ void ppMdecResume(void) {
     }
     s_mdec.ringWrite   = 0;
     s_mdec.ringRead    = 0;
+    s_mdec.cdSectorPending = false;
     s_mdec.asmActive   = false;
     s_mdec.nonStrCount = 0;
     s_mdec.sectorsSeen = 0;
     s_mdec.eof         = false;
     s_mdec.paused      = false;
+    /* The ring was just reset: any in-flight overlap VLC/upload state is
+     * stale (and its frame stamps would span the pause). Drop it. */
+    fsOverlapReset();
     if (s_mdec.fullscreen) {
         s_mdec.osdClearFrames = 2u;
     }
@@ -2356,12 +3139,14 @@ bool ppMdecSetFullscreen(bool fullscreen) {
     if (s_mdec.fullscreen == fullscreen) return false;
     s_mdec.fullscreen       = fullscreen;
     s_mdec.pendingPipRender = false;
+    fsOverlapReset();
 
     if (fullscreen) {
         /* Entering fullscreen while already playing: keep OSD clean (hidden) */
         s_mdec.pendingFsFlip  = false;
         s_mdec.osdActive      = false;
         s_mdec.osdClearFrames = 0u;
+        ppMdecClearPipBackdrop();
         mdecSetFullscreenVideoMode();
         if (s_mdec.paused) {
             mdecUploadFsOsd(s_mdec.curDispBaseY, true, s_mdec.curLabel);
@@ -2396,17 +3181,23 @@ void ppMdecShowFsOsd(const char *label, int durationFrames) {
 
 void ppMdecPresentVblank(void) {
     if (s_mdec.fullscreen && s_mdec.pendingFsFlip) {
-        /* Wait for a FRESH VBlank edge! If VLC+MDEC decoding took > 16.7 ms,
-         * waitForVblank() returned immediately on a stale vblank==true flag
-         * mid-scanout; clearing vblank first guarantees gp1_fbOffset executes
-         * strictly at scanline 240 with ZERO tearing! */
+        /* Tear-free flip at a VBlank edge, counted explicitly: fsFlipVb was
+         * captured when the hidden buffer finished rendering. The main loop
+         * called waitForVblank() just before us, consuming the latest edge.
+         * If that edge happened AFTER the render finished (counter advanced
+         * past fsFlipVb), we are right at that edge's VBlank — flip now and
+         * save a whole frame period vs the old unconditional second wait.
+         * If no edge happened after the render (the consumed edge was stale,
+         * from during the decode), wait for the next fresh edge as before. */
         waitForDMADone();
         waitForGP0Ready();
-        vblank = false;
-        while (!vblank) {
-            __asm__ volatile("");
+        if ((int32_t) (g_vblankCounter - s_mdec.fsFlipVb) <= 0) {
+            vblank = false;
+            while (!vblank) {
+                __asm__ volatile("");
+            }
+            vblank = false;
         }
-        vblank = false;
         GPU_GP1 = gp1_fbOffset(0, s_mdec.pendingFsBaseY);
         s_mdec.curDispBaseY  = s_mdec.pendingFsBaseY;
         s_mdec.pendingFsFlip = false;
@@ -2427,9 +3218,30 @@ bool ppMdecTick(void) {
 
     if (s_mdec.paused) return false;
 
+    ppMdecPumpPendingCd();
+
     /* Pump Square AKAO SPU-ADPCM audio on every 60 Hz tick (independent of
      * video frame cadence) so Chrono Cross Disc 1 & 2 stay 100% glitch-free! */
     ppAkaoPump();
+
+    /* FS overlap pipeline (all widths <=640px): VLC of the next frame
+     * interleaved with slice uploads of the current one. */
+    if (s_mdec.fullscreen && s_mdec.rleBufAlt) {
+        bool busy = s_mdec.vlcActive || s_mdec.mdecBusy || s_mdec.pendRleWords != 0u;
+        MdecFrameSlot *head = &s_mdec.slots[s_mdec.ringRead];
+        if (busy || !head->ready || head->width <= 640u) {
+            return ppMdecTickFsOverlap();
+        }
+    }
+
+    /* PiP overlap: same stepper interleaved with decode-to-scratch slices. */
+    if (!s_mdec.fullscreen && s_mdec.rleBufAlt) {
+        bool busy = s_mdec.vlcActive || s_mdec.pipBusy || s_mdec.pendRleWords != 0u;
+        MdecFrameSlot *head = &s_mdec.slots[s_mdec.ringRead];
+        if (busy || !head->ready || (head->width <= 640u && ppMdecEnsurePipBuf())) {
+            return ppMdecTickPipOverlap();
+        }
+    }
 
     MdecFrameSlot *slot = &s_mdec.slots[s_mdec.ringRead];
     if (!slot->ready) {
@@ -2441,7 +3253,23 @@ bool ppMdecTick(void) {
     }
 
     atomic_signal_fence(memory_order_acquire);
-    mdecRenderFrame(slot);
+    {
+        uint32_t tickT0 = ppNowTicks();
+        uint32_t tickVb0 = g_vblankCounter;
+        if (!mdecRenderFrame(slot)) {
+            s_mdec.dbgVlcRejects++;
+        }
+        s_mdec.dbgTickUs = ppTicksToUs(ppNowTicks() - tickT0);
+        s_mdec.dbgVbDelta = g_vblankCounter - tickVb0;
+        if (s_mdec.dbgTickUs > s_mdec.dbgTickMaxUs) {
+            s_mdec.dbgTickMaxUs = s_mdec.dbgTickUs;
+            s_mdec.dbgTickMaxVb = s_mdec.dbgVbDelta;
+        }
+        s_mdec.dbgValid = true;
+        /* A tick now spans up to ~4 VBlanks; pump AKAO again after the
+         * render so SPU-ADPCM slots never starve between tick starts. */
+        ppAkaoPump();
+    }
     /* Advance consumer index BEFORE releasing slot so an INT1 cannot reuse
      * this slot while ringRead still points to it (eliminates SPSC race!) */
     s_mdec.ringRead = (s_mdec.ringRead + 1) % PP_MDEC_RING_SLOTS;
@@ -2450,6 +3278,32 @@ bool ppMdecTick(void) {
     return true;
 }
 
+bool ppMdecDbgStats(char *out, size_t cap) {
+    if (!out || cap < 8u || !s_mdec.dbgValid) return false;
+    snprintf(out, cap, "U%u X%u D%u C%u P%u S%u",
+             (unsigned) s_mdec.dbgAkaoUnderruns,
+             (unsigned) (s_mdec.dbgLostSectors + s_mdec.dbgDma3Timeouts),
+             (unsigned) s_mdec.dbgRingDrops,
+             (unsigned) s_mdec.dbgChunkAborts,
+             (unsigned) s_mdec.dbgAkaoPairs,
+             (unsigned) s_mdec.dbgUnderrunStaging);
+    return true;
+}
+
+bool ppMdecDbgStatsPip(char *out, size_t cap) {
+    if (!out || cap < 8u || !s_mdec.dbgValid) return false;
+    snprintf(out, cap, "U%u X%u D%u C%u P%u G%ux%u",
+             (unsigned) s_mdec.dbgAkaoUnderruns,
+             (unsigned) (s_mdec.dbgLostSectors + s_mdec.dbgDma3Timeouts),
+             (unsigned) s_mdec.dbgRingDrops,
+             (unsigned) s_mdec.dbgChunkAborts,
+             (unsigned) s_mdec.dbgAkaoPairs,
+             (unsigned) s_mdec.dbgPipDstW,
+             (unsigned) s_mdec.dbgPipDstH);
+    return true;
+}
+
+int      ppMdecLastError(void)    { return s_mdec.lastPlayError; }
 bool     ppMdecIsPlaying(void)    { return s_mdec.playing; }
 bool     ppMdecIsPaused(void)     { return s_mdec.paused; }
 bool     ppMdecIsEof(void)        { return s_mdec.eof; }

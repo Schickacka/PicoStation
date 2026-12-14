@@ -13,6 +13,7 @@
 
 volatile bool vblank = false;
 volatile uint32_t g_vblankCounter = 0;
+volatile uint32_t g_timer2Ext = 0;
 extern uint8_t cdromRespLength;
 extern bool ppMdecHandleSpuIrq(void);
 
@@ -79,6 +80,15 @@ void handleCDROMIRQ(void) {
 }
 
 
+/* Timer2 one-shot overflow: extend the 16-bit counter to 32 bits for the
+ * PicoPlayer tick instrumentation, then re-arm (writing MODE resets the
+ * counter to 0 and clears the timer IRQ flag). Armed only while the video
+ * engine is initialized (ppMdecInit/Shutdown own the mask bit). */
+void handleTimer2IRQ(void){
+    g_timer2Ext++;
+    TIMER_CTRL(2) = TIMER_CTRL_PRESCALE | TIMER_CTRL_IRQ_ON_OVERFLOW;
+}
+
 // This is the first step to handling the IRQ.
 // It will acknowledge the interrupt on the COP0 side, and call the relevant handler for the device.
 void interruptHandlerFunction(void *arg){
@@ -92,6 +102,9 @@ void interruptHandlerFunction(void *arg){
         if (!ppMdecHandleSpuIrq()) {
             stream_handleInterrupt(&stream);
         }
+    }
+    if(acknowledgeInterrupt(IRQ_TIMER2)){
+        handleTimer2IRQ();
     }
 }
 

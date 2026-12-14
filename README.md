@@ -91,6 +91,19 @@ Para instruções detalhadas de instalação, estrutura do cartão microSD e com
 
 ---
 
+## Novidades da Release 2.6 (`PicoStation 2.6` / `PicoMenu 2.5.1` / `PicoPlayer 2.2` / `PicoManager 2.5`)
+
+- **Modo Sazonal de Natal (`Fazer nevar`):**
+  - Neve suave em duas camadas atrás das caixas de diálogo em todos os temas (e sobre wallpapers) + gorrinho de Papai Noel no logotipo `PicoStation` (tela inicial, menu principal, autoinício e Informações do Sistema).
+  - Ativado por padrão e configurável em **Configurações (`△`) → Fazer nevar (`Sim` / `Não`)**, salvo em `SD:/config.ini` mantendo 100% de compatibilidade com o **PicoManager 2.5**.
+- **PicoPlayer 2.2:**
+  - **Pipeline VLC + MDEC sobreposto:** decodificação de bitstream em software executada concorrentemente com as fatias DMA1 do hardware MDEC e uploads na GPU tanto em **Tela Cheia** (`≤ 320 px` 24-bit e `> 320 px` 16-bit escalado) quanto em **PiP**, eliminando quedas de quadros em FMVs exigentes.
+  - **PiP em alta resolução (40 colunas) e áudio SPU-ADPCM limpo:** buffer completo de `40` colunas (`320 KiB`) com fallback automático para `20` colunas preservando proporção e nitidez em vídeos de `512`/`640 px`; adiamento (`deferral`) de `DMA3` (CD-ROM) fora de `DMA1` (MDEC-out), prioridade dedicada no `DMA_DPCR` e dreno completo da FIFO de 64 bytes da SPU entre uploads L/R eliminando estalos no áudio AKAO SPU-ADPCM.
+  - **Estabilidade geral em `640×480i`:** sincronização no campo par (`Even`) eliminando listras horizontais pretas no cursor e listas durante rolagem, protetor de tela em double-buffering nas grades de áudio e vídeo com wake-latch correto, transições limpas música↔SoundScope e leitura byte-safe desalinhada no bitstream IKI.
+- **PicoMenu 2.5.1 & Firmware 2.6:**
+  - Saída limpa do **PicoPlayer** de volta à listagem de arquivos (sem páginas duplicadas nem falso aviso de pasta vazia ao lançar jogos multi-trilha).
+  - Abort seguro no timeout de *quiesce* de reset no RP2040, pré-busca ping-pong de capas/cheats/BG/cfg, teardown drenado por callback no `PicoAudio`, `SCEx` *open-drain* na `PU-18` e *push-pull* na `PU-8`, e menu de cheats iniciando desligado por padrão com proteção contra pares/slides truncados e atalhos `←/→` + `L2/R2`.
+
 ## Novidades da Release 2.5 (`PicoStation 2.5` / `PicoMenu 2.5` / `PicoPlayer 2.1` / `PicoManager 2.5`)
 
 - **Otimização de SRAM/Heap no RP2040 (+31,7 KB livres):** rotinas frias de boot, montagem e listagem foram movidas para Flash XIP mantendo todos os caminhos de tempo real (Mechacon, `SubQ`, I2S, leitura de setor/SD, `readLastGame()` e o decodificador `libhelix-mp3`) 100% em SRAM, garantindo ampla folga de memória para imagens multi-trilha CDDA sem reduzir `CACHED_SECS=32`.

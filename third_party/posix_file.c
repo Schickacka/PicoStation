@@ -30,6 +30,7 @@ SOFTWARE.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "pico/platform.h"
 
 // Pinned files (Track 1 data + .cue) own a heap-allocated FIL; lazy CDDA tracks
 // (Tracks 2..99, e.g. 57-track Tomb Raider) share a single static s_lazyFil so
@@ -138,7 +139,7 @@ static void posix_close(struct CueFile *file, struct CueScheduler *scheduler, vo
     }
 }
 
-uint64_t posix_file_get_size(const struct CueFile *file) {
+uint64_t __time_critical_func(posix_file_get_size)(const struct CueFile *file) {
     if (!file || !file->opaque)
     {
         return 0;
@@ -147,7 +148,7 @@ uint64_t posix_file_get_size(const struct CueFile *file) {
     return (pf->isOpen && pf->fp) ? (uint64_t)f_size(pf->fp) : pf->cachedSize;
 }
 
-FIL *posix_file_get_fil(struct CueFile *file) {
+FIL *__time_critical_func(posix_file_get_fil)(struct CueFile *file) {
     if (!file || !file->opaque)
     {
         return NULL;
@@ -156,7 +157,7 @@ FIL *posix_file_get_fil(struct CueFile *file) {
     return pf->isOpen ? pf->fp : NULL;
 }
 
-bool posix_file_ensure_open(struct CueFile *file) {
+bool __time_critical_func(posix_file_ensure_open)(struct CueFile *file) {
     if (!file || !file->opaque)
     {
         return false;
@@ -261,7 +262,7 @@ static void posix_write(struct CueFile *file, struct CueScheduler *scheduler, ui
 #endif
 }
 
-void posix_file_ensure_fastseek(struct CueFile *file) {
+void __time_critical_func(posix_file_ensure_fastseek)(struct CueFile *file) {
     if (!file || !file->opaque)
     {
         return;

@@ -38,9 +38,9 @@
 #define MAX_FILES     4096
 #define SFX_VOL       10922
 
-#define PICOSTATION_RELEASE_STR "Release 2.5"
-#define PICOMENU_RELEASE_STR    "Release 2.5"
-#define PICOPLAYER_RELEASE_STR  "Release 2.1"
+#define PICOSTATION_RELEASE_STR "Release 2.6"
+#define PICOMENU_RELEASE_STR    "Release 2.5.1"
+#define PICOPLAYER_RELEASE_STR  "Release 2.2"
 
 #define COVER_PART_BYTES 2114
 #define COVER_PARTS      8
@@ -129,25 +129,117 @@ static void playSfxSlide(void) {
     sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
 }
 
+static uint32_t ssRand(void);
+
+#define SNOW_COUNT 36
+typedef struct {
+    int32_t x;
+    int32_t y;
+    int32_t vy;
+    uint8_t phase;
+} SnowFlake;
+
+static SnowFlake s_snow[SNOW_COUNT];
+static bool      s_snowInited = false;
+static uint32_t  s_snowLastFrame = 0xFFFFFFFFu;
+
+static void drawMenuSnow(DMAChain *chain) {
+    static const int8_t kSway[16] = { -2, -2, -1, 0, 1, 2, 2, 2, 2, 2, 1, 0, -1, -2, -2, -2 };
+    if (!s_snowInited) {
+        for (int i = 0; i < SNOW_COUNT; i++) {
+            s_snow[i].x     = (int32_t)(ssRand() % (uint32_t)SCREEN_WIDTH) << 8;
+            s_snow[i].y     = (int32_t)(ssRand() % (uint32_t)SCREEN_HEIGHT) << 8;
+            s_snow[i].vy    = (i < 22)
+                            ? (90 + (int32_t)(ssRand() % 70u))
+                            : (185 + (int32_t)(ssRand() % 105u));
+            s_snow[i].phase = (uint8_t)(ssRand() & 63u);
+        }
+        s_snowInited = true;
+    }
+
+    if (s_snowLastFrame != s_frame) {
+        s_snowLastFrame = s_frame;
+        for (int i = 0; i < SNOW_COUNT; i++) {
+            s_snow[i].y += s_snow[i].vy;
+            if (s_snow[i].y >= (SCREEN_HEIGHT << 8)) {
+                s_snow[i].y -= (SCREEN_HEIGHT << 8);
+                s_snow[i].x  = (int32_t)(ssRand() % (uint32_t)SCREEN_WIDTH) << 8;
+            }
+            if ((s_frame & 7u) == ((uint32_t)i & 7u)) {
+                s_snow[i].phase++;
+                int32_t dx = (int32_t)kSway[(s_snow[i].phase >> 2) & 15u] << 6;
+                s_snow[i].x += dx;
+                if (s_snow[i].x < 0) s_snow[i].x += (SCREEN_WIDTH << 8);
+                else if (s_snow[i].x >= (SCREEN_WIDTH << 8)) s_snow[i].x -= (SCREEN_WIDTH << 8);
+            }
+        }
+    }
+
+    const RgbColor colFar  = (g_cfg.theme == PM_THEME_PSONE_SLIM)
+                           ? (RgbColor){0xEC, 0xF0, 0xFA}
+                           : (RgbColor){0xC4, 0xD2, 0xEC};
+    const RgbColor colNear = {0xFF, 0xFF, 0xFF};
+    for (int i = 0; i < SNOW_COUNT; i++) {
+        int px = (int)(s_snow[i].x >> 8);
+        int py = (int)(s_snow[i].y >> 8);
+        if (i < 22) {
+            pmDrawSolidRect(chain, px, py, 1, 1, colFar);
+        } else {
+            pmDrawSolidRect(chain, px, py, 2, 2, colNear);
+        }
+    }
+}
+
+static void drawSantaHat(DMAChain *chain, int logoX, int logoY) {
+    /* Pixel-art Santa hat perched cleanly over the 'P' of PicoStation logo */
+    static const RgbColor kRedDark = {0xA4, 0x0C, 0x16};
+    static const RgbColor kRed     = {0xDE, 0x18, 0x24};
+    static const RgbColor kRedHi   = {0xF6, 0x3C, 0x44};
+    static const RgbColor kWhite   = {0xFA, 0xFA, 0xFC};
+    static const RgbColor kShade   = {0xD4, 0xDC, 0xE6};
+
+    int hx = logoX - 2;
+    int hy = logoY - 6;
+    if (hy < 0) hy = 0;
+
+    /* Pom-pom dangling to the left of the cap */
+    pmDrawSolidRect(chain, hx - 3, hy + 2, 3, 3, kShade);
+    pmDrawSolidRect(chain, hx - 3, hy + 2, 2, 2, kWhite);
+
+    /* Red body curving up & drooping left */
+    pmDrawSolidRect(chain, hx - 1, hy + 2, 3, 2, kRedDark);
+    pmDrawSolidRect(chain, hx + 1, hy + 1, 8, 2, kRed);
+    pmDrawSolidRect(chain, hx + 3, hy,     5, 2, kRedHi);
+    pmDrawSolidRect(chain, hx + 1, hy + 3, 9, 2, kRedDark);
+    pmDrawSolidRect(chain, hx + 2, hy + 3, 7, 2, kRed);
+
+    /* Fluffy white brim resting on the top-left corner of the 'P' */
+    pmDrawSolidRect(chain, hx,     hy + 5, 11, 3, kShade);
+    pmDrawSolidRect(chain, hx,     hy + 5, 11, 2, kWhite);
+}
+
 static void drawMenuBackground(DMAChain *chain, bool allowWallpaper) {
     if (allowWallpaper && g_cfg.wallpaper && g_cfg.hasWallpaperTex) {
         pmDrawTexture(chain, &g_cfg.bgTexLeft, 0, 0);
         pmDrawTexture(chain, &g_cfg.bgTexRight, 256, 0);
-        return;
+    } else {
+        switch (g_cfg.theme) {
+            case PM_THEME_PSONE_SLIM:
+                pu20DrawSlimBackground(chain, SCREEN_WIDTH, SCREEN_HEIGHT, s_frame);
+                break;
+            case PM_THEME_MIDNIGHT_OLED:
+                pmDrawSolidRect(chain, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, (RgbColor){0x00, 0x00, 0x00});
+                break;
+            case PM_THEME_CUSTOM:
+                pmDrawSolidRect(chain, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, g_cfg.bg);
+                break;
+            default:
+                pu20DrawShellBackground(chain, SCREEN_WIDTH, SCREEN_HEIGHT, s_frame);
+                break;
+        }
     }
-    switch (g_cfg.theme) {
-        case PM_THEME_PSONE_SLIM:
-            pu20DrawSlimBackground(chain, SCREEN_WIDTH, SCREEN_HEIGHT, s_frame);
-            break;
-        case PM_THEME_MIDNIGHT_OLED:
-            pmDrawSolidRect(chain, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, (RgbColor){0x00, 0x00, 0x00});
-            break;
-        case PM_THEME_CUSTOM:
-            pmDrawSolidRect(chain, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, g_cfg.bg);
-            break;
-        default:
-            pu20DrawShellBackground(chain, SCREEN_WIDTH, SCREEN_HEIGHT, s_frame);
-            break;
+    if (g_cfg.snow) {
+        drawMenuSnow(chain);
     }
 }
 
@@ -326,9 +418,26 @@ uint16_t pmLoadDirectoryListing(uint8_t cmd, uint16_t arg) {
         if (memcmp(payload + 2, "LST1", 4) == 0) {
             char curFirst[256];
             bool hasCur = peekListingFirstName(payload + 6, curFirst, sizeof(curFirst));
-            if (hasPrevPage && hasCur && strcmp(curFirst, prevFirstName) == 0) {
-                // Stale previous page still in flight on I2S DMA — wait & retry!
+            bool isDupPage = false;
+            if (hasCur) {
+                if (hasPrevPage && strcmp(curFirst, prevFirstName) == 0) {
+                    isDupPage = true;
+                } else {
+                    for (uint16_t k = 0; k < count; k++) {
+                        fileData *existing = file_manager_get_file_data(k);
+                        if (existing && strcmp(curFirst, existing->filename) == 0) {
+                            isDupPage = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (isDupPage) {
+                // Stale or already-loaded page still in flight on I2S DMA — wait & retry!
                 missRetries++;
+                if ((missRetries & 7) == 0) {
+                    needSend = true;
+                }
                 delayMicroseconds(10000);
                 continue;
             }
@@ -343,6 +452,9 @@ uint16_t pmLoadDirectoryListing(uint8_t cmd, uint16_t arg) {
             needSend = true;
         } else {
             missRetries++;
+            if ((missRetries & 7) == 0) {
+                needSend = true;
+            }
             delayMicroseconds(8000);
         }
     }
@@ -383,6 +495,9 @@ static void waitUntilLidClosed(bool isPal) {
 
         pmDrawBox(chain, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, false, g_cfg.bg, false);
         pmDrawTexture(chain, &s_logoTex, 96, 110);
+        if (g_cfg.snow) {
+            drawSantaHat(chain, 96, 110);
+        }
 
         if (cdromStatus & 0x10u) {
             pmPrintString(chain, &s_fontTex, 60, 170, g_lang->lidOpened, 310);
@@ -635,12 +750,18 @@ static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButto
             sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
         } else {
             pmSysInfoDraw(chain, &s_fontTex, &s_logoTex);
+            if (g_cfg.snow) {
+                drawSantaHat(chain, 96, 8);
+            }
             return;
         }
     }
 
     pmDrawBox(chain, boxX, boxY, boxW, boxH, true, g_cfg.filelist, true);
     pmDrawTexture(chain, &s_logoTex, styleFull ? 96 : 185, styleFull ? 8 : 14);
+    if (g_cfg.snow) {
+        drawSantaHat(chain, styleFull ? 96 : 185, styleFull ? 8 : 14);
+    }
 
     // Track idle vs input for cover delay & long-title scroll
     if (buttons == 0) {
@@ -1075,6 +1196,52 @@ int main(int argc, const char **argv) {
             DMAChain *chain = &s_dmaChains[0];
             chain->nextPacket = chain->data;
 
+            /* Player screensaver: the menu screensaver only ran in the
+             * menu branch, so an idle stopped/paused player never showed
+             * it (and a pad wake-up glitch could start playback by itself).
+             * Same wake-latch discipline as the menu: first press wakes
+             * and is swallowed until release. */
+            if (s_screensaverActive) {
+                if (buttons != 0) {
+                    s_screensaverActive = false;
+                    s_idleFrames = 0;
+                    s_ssWakeLatch = true;
+                    buttons = 0;
+                    s_playerLatchedPressed = 0;
+                    picoplayer_restore_display();
+                } else {
+                    int drawX = secondFrame ? SCREEN_WIDTH : 0;
+                    int dispX = secondFrame ? 0 : SCREEN_WIDTH;
+                    chain = &s_dmaChains[secondFrame];
+                    secondFrame = !secondFrame;
+                    chain->nextPacket = chain->data;
+
+                    uint32_t *ptr = allocatePacket(chain, 4);
+                    ptr[0] = gp0_texpage(0, true, false);
+                    ptr[1] = gp0_fbOffset1(drawX, 0);
+                    ptr[2] = gp0_fbOffset2(drawX + SCREEN_WIDTH - 1, SCREEN_HEIGHT - 1);
+                    ptr[3] = gp0_fbOrigin(drawX, 0);
+
+                    screensaverStepAndDraw(chain);
+                    *(chain->nextPacket) = gp0_endTag(0);
+                    waitForGP0Ready();
+                    waitForVblank();
+                    GPU_GP1 = gp1_fbOffset(dispX, 0);
+                    sendLinkedList(chain->data);
+                    prevButtons = 0;
+                    continue;
+                }
+            } else if (s_ssWakeLatch) {
+                if (buttons == 0) {
+                    s_ssWakeLatch = false;
+                    s_playerLatchedPressed = 0;
+                } else {
+                    buttons = 0;
+                    s_playerLatchedPressed = 0;
+                }
+            }
+
+            bool anyInput = (buttons | s_playerLatchedPressed) != 0;
             bool leave = picoplayer_update_and_draw(chain, &s_fontTex,
                                                     (uint16_t) (buttons | s_playerLatchedPressed),
                                                     s_playerPrev);
@@ -1083,8 +1250,13 @@ int main(int argc, const char **argv) {
             prevButtons  = buttons;
             /* Repesca apos o tick (decode do PiP estica a iteracao) e
              * lacheia bordas p/ o proximo frame: tap curto nao se perde
-             * entre amostras mesmo com o loop lento. */
-            {
+             * entre amostras mesmo com o loop lento. POREM so fora do
+             * fullscreen: em FS o tick VLC+MDEC ja encosta no limiar do
+             * present (2 VBlanks); o poll extra (~2 ms, IRQs mascaradas)
+             * cruza o limiar e derruba quadros — na 2.4 esse poll nao
+             * existia e o FS era liso. Em FS o poll do topo do loop ja
+             * basta p/ SELECT/CIRCLE/START. */
+            if (!picoplayer_is_video_fullscreen() && !s_ssWakeLatch) {
                 uint16_t nowB = getButtons(g_cfg.openMask, g_cfg.backMask);
                 s_playerLatchedPressed |= (uint16_t) (~buttons & nowB);
             }
@@ -1093,6 +1265,8 @@ int main(int argc, const char **argv) {
                 picoplayer_begin_exit();
                 drawLoadingModal("PicoMenu", false);
                 picoplayer_finish_exit();
+                picoSendCommand(PICO_CMD_NONE, 0);
+                delayMicroseconds(20000);
                 s_playerLatchedPressed = 0;
                 if (g_cfg.wallpaper) {
                     pmWallpaperLoad();
@@ -1139,21 +1313,31 @@ int main(int argc, const char **argv) {
                  * 240 — ZERO list flicker AND ZERO PiP vertical tearing! */
                 vblank = false;
                 {
-                    /* A espera ociosa vira polling: lacheia bordas de botao
-                     * durante o spin (tap curto nao se perde entre o poll do
-                     * topo e o proximo frame — PS1_NOTAS §9). */
-                    uint32_t spinN = 0;
+                    /* Spin puro (forma 2.4): polls de pad aqui dentro atrasavam
+                     * o present p/ depois da borda do VBlank (frames perdidos
+                     * em fullscreen — beta10). Taps durante o tick continuam
+                     * cobertos pelo poll pos-tick acima (fora do fullscreen). */
                     while (!vblank) {
                         __asm__ volatile("");
-                        if ((++spinN & 0x3FFu) == 0u) {
-                            uint16_t nowB = getButtons(g_cfg.openMask, g_cfg.backMask);
-                            s_playerLatchedPressed |= (uint16_t) (~buttons & nowB);
-                        }
                     }
                 }
                 vblank = false;
             } else {
                 waitForVblank();
+            }
+            /* In 640x480i interlaced mode, commit UI updates strictly at the start of
+             * an EVEN field (GP1 bit 13 == 0) so HDMI/TV weave deinterlacers always
+             * pair matching Even+Odd fields — eliminates 1px black combing stripes on
+             * the moving cursor and scrolling list items without affecting video PiP. */
+            if (hasChain && !needFresh && !picoplayer_is_video_fullscreen() &&
+                (anyInput || !picoplayer_in_video_mode()) &&
+                (GPU_GP1 & GP1_STAT_FB_VRES_BITMASK) == GP1_STAT_FB_VRES_512 &&
+                (GPU_GP1 & GP1_STAT_DISP_FIELD_BITMASK) == GP1_STAT_DISP_FIELD_ODD) {
+                vblank = false;
+                while (!vblank) {
+                    __asm__ volatile("");
+                }
+                vblank = false;
             }
             picoplayer_present_vblank();
             if (hasChain) {
@@ -1164,6 +1348,24 @@ int main(int argc, const char **argv) {
                 }
             }
             picoplayer_post_present();
+
+            /* Idle counting for the player screensaver (only when nothing
+             * is playing: stopped/paused grid or paused video). */
+            {
+                const uint32_t ssTimeoutP = (uint32_t) g_cfg.screensaverSec * (isPal ? 50u : 60u);
+                if (anyInput) {
+                    s_idleFrames = 0;
+                } else if (ssTimeoutP > 0u && !picoplayer_is_playing() &&
+                           !picoplayer_in_video_mode()) {
+                    if (++s_idleFrames >= ssTimeoutP) {
+                        picoplayer_prepare_screensaver();
+                        screensaverStart();
+                        s_idleFrames = 0;
+                    }
+                } else {
+                    s_idleFrames = 0;
+                }
+            }
             continue;
         }
 
@@ -1199,6 +1401,9 @@ int main(int argc, const char **argv) {
                 drawMenuBackground(chain, true);
                 pmDrawBox(chain, 24, 68, 272, 100, true, g_cfg.filelist, false);
                 pmDrawTexture(chain, &s_logoTex, 96, 76);
+                if (g_cfg.snow) {
+                    drawSantaHat(chain, 96, 76);
+                }
                 char msg[56];
                 const char *modeTag = (s_autostartMode == 2u) ? " (Cheats)"
                                     : (s_autostartMode == 1u) ? " (Full)"

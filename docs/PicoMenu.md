@@ -31,7 +31,7 @@ Ao selecionar um arquivo `.cue`, o menu de opções oferece:
 1. **Inicialização rápida (`Fast Boot`):** monta o jogo, lê `SYSTEM.CNF`, envia o **GameID** ao Memory Card virtual e executa diretamente o binário do jogo via kernel BIOS sem reiniciar o console (mais rápido).
 2. **Inicialização normal (`Regular Boot` / Full Boot):** monta o jogo, envia o **GameID** e reinicia o PS1 pela BIOS completa (mostrando os logos Sony e PlayStation). Recomendado para jogos com proteção especial ou telas de boot específicas.
 3. **Códigos de trapaça (`Cheats`):** carrega o arquivo `.cht` do jogo e abre a lista interativa de códigos GameShark.
-4. **Abrir no PicoPlayer:** monta a imagem `.cue` selecionada sem reiniciar o console e abre o **PicoPlayer 2.1** diretamente no modo de **Vídeos** para reproduzir os streams FMV/MDEC contidos no disco.
+4. **Abrir no PicoPlayer:** monta a imagem `.cue` selecionada sem reiniciar o console e abre o **PicoPlayer 2.2** diretamente no modo de **Vídeos** para reproduzir os streams FMV/MDEC contidos no disco.
 5. **Overclock:** liga/desliga o overclock do Mechacon para o boot atual *(os títulos conhecidos com incompatibilidade de overclock são desativados automaticamente)*.
 6. **Correção EDC (`EDC correction`):** ativa/desativa regeneração de EDC/ECC em tempo real.
 7. **Correção Bootsector (`Bootsector fix`):** aplica patch do setor de licença/logo (LBA `0..11`) para permitir boot de jogos fora de região ou traduzidos (inclusive em consoles com BIOS Japonesa `SCEI`).
@@ -54,12 +54,11 @@ Após o tempo configurado de inatividade no menu (padrão `60` segundos), o Pico
 
 Coloque um arquivo `.cht` com o mesmo nome do `.cue` dentro da pasta do jogo (ex.: `Meu Jogo.cht`).
 
-- **Todas as chavinhas já abrem ativadas por padrão** (comportamento fiel ao PM).
+- **Todas as chavinhas abrem desligadas por padrão** (paridade com o emulador; evita que blocos alternativos se sobrescrevam a cada VBlank). Ligue só os códigos desejados com `←/→` ou `L2`/`R2`. No autoinício com máscara salva, vale a seleção da sessão anterior.
 - **Controles no menu de Cheats:**
   - **↑ / ↓:** navega entre os códigos
-  - **`START`:** liga / desliga o cheat selecionado
-  - **`L2`:** liga **todos** os cheats de uma vez
-  - **`R2`:** desliga **todos** os cheats de uma vez
+  - **`← / →`:** desliga (`←`) / liga (`→`) o cheat selecionado
+  - **`L2` / `R2`:** desliga **todos** (`L2`) / liga **todos** (`R2`) os cheats de uma vez
   - **`✕` (`Jogar`):** inicia o jogo com todos os cheats ativados instalados no hook de VBlank GameShark
   - **`○` (`Voltar`):** fecha o menu de cheats
 
@@ -94,6 +93,7 @@ theme          = 0        ; 0 = PlayStation | 1 = PSone | 2 = Midnight/OLED | 3 
 opt_overclock  = 1        ; opção global padrão de Overclock (1 = ON, 0 = OFF)
 opt_edc        = 1        ; opção global padrão de Correção EDC
 opt_bootsector = 0        ; opção global padrão de Correção Bootsector (ON padrão em BIOS SCEI)
+snow           = 1        ; 1 = modo sazonal de Natal (neve + gorro no logo) | 0 = desligado
 save_target    = 0        ; 0 = SD (config.ini) | 1 = Memory Card (Slot 1)
 ```
 
@@ -120,16 +120,20 @@ cp build/picostation-menu.bin ./picostation-menu.bin
 
 [← Firmware](PicoStation-Firmware.md) | [Índice da Wiki](README.md) | [Próximo: PicoPlayer & SoundScope →](PicoPlayer.md)
 
-## Tela de Configurações (`△`) & Save no Memory Card (`PicoMenu 2.5`)
+## Tela de Configurações (`△`) & Save no Memory Card (`PicoMenu 2.5.1`)
 
 - **Interface em duas colunas (`config | valor`):** acessível diretamente pelo botão **`△`** na tela principal, com proteção contra saída acidental caso haja alterações não salvas e suporte integrado ao **Protetor de Tela** sobre a janela.
 - **Opções disponíveis:**
   - **Tema:** `PlayStation` (anéis azuis PU-20), `PSone` (cinza bloqueado PM-41 com grade de quadrados e cursor contrastado), `Midnight/OLED` e `Personalizado`;
+  - **Tema PicoPlayer:** `PlayStation` ou `PSone`;
+  - **Fazer nevar:** `Sim` (padrão, neve em duas camadas atrás das caixas + gorro de Papai Noel no logotipo `PicoStation`) ou `Não`;
   - **Estilo da lista:** `Lista + Capa` ou `Apenas Lista`;
   - **Wallpaper:** exibido apenas quando `SD:/background.raw` existe;
   - **Protetor de Tela:** `Desligado (0)`, `30s`, `60s`, `120s`, `300s`;
+  - **Autoinício:** `Desligado`, `3s`, `5s`, `10s` (preserva Fast Boot / Full Boot / Cheats da última sessão);
   - **Confirmar/Voltar:** `Padrão Ocidental (X/O)` ↔ `Padrão Oriental (O/X)`;
   - **Padrões globais de execução:** `Overclock` *(ocultado automaticamente em firmwares Stock sem `_OC`)*, `Correção EDC` e `Correção Bootsector` (alterações feitas dentro do menu de um jogo específico valem apenas para aquele boot);
   - **Onde salvar:** `SD (config.ini)` *(padrão, boot instantâneo)* ou `Memory Card (Slot 1)`.
+- **Saída limpa do PicoPlayer:** ao retornar de mídia ou vídeos do PicoPlayer, `PP_EXIT` limpa cache de setores e o carregador de diretórios valida páginas `"LST1"` contra duplicatas, evitando páginas repetidas ou falso estado de pasta vazia antes de montar títulos multi-trilha.
 - **Memory Card Virtual (`PICO-00001`) e Save físico (`BIPICO-00001`):** no boot, o PicoMenu envia `sendGameID("PICO-00001")` em menos de `2 ms` (deixando o canal montado em segundo plano em **PSXMemCard / SD2PSX / MemCard PRO / OWMC**). Quando **`Onde salvar`** está em **`SD (config.ini)`**, o boot pula leituras ao Memory Card para abrir instantaneamente; quando está em **`Memory Card (Slot 1)`** (ou quando o console é ligado **sem cartão SD**), o menu carrega e persiste tudo em um save PS1 válido de **1 bloco (`8 KB`, `PicoStation Config`)** com ícone 16×16 colorido e verificação CRC32.
 - **Gravação atômica em `SD:/config.ini` (`EXTENDED_SAVE_CFG`):** ao salvar no SD, o firmware Core 1 grava em `config.tmp`, executa `f_sync()`, verifica e renomeia atomicamente para `config.ini` (com `rev` e `crc32` compatíveis com o **PicoManager 2.5**).

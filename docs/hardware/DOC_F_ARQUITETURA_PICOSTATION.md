@@ -75,7 +75,7 @@ A auditoria por disassembly e mapa de memória nos binários oficiais em `releas
 2. **Pino `33` do `CXD2510Q` (`VDD 5V` na `PU-8`) [`ALTO RISCO` se houver curto ou pino não-levantado]:**
    - `psx-spx` documenta explicitamente `IC309.33 = VDD 5V` na `PU-8` (`CXD2510Q`). Se um sinal não for devidamente isolado ou se um oscilador TTL/CMOS `5 V` for usado próximo a `X101`/`APLL`, aplicar `5.0 V` a um pino do RP2040 destrói o GPIO/IOVDD. Verifique na bancada com multímetro a tensão DC máxima em `XLAT`, `CMD_DATA`, `CMD_CK`, `SQCK`, `DOOR`, `RESET` e no ponto `APLL` (`DOC_G`).
 3. **`SCEX_DATA` (`GPIO 4`) em Push-Pull vs. Comparador Original (`IC702`/`IC703`/`IC706 uPC5023GR-118`) [`RISCO MÉDIO`]:**
-   - Atualmente `src/modchip.cpp:70` configura `GPIO 4` como saída **push-pull**. Se o ponto `DATA`/`SCEx` da placa estiver ativo em `LOW` pelo comparador (`IC706` na `PU-18` ou op-amp na `PU-8`), ocorre colisão push-pull quando `GPIO 4 = 1`. O padrão seguro (usado em `PSNee`/`Old Crow`) é **open-drain (`GPIO_OUT=0` p/ LOW e `GPIO_IN` Hi-Z p/ soltar)** com pull-up/resistor série (`>= 470 Ω..1 kΩ`).
+   - **Estado atual (2026-12-10):** por placa via `CMakeLists.txt` — PU-18 **open-drain/Hi-Z forçado** (gate IC706; palavras invertidas em `src/modchip.cpp` `encodeScexChar`, programa `scex_tx_od` com pull-up interno) e PU-8 **push-pull forçado** (op-amp IC702, provado em 100% dos boots). O texto anterior (push-pull global) está superado; o teste de validação do OD na PU-18 (10 cold boots) é a pendência de HW que separa “padrão seguro” de “provado”. Referência de topologia: `PSNee`/`Old Crow` (open-collector com pull-up/resistor série `>= 470 Ω..1 kΩ`).
 4. **Integridade de Sinal em Fiação Solta (`67.8 MHz CLK`, `30 MHz SD_SCK`):**
    - Fios longos (> 10–15 cm) sem plano de retorno GND geram *ringing* indutivo (`> 3.8 V` no Pico ou erro de leitura `CRC` no SD a `30 MHz`). Recomenda-se resistores série de amortecimento (`22–47 Ω` em `CLK`/`DA15`/`DA16`/`LRCK`/`SD_SCK`, e `100–470 Ω` nas entradas de `3.5 V` do PS1).
 
@@ -85,7 +85,7 @@ A auditoria por disassembly e mapa de memória nos binários oficiais em `releas
 
 - **Correções auditadas e compiladas com 0 warnings na Fase 1 (`HANDOFF.md` / `docs/source-changes.patch`):**
   1. Cálculo de zona pós-clamp (`cur_zone = 15` correto em `c_sectorMax = 333000`, corrigindo seek reverso off-by-one em jogos como *Resident Evil*).
-  2. Flag `-DPICOSTATION_SUBQ_CRC=ON` (CRC-16-CCITT real nos 12 bytes SubQ em vez de `0xBEEF`).
+  2. Flag `-DPICOSTATION_SUBQ_CRC=ON` (CRC-16/CCITT real nos 12 bytes SubQ em vez de `0xBEEF`; parâmetros `poly=0x1021/init=0/xorout=0xFFFF` validados contra IEC 60908 + psx-spx + vetores em 2026-12-10 — segue OFF até A/B em hardware, ver DOC_D §4.4 e PS1_NOTAS D4).
   3. Bit-bang exato de `SCEx` a **`250.0 bps` `8N2` invertido** (`-DPICOSTATION_SCEX_REGION=2` p/ `SCEI`, histerese `17`), eliminando erro `+3.456%` da UART1 no RC5.
   4. Proteção contra colisão de UART0 em `CMakeLists.txt` (lembrar que `PICO_DEFAULT_UART_TX/RX = 0/1` colide com `XLAT=0`/`SQCK=1` se `DEBUG_LOGGING_ENABLED=1`).
 - **Roadmap técnico recomendado para este workspace:**

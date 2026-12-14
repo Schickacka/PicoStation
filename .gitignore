@@ -13,6 +13,7 @@ tools/duckstation/
 tools/RP2040_Pseudo_Atomic/
 tools/psx-toolchain/
 tools/psx-bios-decomp-*
+tools/redump/
 tools/picostation-menu/
 
 # Local bench notes & obsolete patches

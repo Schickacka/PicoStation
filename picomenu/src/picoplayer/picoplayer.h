@@ -85,6 +85,27 @@ void picoplayer_post_present(void);
 bool picoplayer_needs_fresh_vblank(void);
 
 /*
+ * True while a video is playing in fullscreen (24bpp). main.c uses this to
+ * skip the post-tick pad poll in fullscreen only (2.4 behaviour): that extra
+ * getButtons() (~2 ms, interrupts masked) after the FS tick pushes heavy
+ * frames across the extra-VBlank present threshold and drops frames.
+ */
+bool picoplayer_is_video_fullscreen(void);
+
+/* True while audio or video is actively playing (not paused/stopped). */
+bool picoplayer_is_playing(void);
+
+/* True while the player is in game-video mode (even paused/stopped). */
+bool picoplayer_in_video_mode(void);
+
+/* Restore 640x480i player display after the screensaver (320p). */
+void picoplayer_restore_display(void);
+
+/* Leave scope/fullscreen cleanly so the menu screensaver can draw in
+ * 640x480i (called by main.c when the player idle timeout fires). */
+void picoplayer_prepare_screensaver(void);
+
+/*
  * Two-phase exit so PicoMenu can show a "PicoMenu / Aguarde, carregando..."
  * modal while the RP2040 unmounts the virtual Audio CD and reloads the TOC.
  */

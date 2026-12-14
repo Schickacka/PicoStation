@@ -27,7 +27,7 @@ O RP2040 opera a `271.2 MHz` dividindo o trabalho de forma determinística entre
 
 ## Como escolher entre as 16 variantes `.uf2`
 
-Cada release disponibiliza um arquivo compactado (`PicoStation_Release_2.5_Firmwares.zip`) contendo os **16 arquivos `.uf2`**, organizados em duas pastas (`PU8/` e `PU18/`), além do bootloader SD opcional `bootloaderpicostation.uf2` (licença `0BSD`):
+Cada release disponibiliza um arquivo compactado (`PicoStation_Release_2.6_Firmwares.zip`) contendo os **16 arquivos `.uf2`**, organizados em duas pastas (`PU8/` e `PU18/`), além do bootloader SD opcional `bootloaderpicostation.uf2` (licença `0BSD`):
 
 | Parâmetro | Opções | Explicação |
 |---|---|---|
@@ -35,7 +35,7 @@ Cada release disponibiliza um arquivo compactado (`PicoStation_Release_2.5_Firmw
 | **Overclock do Mechacon** | *(padrão)* / `_OC` | Use `_OC` **somente** se você tiver feito a modificação de clock do Mechacon ligada ao `GPIO 3`. Se não instalou esse fio, use a versão **sem `_OC`**. |
 | **Região (`SCEX`)** | `SCEA`, `SCEE`, `SCEI`, `Generic` | Deve corresponder à **região da BIOS do seu console**:<br>• `SCEA` = NTSC-U (América)<br>• `SCEE` = PAL (Europa)<br>• `SCEI` = NTSC-J (Japão)<br>• `Generic` = envia todas as regiões (ideal se não souber qual BIOS está instalada). |
 
-> **Licenças regionais e estabilidade USB:** a partir da **Release 2.4**, todos os `.uf2` são compilados com `PICO_FLASH_SPI_CLKDIV=4` no `boot2` para inicializar de forma estável mesmo gravados direto via USB em `PU-8` e `PU-18`. As variantes `SCEA` e `SCEE` embutem as telas de licença regionais autênticas (`LICENSEA.DAT` / `LICENSEE.DAT`), enquanto `SCEI` e `Generic` utilizam `LICENSEJ.DAT` por compatibilidade com BIOS japonesas.
+> **Licenças regionais, `SCEx` e estabilidade USB:** a partir da **Release 2.4**, todos os `.uf2` são compilados com `PICO_FLASH_SPI_CLKDIV=4` no `boot2` para inicializar de forma estável mesmo gravados direto via USB em `PU-8` e `PU-18`. A **Release 2.6** também força `SCEx` em modo *open-drain* na `PU-18` e *push-pull* na `PU-8`, além de abortar o *reset* de forma segura caso o Core 1 esteja ocupado no FatFS durante o *quiesce*. As variantes `SCEA` e `SCEE` embutem as telas de licença regionais autênticas (`LICENSEA.DAT` / `LICENSEE.DAT`), enquanto `SCEI` e `Generic` utilizam `LICENSEJ.DAT` por compatibilidade com BIOS japonesas.
 
 ---
 
@@ -61,7 +61,7 @@ Cada release disponibiliza um arquivo compactado (`PicoStation_Release_2.5_Firmw
 
 ## Recomendações elétricas, soldagem e microSD
 
-- **Cartão microSD:** prefira cartões originais de marca confiável (**SanDisk Ultra/Extreme**, **Samsung EVO/PRO**, **Kingston Canvas**), formatados em **MBR + alinhamento 4 MiB + FAT32 (`32 KB` de cluster, ou `64 KB` ≥ 128 GB)** — o botão **Formatar SD** do **PicoManager 2.5** faz isso automaticamente.
+- **Cartão microSD:** prefira cartões originais de marca confiável (**SanDisk Ultra/Extreme**, **Samsung EVO/PRO**, **Kingston Canvas**), formatados em **MBR + alinhamento 4 MiB + exFAT (padrão) ou FAT32 (`32 KB` de cluster, ou `64 KB` ≥ 128 GB)** — o botão **Formatar SD** do **PicoManager 2.5** faz isso automaticamente.
 - **Comprimento dos fios:** mantenha todos os fios os mais curtos possível — especialmente `BCLK`, `LRCK`, `DATA`, sinais SPI do leitor microSD e `GPIO 3` (`MECHACON_CLK`).
 - **Bitola:** `28–30 AWG` para linhas de sinal e `24–26 AWG` para alimentação (`3.3V` e `GND`), com aterramento sólido próximo à placa.
 - **Módulo microSD:** use leitor passivo de **3.3V direto** (sem regulador 5V→3.3V nem conversor de nível em série).
@@ -77,7 +77,7 @@ Cada release disponibiliza um arquivo compactado (`PicoStation_Release_2.5_Firmw
 - [Raspberry Pi Pico SDK 2.1.1](https://github.com/raspberrypi/pico-sdk)
 
 ### Compilação da matriz completa (16 `.uf2`)
-Configure o CMake para cada combinação de `PICOSTATION_MAINBOARD` (`PU8`/`PU18`), `PICOSTATION_OVERCLOCK` (`OFF`/`ON`), `PICOSTATION_SCEX_REGION` (`0`..`3`) e `PICOSTATION_MENU_BIN` (`picostation-menu-scea.bin`, `picostation-menu-scee.bin`, `picostation-menu.bin`), gerando os 16 `.uf2` em `releases/Release_2.5/PU8/` e `releases/Release_2.5/PU18/`.
+Configure o CMake para cada combinação de `PICOSTATION_MAINBOARD` (`PU8`/`PU18`), `PICOSTATION_OVERCLOCK` (`OFF`/`ON`), `PICOSTATION_SCEX_REGION` (`0`..`3`) e `PICOSTATION_MENU_BIN` (`picostation-menu-scea.bin`, `picostation-menu-scee.bin`, `picostation-menu.bin`), ou execute `./tools/build_release_matrix.sh Release_2.6` para gerar os 16 `.uf2` em `releases/Release_2.6/PU8/` e `releases/Release_2.6/PU18/`.
 
 ---
 

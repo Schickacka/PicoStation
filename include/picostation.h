@@ -85,6 +85,7 @@ extern unsigned int g_soctOffset;
 extern unsigned int g_subqOffset;
 
 extern volatile bool g_subqDelay;
+extern volatile int g_subqCallbacks;
 extern volatile int g_targetPlaybackSpeed;
 extern volatile unsigned int g_audioCtrlMode;
 extern volatile bool g_audioMuted;

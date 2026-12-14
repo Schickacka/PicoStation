@@ -41,6 +41,7 @@ extern pseudoatomic<picostation::FileListingStates> needFileCheckAction;
 extern pseudoatomic<int> listReadyState;
 
 volatile bool picostation::g_subqDelay = false;  // core0: r/w
+volatile int picostation::g_subqCallbacks = 0;  // send_subq in-flight count (core0 writes, core1 reads)
 
 static int s_currentPlaybackSpeed = 1;
 volatile int picostation::g_targetPlaybackSpeed = 1;  // core0: r/w
@@ -223,17 +224,19 @@ static void __time_critical_func(mech_irq_hnd)()
 
 static void __time_critical_func(send_subq)(const int Sector)
 {
-	if (m_mechCommand.getSoct())
-	{
-		s_subqAlarm = -1;
-		picostation::g_subqDelay = false;
-		return;
-	}
-	picostation::SubQ subq(&picostation::g_discImage);
-	
-	subq.start_subq(Sector);
-	s_subqAlarm = -1;
-	picostation::g_subqDelay = false;
+    picostation::g_subqCallbacks = picostation::g_subqCallbacks + 1;
+    if (m_mechCommand.getSoct())
+    {
+        s_subqAlarm = -1;
+        picostation::g_subqDelay = false;
+        picostation::g_subqCallbacks = picostation::g_subqCallbacks - 1;
+        return;
+    }
+    picostation::SubQ subq(&picostation::g_discImage);
+    subq.start_subq(Sector);
+    s_subqAlarm = -1;
+    picostation::g_subqDelay = false;
+    picostation::g_subqCallbacks = picostation::g_subqCallbacks - 1;
 }
 
 [[noreturn]] void __time_critical_func(picostation::core0Entry)()
@@ -586,6 +589,11 @@ void picostation::reset(const uint8_t resetMode)
         __dmb();
         g_ioQuiesce = true;
         __dmb();
+        // Audit finding 1 (revised after beta2 HW report): never touch FatFS
+        // while Core 1 may still own it, but do not hang forever either (a
+        // wedged SD op in load() never reaches the loop top). On timeout,
+        // abort this reset: restore the Mechacon SM restarted above and let
+        // the console keep running; the user can retry the reset later.
         const uint64_t qStart = time_us_64();
         while (!g_ioIdleAck && (time_us_64() - qStart) < 2500000U)
         {
@@ -593,11 +601,16 @@ void picostation::reset(const uint8_t resetMode)
         }
         if (!g_ioIdleAck)
         {
-            const uint64_t rStart = time_us_64();
-            while (m_i2s.isSdReadInProgress() && (time_us_64() - rStart) < 500000U)
-            {
-                tight_loop_contents();
-            }
+            mechacon_program_init(PIOInstance::MECHACON, SM::MECHACON, s_mechachonOffset, Pin::CMD_DATA);
+            pio_sm_set_enabled(PIOInstance::MECHACON, SM::MECHACON, true);
+            g_subqDelay = false;
+            m_mechCommand.setSoct(false);
+            gpio_put(Pin::SCOR, 0);
+            gpio_put(Pin::SQSO, 0);
+            m_mechCommand.resetBootSectorPattern();
+            g_ioQuiesce = false;
+            __dmb();
+            return;
         }
 
         s_dataLocation = picostation::DiscImage::DataLocation::RAM;
@@ -629,6 +642,11 @@ void picostation::reset(const uint8_t resetMode)
         __dmb();
         g_ioQuiesce = true;
         __dmb();
+        // Audit finding 1 (revised after beta2 HW report): never touch FatFS
+        // while Core 1 may still own it, but do not hang forever either (a
+        // wedged SD op in load() never reaches the loop top). On timeout,
+        // abort this reset: restore the Mechacon SM restarted above and let
+        // the console keep running; the user can retry the reset later.
         const uint64_t qStart = time_us_64();
         while (!g_ioIdleAck && (time_us_64() - qStart) < 2500000U)
         {
@@ -636,11 +654,18 @@ void picostation::reset(const uint8_t resetMode)
         }
         if (!g_ioIdleAck)
         {
-            const uint64_t rStart = time_us_64();
-            while (m_i2s.isSdReadInProgress() && (time_us_64() - rStart) < 500000U)
-            {
-                tight_loop_contents();
-            }
+            mechacon_program_init(PIOInstance::MECHACON, SM::MECHACON, s_mechachonOffset, Pin::CMD_DATA);
+            pio_sm_set_enabled(PIOInstance::MECHACON, SM::MECHACON, true);
+            g_subqDelay = false;
+            m_mechCommand.setSoct(false);
+            gpio_put(Pin::SCOR, 0);
+            gpio_put(Pin::SQSO, 0);
+            m_mechCommand.resetBootSectorPattern();
+            g_ioQuiesce = false;
+            __dmb();
+            gpio_set_irq_enabled(Pin::RESET, GPIO_IRQ_LEVEL_HIGH, false);
+            gpio_set_irq_enabled(Pin::RESET, GPIO_IRQ_LEVEL_LOW, true);
+            return;
         }
     }
 

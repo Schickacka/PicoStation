@@ -137,7 +137,22 @@ if(PICOSTATION_OVERCLOCK)
     endif()
 endif()
 
-option(PICOSTATION_SCEX_OPEN_DRAIN "Use open-drain/Hi-Z for SCEX high level (safer with IC706 on PU-18)" OFF)
+# PU-18 injeta o SCEX via gate logico IC706: open-drain/Hi-Z e o modo seguro
+# (push-pull causava bit corrompido esporadico e travamento intermitente no
+# logo da PU-18). PU-8 (op-amp IC702) segue push-pull provado em 100% dos boots.
+if(PICOSTATION_MAINBOARD STREQUAL "PU18")
+    set(PICOSTATION_SCEX_OPEN_DRAIN_DEFAULT ON)
+else()
+    set(PICOSTATION_SCEX_OPEN_DRAIN_DEFAULT OFF)
+endif()
+option(PICOSTATION_SCEX_OPEN_DRAIN "Use open-drain/Hi-Z for SCEX high level (safer with IC706 on PU-18)" ${PICOSTATION_SCEX_OPEN_DRAIN_DEFAULT})
+if(PICOSTATION_MAINBOARD STREQUAL "PU18")
+    # Cache antigo podia manter OFF silencioso: na PU-18 open-drain e obrigatorio.
+    set(PICOSTATION_SCEX_OPEN_DRAIN ON CACHE BOOL "Use open-drain/Hi-Z for SCEX high level (safer with IC706 on PU-18)" FORCE)
+elseif(PICOSTATION_MAINBOARD STREQUAL "PU8")
+    # PU-8 provada em push-pull (100% boots): forca OFF contra cache antigo.
+    set(PICOSTATION_SCEX_OPEN_DRAIN OFF CACHE BOOL "Use open-drain/Hi-Z for SCEX high level (safer with IC706 on PU-18)" FORCE)
+endif()
 if(PICOSTATION_SCEX_OPEN_DRAIN)
     target_compile_definitions(${PROJECT_NAME} PRIVATE PICOSTATION_SCEX_OPEN_DRAIN=1)
 endif()

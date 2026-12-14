@@ -10,6 +10,8 @@
 
 namespace picostation {
 
+enum class FileListingStates;
+
 class MechCommand {
   public:
     void initLock();
@@ -38,6 +40,7 @@ class MechCommand {
         }
     }
     void drainMechFifoLocked();
+    void dispatchFileAction(FileListingStates nextAction, bool clearReady, uint32_t arg);
 	enum MECH_COMMAND
 	{
 		MECH_CMD_FOCUS_CONTROL = 0x0,

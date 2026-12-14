@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PicoManager 2.5 — Open-source SD Card Manager & PicoPlayer Audio Encoder.
+PicoManager 2.6-beta10 — Open-source SD Card Manager & PicoPlayer Audio Encoder.
 PU-20 inspired desktop GUI (PT-BR / EN) for Linux and Windows.
 """
 
@@ -45,7 +45,7 @@ from core import (
     scan_and_populate_sd,
 )
 
-APP_VERSION = "2.5"
+APP_VERSION = "2.6-beta10"
 
 # PU-20 Palette
 BG_DEEP   = "#06081E"

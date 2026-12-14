@@ -152,6 +152,9 @@ class PicoAudio {
     uint32_t        m_lastTrackSeq = 0;
     bool            m_fpOpen = false;
     bool            m_artOpen = false;
+    int             m_artCurPart = -1;
+    bool            m_artValid[2] = {false, false};
+    uint32_t        m_artBytes[2] = {0, 0};
     int             m_openTrackIdx = -1;
     uint32_t        m_expectedRelSector = 0;
 

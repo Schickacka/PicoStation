@@ -106,6 +106,7 @@ int pmCfgToIni(char *out, int cap, uint32_t rev) {
     uint32_t crc = pmCrc32((const uint8_t *)out, (size_t)n);
     n += snprintf(out + n, (size_t)(cap - n), "rev=%lu\n", (unsigned long)rev);
     n += snprintf(out + n, (size_t)(cap - n), "crc32=0x%08lX\n", (unsigned long)crc);
+    n += snprintf(out + n, (size_t)(cap - n), "snow=%u\n", g_cfg.snow ? 1u : 0u);
     if (n > cap) n = cap;
     return n;
 }
@@ -283,6 +284,7 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
     int r = 0;
     int idxTheme  = r++;
     int idxPpSkin = r++;
+    int idxSnow   = r++;
     int idxStyle  = r++;
     int idxWall  = wallpaperOpt ? r++ : -1;
     int idxSs    = r++;
@@ -372,6 +374,9 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
             } else if (sel == idxPpSkin) {
                 g_cfg.ppSkin = g_cfg.ppSkin ? 0u : 1u;
                 changed = true;
+            } else if (sel == idxSnow) {
+                g_cfg.snow = !g_cfg.snow;
+                changed = true;
             } else if (sel == idxStyle) {
                 g_cfg.style = g_cfg.style ? 0u : 1u;
                 changed = true;
@@ -437,7 +442,8 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
     }
 
     /* draw rows (aligned config | valor two-column layout) */
-    int y = boxY + 20;
+    int rowStep = (rowCount >= 13) ? 13 : 14;
+    int y = boxY + ((rowCount >= 13) ? 17 : 20);
     int colDivX = boxX + 144;
     int tableTopY = y - 1;
     bool confirmX = (g_cfg.openMask & BUTTON_MASK_X) != 0;
@@ -445,13 +451,14 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
     const char *styleStr = g_cfg.style ? "Apenas Lista" : "Lista + Capa";
 
     #define ROW(idx, label, val) do { \
-        if (idx == sel) pmDrawSolidRect(chain, boxX+4, y-1, SETTINGS_W-8, 13, g_cfg.cursor); \
+        if (idx == sel) pmDrawSolidRect(chain, boxX+4, y-1, SETTINGS_W-8, rowStep-1, g_cfg.cursor); \
         pmPrintString(chain, font, boxX+8, y, label, colDivX-4); \
         pmPrintString(chain, font, colDivX+6, y, val, boxX+SETTINGS_W-4); \
-        y += 14; } while(0)
+        y += rowStep; } while(0)
 
     ROW(idxTheme, "Tema", kThemeNames[g_cfg.theme & 3]);
     ROW(idxPpSkin, "Tema PicoPlayer", kPpSkinNames[g_cfg.ppSkin ? 1 : 0]);
+    ROW(idxSnow, "Fazer nevar", g_cfg.snow ? "Sim" : "N\xe3""o");
     ROW(idxStyle, "Estilo da lista", styleStr);
     if (wallpaperOpt) { ROW(idxWall, "Wallpaper", g_cfg.wallpaper ? "ON" : "OFF"); }
     ROW(idxSs, "Protetor de Tela", kSsNames[pmScreensaverToIndex(g_cfg.screensaverSec)]);
@@ -464,10 +471,10 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
     pmDrawSolidRect(chain, colDivX, tableTopY, 1, (y - 1) - tableTopY, g_cfg.frame);
     pmDrawSolidRect(chain, boxX + 6, y + 1, SETTINGS_W - 12, 1, g_cfg.frame);
     y += 4;
-    if (idxSave == sel) pmDrawSolidRect(chain, boxX+4, y-1, SETTINGS_W-8, 13, g_cfg.cursor);
-    pmPrintString(chain, font, boxX+8, y, "Salvar", boxX+SETTINGS_W-4); y += 14;
-    if (idxBack == sel) pmDrawSolidRect(chain, boxX+4, y-1, SETTINGS_W-8, 13, g_cfg.cursor);
-    pmPrintString(chain, font, boxX+8, y, "Voltar", boxX+SETTINGS_W-4); y += 14;
+    if (idxSave == sel) pmDrawSolidRect(chain, boxX+4, y-1, SETTINGS_W-8, rowStep-1, g_cfg.cursor);
+    pmPrintString(chain, font, boxX+8, y, "Salvar", boxX+SETTINGS_W-4); y += rowStep;
+    if (idxBack == sel) pmDrawSolidRect(chain, boxX+4, y-1, SETTINGS_W-8, rowStep-1, g_cfg.cursor);
+    pmPrintString(chain, font, boxX+8, y, "Voltar", boxX+SETTINGS_W-4); y += rowStep;
     #undef ROW
 
     {

@@ -99,7 +99,9 @@ static void parseCheatFile(char *text) {
                 it->name[sizeof(it->name) - 1] = '\0';
                 it->firstCode = (uint8_t)s_codeCount;
                 it->numCodes  = 0;
-                it->enabled   = 1; // Match official PM: all cheats start enabled by default
+                it->enabled   = 0; // Default OFF (DuckStation parity): enabling every block
+                // fires mutually-exclusive alternatives that overwrite the same
+                // addresses every VBlank; autostart mask overrides in loadForLastGame.
             } else if (s_itemCount > 0 && s_codeCount < MAX_CHEAT_CODES && len >= 12) {
                 uint32_t wAddr = parseHexStr(line, 8);
                 const char *valStr = line + 8;
@@ -236,18 +238,44 @@ void pmCheatsInstallToRam(void) {
     memset(tableBase, 0, 0xC00);
     uint8_t *wr = tableBase;
 
-    for (int i = 0; i < s_itemCount; i++) {
+    bool tableFull = false;
+    for (int i = 0; i < s_itemCount && !tableFull; i++) {
         if (!s_items[i].enabled) continue;
         for (int j = 0; j < s_items[i].numCodes; j++) {
             const CheatCodeEntry *ce = &s_codes[s_items[i].firstCode + j];
-            if (wr + 8 >= (uint8_t *)0x8000CFF0u) break;
+            const bool isPair10 = (ce->type == 10 && (j + 1 < s_items[i].numCodes));
+            const bool isSlide  = (ce->type == 6 && (j + 1 < s_items[i].numCodes));
+            // Never emit a truncated pair: a slide/copy whose second entry is
+            // missing would make the blob execute the zero terminator as its
+            // parameter entry and write to wild addresses every VBlank.
+            if (wr + ((isPair10 || isSlide) ? 16 : 8) >= (uint8_t *)0x8000CFF0u) { tableFull = true; break; }
             uint32_t addr = ce->addr;
             uint16_t val  = ce->val;
             uint8_t  type = ce->type;
             if (type == 9) val = (uint16_t)(val / 3);
-            if ((type == 6 || type == 10) && (j + 1 < s_items[i].numCodes)) {
+            if (isSlide) {
                 const CheatCodeEntry *nextCe = &s_codes[s_items[i].firstCode + j + 1];
-                if (nextCe->type != 5) addr |= 0x00010000u;
+                const bool slideIs16 = (nextCe->type != 5);
+                // Classic GS slide (DuckStation ApplySlide): count is ONE byte
+                // (addr bits 8..15), step is the low byte, increment is this
+                // code's value; bits 16..23 of the address field are ignored.
+                // Count 0 means zero writes in DuckStation but would loop
+                // ~4G times in the blob, so skip the pair entirely.
+                const uint32_t slideCount = (ce->addr >> 8) & 0xFFu;
+                const uint32_t step = ce->addr & 0xFFu;
+                if (slideCount == 0u) { j++; continue; }
+                uint32_t saddr = (slideCount << 8) | step | (slideIs16 ? 0x00010000u : 0u);
+                memcpy(wr, &saddr, 4);
+                memcpy(wr + 4, &ce->val, 2);
+                wr[6] = type;
+                wr += 8;
+                memcpy(wr, &nextCe->addr, 4);
+                memcpy(wr + 4, &nextCe->val, 2);
+                wr[6] = 0x7F;
+                wr += 8;
+                j++;
+            } else if (isPair10) {
+                const CheatCodeEntry *nextCe = &s_codes[s_items[i].firstCode + j + 1];
                 memcpy(wr, &addr, 4);
                 memcpy(wr + 4, &val, 2);
                 wr[6] = type;
@@ -273,7 +301,10 @@ void pmCheatsInstallToRam(void) {
     volatile uint32_t *hookSlot = (volatile uint32_t *)(0x80000000u | (tablePtr + 0x5Cu));
     uint32_t origHook = *hookSlot;
     *(volatile uint32_t *)0x8000C3FCu = origHook;
-    *(volatile uint16_t *)hookSlot    = 0xC000u;
+    // PM original install: low-halfword only (segment-relative dispatcher).
+    // Beta5/6 trampoline experiments showed dead cheats on HW; this exact
+    // form is the one proven on hardware (beta3/beta7: NFS perfect).
+    *(volatile uint16_t *)hookSlot = 0xC000u;
     *(volatile uint32_t *)0x8000C3F8u = 0;
     *(volatile uint16_t *)0x8000C3F4u = s_d5Trigger;
     s_engineInstalled = true;
@@ -364,14 +395,17 @@ int pmCheatsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
     } else if (pressed & BUTTON_MASK_DOWN) {
         s_selected = (s_selected + 1 < s_itemCount) ? (s_selected + 1) : 0;
         sound_playOnChannel(sfxClick, SFX_VOL, SFX_VOL, 0);
-    } else if (pressed & BUTTON_MASK_START) {
-        s_items[s_selected].enabled = !s_items[s_selected].enabled;
+    } else if (pressed & BUTTON_MASK_LEFT) {
+        s_items[s_selected].enabled = 0;
+        sound_playOnChannel(sfxClick, SFX_VOL, SFX_VOL, 0);
+    } else if (pressed & BUTTON_MASK_RIGHT) {
+        s_items[s_selected].enabled = 1;
         sound_playOnChannel(sfxClick, SFX_VOL, SFX_VOL, 0);
     } else if (pressed & BUTTON_MASK_L2) {
-        for (int i = 0; i < s_itemCount; i++) s_items[i].enabled = 1;
+        for (int i = 0; i < s_itemCount; i++) s_items[i].enabled = 0;
         sound_playOnChannel(sfxClick, SFX_VOL, SFX_VOL, 0);
     } else if (pressed & BUTTON_MASK_R2) {
-        for (int i = 0; i < s_itemCount; i++) s_items[i].enabled = 0;
+        for (int i = 0; i < s_itemCount; i++) s_items[i].enabled = 1;
         sound_playOnChannel(sfxClick, SFX_VOL, SFX_VOL, 0);
     } else if (pressed & g_cfg.openMask) {
         sound_playOnChannel(sfxSlide, SFX_VOL, SFX_VOL, 1);

@@ -37,6 +37,7 @@ typedef struct {
     uint8_t  saveTarget;     // 0 SD(config.ini), 1 Memory Card Slot1
     uint8_t  autostartSec;   // 0=off, 3, 5, 10 seconds to auto-boot last played game
     uint8_t  ppSkin;         // 0 = PlayStation (classic), 1 = PSone (grey PM-41)
+    bool     snow;           // default true (Natal: neve + gorro no logo)
     uint32_t rev;            // monotonic revision for SD<->MC<->PicoManager sync
     uint32_t crc32;          // crc32 of canonical config (excl rev/crc32)
     bool     wallpaperAvailable; // SD:/background.raw exists

@@ -84,11 +84,25 @@ bool ppMdecHandleSpuIrq(void);
 /* Re-fill the PiP letterbox/pillarbox black bars (call after UI bg redraw). */
 void ppMdecClearPipBackdrop(void);
 
+/* Set to 1 (or -DPP_MDEC_DEBUG_OSD=1) to re-enable pause OSD/toast diagnostics
+ * (U=underruns, X=lost sectors, D=ring drops, C=chunk aborts, P=AKAO pairs). */
+#ifndef PP_MDEC_DEBUG_OSD
+#define PP_MDEC_DEBUG_OSD 0
+#endif
+
 /* Status getters */
 bool     ppMdecIsPlaying(void);
 bool     ppMdecIsPaused(void);
 bool     ppMdecIsEof(void);
 bool     ppMdecIsFullscreen(void);
+/* Last ppMdecPlay failure stage: 0=ok, 1=init/malloc, 2=stream start. */
+int      ppMdecLastError(void);
+/* Formatted instrumentation snapshot (peak values since play started):
+ * "V<vlcMs> T<tickMs>/<vb> D<drops> R<rejects> C<chunkAborts>".
+ * Returns false before the first measured frame. */
+bool     ppMdecDbgStats(char *out, size_t cap);
+/* PiP variant: "V<vlcMs> T<tickMs>/<vb> M<decodeWallMs> W<phaseWallMs> D<drops> R<rejects> A<altBuf> P<pipKind>" */
+bool     ppMdecDbgStatsPip(char *out, size_t cap);
 uint32_t ppMdecCurrentFrame(void);
 uint32_t ppMdecTotalFrames(void);
 uint16_t ppMdecWidth(void);

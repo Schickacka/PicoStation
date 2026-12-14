@@ -86,6 +86,20 @@ void __time_critical_func(picostation::MechCommand::drainMechFifoLocked)()
     }
 }
 
+void __time_critical_func(picostation::MechCommand::dispatchFileAction)(FileListingStates nextAction, bool clearReady, uint32_t arg)
+{
+    const uint32_t irq = picostation::lockFileCmd();
+    if (clearReady)
+    {
+        listReadyState = 0;
+        picostation::g_readyDataKind = picostation::MenuDataKind::NONE;
+    }
+    g_fileArg = arg;
+    picostation::g_fileCmdSeq = picostation::g_fileCmdSeq.Load() + 1u;
+    needFileCheckAction = nextAction;
+    picostation::unlockFileCmd(irq);
+}
+
 void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 {
     mech_cmd command;
@@ -295,59 +309,47 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 		
 		case MECH_CMD_CUSTOM:
 		{
-			auto dispatchFileAction = [&](FileListingStates nextAction, bool clearReady) {
-				const uint32_t irq = picostation::lockFileCmd();
-				if (clearReady)
-				{
-					listReadyState = 0;
-					picostation::g_readyDataKind = picostation::MenuDataKind::NONE;
-				}
-				g_fileArg = command.custom_cmd.arg;
-				picostation::g_fileCmdSeq = picostation::g_fileCmdSeq.Load() + 1u;
-				needFileCheckAction = nextAction;
-				picostation::unlockFileCmd(irq);
-			};
-
+			
 			switch (command.custom_cmd.cmd)
 			{
 				case COMMAND_NONE:
 				{
-					dispatchFileAction(FileListingStates::IDLE, true);
+					dispatchFileAction(FileListingStates::IDLE, true, command.custom_cmd.arg);
 					break;
 				}
 					
 				case COMMAND_GOTO_ROOT:
 				{
 					DEBUG_PRINT("GOTO_ROOT\n");
-					dispatchFileAction(FileListingStates::GOTO_ROOT, true);
+					dispatchFileAction(FileListingStates::GOTO_ROOT, true, command.custom_cmd.arg);
 					break;
 				}
 					
 				case COMMAND_GOTO_PARENT:
 				{
 					DEBUG_PRINT("GOTO_PARENT\n");
-					dispatchFileAction(FileListingStates::GOTO_PARENT, true);
+					dispatchFileAction(FileListingStates::GOTO_PARENT, true, command.custom_cmd.arg);
 					break;
 				}
 					
 				case COMMAND_GOTO_DIRECTORY:
 				{
 					DEBUG_PRINT("GOTO_DIRECTORY\n");
-					dispatchFileAction(FileListingStates::GOTO_DIRECTORY, true);
+					dispatchFileAction(FileListingStates::GOTO_DIRECTORY, true, command.custom_cmd.arg);
 					break;
 				}
 					
 				case COMMAND_GET_NEXT_CONTENTS:
 				{
 					DEBUG_PRINT("GET_NEXT_CONTENTS\n");
-					dispatchFileAction(FileListingStates::GET_NEXT_CONTENTS, true);
+					dispatchFileAction(FileListingStates::GET_NEXT_CONTENTS, true, command.custom_cmd.arg);
 					break;
 				}
 					
 				case COMMAND_MOUNT_FILE:
 				{
 					DEBUG_PRINT("MOUNT_FILE\n");
-					dispatchFileAction(FileListingStates::MOUNT_FILE, true);
+					dispatchFileAction(FileListingStates::MOUNT_FILE, true, command.custom_cmd.arg);
 					break;
 				}
 					
@@ -362,7 +364,9 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 				{
 					g_fileArg = command.custom_cmd.arg;
 					// PicoMenu EXTENDED_SAVE_CFG streams canonical config.ini as 16-bit LE words.
-					if (picostation::g_savingCfg && picostation::g_saveCfgLen + 2u <= sizeof(picostation::g_saveCfgBuf))
+					{
+						const uint32_t dataIrq = picostation::lockFileCmd();
+						if (picostation::g_savingCfg && picostation::g_saveCfgLen + 2u <= sizeof(picostation::g_saveCfgBuf))
 					{
 						uint32_t pos = picostation::g_saveCfgLen;
 						picostation::g_saveCfgBuf[pos] = (uint8_t)(command.custom_cmd.arg & 0xFFu);
@@ -375,6 +379,8 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 						picostation::g_lastCheatMask[pos] = (uint8_t)(command.custom_cmd.arg & 0xFFu);
 						picostation::g_lastCheatMask[pos + 1u] = (uint8_t)((command.custom_cmd.arg >> 8) & 0xFFu);
 						picostation::g_lastCheatMaskPos = pos + 2u;
+						}
+						picostation::unlockFileCmd(dataIrq);
 					}
 					DEBUG_PRINT("COMMAND_IO_DATA %x\n", command.custom_cmd.arg);
 					break;
@@ -393,11 +399,11 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 							break;
 						
 						case EXTENDED_GET_CFG:
-							dispatchFileAction(FileListingStates::GET_CFG, true);
+							dispatchFileAction(FileListingStates::GET_CFG, true, command.custom_cmd.arg);
 							break;
 
 						case EXTENDED_GET_BG:
-							dispatchFileAction(FileListingStates::GET_BG, true);
+							dispatchFileAction(FileListingStates::GET_BG, true, command.custom_cmd.arg);
 							break;
 
 						case EXTENDED_OVERCLOCK:
@@ -414,43 +420,59 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 							break;
 
 						case EXTENDED_GET_SYSINFO:
-							dispatchFileAction(FileListingStates::GET_SYSINFO, true);
+							dispatchFileAction(FileListingStates::GET_SYSINFO, true, command.custom_cmd.arg);
 							break;
 
 						case EXTENDED_SAVE_CFG:
 							// PicoMenu -> SD config.ini, executed on Core 1 with exclusive SD access.
 							if ((command.custom_cmd.arg & 1) != 0)
 							{
-								picostation::g_savingCfg = false;
+								{
+									const uint32_t cfgIrq = picostation::lockFileCmd();
+									picostation::g_savingCfg = false;
+									picostation::unlockFileCmd(cfgIrq);
+								}
 								__dmb();
-								dispatchFileAction(FileListingStates::SAVE_CFG, true); // Core 1: atomic config.tmp + rename
+								dispatchFileAction(FileListingStates::SAVE_CFG, true, command.custom_cmd.arg); // Core 1: atomic config.tmp + rename
 							}
 							else
 							{
-								picostation::g_saveCfgLen = 0;
-								picostation::g_savingCfg = true;
+								{
+									const uint32_t cfgIrq = picostation::lockFileCmd();
+									picostation::g_saveCfgLen = 0;
+									picostation::g_savingCfg = true;
+									picostation::unlockFileCmd(cfgIrq);
+								}
 							}
 							break;
 
 						case EXTENDED_GET_LASTGAME:
-							dispatchFileAction(FileListingStates::GET_LASTGAME, true);
+							dispatchFileAction(FileListingStates::GET_LASTGAME, true, command.custom_cmd.arg);
 							break;
 
 						case EXTENDED_MOUNT_LASTGAME:
-							dispatchFileAction(FileListingStates::MOUNT_LASTGAME, true);
+							dispatchFileAction(FileListingStates::MOUNT_LASTGAME, true, command.custom_cmd.arg);
 							break;
 
 						case EXTENDED_SET_LASTCHEATS:
 							if ((command.custom_cmd.arg & 1) != 0)
 							{
-								picostation::g_settingLastCheats = false;
+								{
+									const uint32_t cheatIrq = picostation::lockFileCmd();
+									picostation::g_settingLastCheats = false;
+									picostation::unlockFileCmd(cheatIrq);
+								}
 								__dmb();
 							}
 							else
 							{
-								for (uint32_t i = 0; i < 16u; i++) picostation::g_lastCheatMask[i] = 0;
-								picostation::g_lastCheatMaskPos = 0;
-								picostation::g_settingLastCheats = true;
+								{
+									const uint32_t cheatIrq = picostation::lockFileCmd();
+									for (uint32_t i = 0; i < 16u; i++) picostation::g_lastCheatMask[i] = 0;
+									picostation::g_lastCheatMaskPos = 0;
+									picostation::g_settingLastCheats = true;
+									picostation::unlockFileCmd(cheatIrq);
+								}
 							}
 							break;
 
@@ -462,13 +484,13 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 				
 				case COMMAND_GET_COVER:
 				{
-					dispatchFileAction(FileListingStates::GET_COVER, true);
+					dispatchFileAction(FileListingStates::GET_COVER, true, command.custom_cmd.arg);
 					break;
 				}
 
 				case COMMAND_GET_CHEAT:
 				{
-					dispatchFileAction(FileListingStates::GET_CHEAT, true);
+					dispatchFileAction(FileListingStates::GET_CHEAT, true, command.custom_cmd.arg);
 					break;
 				}
 
@@ -476,19 +498,19 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 				{
 					if (command.custom_cmd.arg == PP_SUBCMD_SCAN_SD)
 					{
-						dispatchFileAction(FileListingStates::PP_SCAN_SD, true);
+						dispatchFileAction(FileListingStates::PP_SCAN_SD, true, command.custom_cmd.arg);
 					}
 					else if (command.custom_cmd.arg == PP_SUBCMD_MOUNT_SD)
 					{
-						dispatchFileAction(FileListingStates::PP_MOUNT_SD, true);
+						dispatchFileAction(FileListingStates::PP_MOUNT_SD, true, command.custom_cmd.arg);
 					}
 					else if (command.custom_cmd.arg == PP_SUBCMD_EXIT)
 					{
-						dispatchFileAction(FileListingStates::PP_EXIT, true);
+						dispatchFileAction(FileListingStates::PP_EXIT, true, command.custom_cmd.arg);
 					}
 					else if ((command.custom_cmd.arg & PP_SUBCMD_GET_ART_MASK) != 0)
 					{
-						dispatchFileAction(FileListingStates::PP_GET_ART, true);
+						dispatchFileAction(FileListingStates::PP_GET_ART, true, command.custom_cmd.arg);
 					}
 					else if ((command.custom_cmd.arg & PP_SUBCMD_SELECT_TRACK_MASK) != 0)
 					{
