@@ -9,6 +9,7 @@ extern volatile bool waitingForInt3;
 extern volatile bool waitingForInt4;
 extern volatile bool waitingForInt5;
 extern volatile bool cdromBusy;
+extern volatile bool cdromShellOpenSeen;
 
 extern bool cdromDataReady;
 

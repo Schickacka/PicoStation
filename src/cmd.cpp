@@ -476,6 +476,10 @@ void __time_critical_func(picostation::MechCommand::processLatchedCommand)()
 							}
 							break;
 
+						case EXTENDED_SD_REMOUNT:
+							dispatchFileAction(FileListingStates::SD_REMOUNT, true, command.custom_cmd.arg);
+							break;
+
 							default:
 							break;
 					}

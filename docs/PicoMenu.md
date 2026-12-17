@@ -14,7 +14,7 @@ O **PicoMenu** é o menu open-source embarcado dentro do firmware do PicoStation
 | **← / →** ou **L1 / R1** | Avança ou volta uma página inteira |
 | **`✕` (ou botão `Abrir`)** | Abre uma pasta ou abre o menu de **Opções** do arquivo `.cue` selecionado |
 | **`○` (ou botão `Voltar`)** | Volta para a pasta anterior |
-| **`□` (Quadrado)** | Abre o **PicoPlayer** *(disponível na pasta raiz)* |
+| **`□` (Quadrado)** | Abre o **PicoPlayer** *(disponível na pasta raiz com cartão SD inserido)* |
 | **`△` (Triângulo)** | Abre a tela de **Configurações** *(disponível na pasta raiz)* |
 | **`SELECT`** | Abre/fecha a tela de **Informações** e Créditos *(disponível na pasta raiz)* |
 | **`△` (em Informações)** | Abre a tela de **Informações do Sistema** (diagnóstico PS1 + telemetria RP2040) |
@@ -44,6 +44,7 @@ Ao selecionar um arquivo `.cue`, o menu de opções oferece:
 Acessível a partir da tela de Créditos, exibe em tempo real o diagnóstico completo do console e do firmware:
 - **PlayStation 1:** versão, data, modelo e **CRC32 da BIOS**, região e modo de vídeo (`NTSC 60Hz` / `PAL 50Hz`), revisão da **GPU (`GPUv0`/`GPUv2`)**, data/versão do **Mechacon (`HC05`)**, RAM e VRAM.
 - **PicoStation (RP2040):** versão do firmware, placa-mãe alvo (`PU-8`/`PU-18`), status de Overclock, região `SCEX`, clock real (MHz), uso de RAM e Flash, temperatura interna do chip (`ADC4`, em °C) e tipo/ocupação do cartão microSD (`FAT16`/`FAT32`/`exFAT`).
+- **Legibilidade por tema:** o título “INFORMAÇÕES DO SISTEMA” é desenhado em branco no tema `PSone` (claro) para contraste sobre a faixa de título, mantendo o corpo do texto nas cores do tema.
 
 ### Protetor de Tela Anti-Burn-in (DVD Bounce)
 Após o tempo configurado de inatividade no menu (padrão `60` segundos), o PicoMenu escurece a tela para preto puro (`RGB 0,0,0`) e anima o logotipo colorido do PlayStation quicando nas bordas. Qualquer botão do controle acorda o menu instantaneamente. O tempo pode ser ajustado ou desativado (`screensaver = 0`) no `config.ini` ou pelo **PicoManager**.
@@ -120,9 +121,11 @@ cp build/picostation-menu.bin ./picostation-menu.bin
 
 [← Firmware](PicoStation-Firmware.md) | [Índice da Wiki](README.md) | [Próximo: PicoPlayer & SoundScope →](PicoPlayer.md)
 
-## Tela de Configurações (`△`) & Save no Memory Card (`PicoMenu 2.5.1`)
+## Tela de Configurações (`△`) & Save no Memory Card (`PicoMenu 2.6`)
 
+- **Troca de cartão SD com o console ligado (tampa aberta + hot-swap):** é possível **abrir a tampa do console e trocar o cartão microSD com o PlayStation 1 ligado**, sem desligar o videogame. Ao abrir a tampa (`Pin::DOOR`), o firmware desmonta o cartão SD com segurança e o PicoMenu exibe o modal de tampa aberta; ao fechar, o SD é remontado automaticamente com retry progressivo e o menu aguarda o handshake sincronizado da nova listagem `"LST1"` antes de recarregar. Se o cartão for removido, o menu mostra a tela limpa `"Nenhum cartão SD."`, oculta e bloqueia o atalho `□ PicoPlayer` (o PicoPlayer também não abre sem SD, e seu navegador exibe o fallback em PT-BR com `"Nenhum cartão SD."` e instruções para inserir o cartão e fechar a tampa), atualiza a telemetria e desativa wallpaper até o cartão voltar.
 - **Interface em duas colunas (`config | valor`):** acessível diretamente pelo botão **`△`** na tela principal, com proteção contra saída acidental caso haja alterações não salvas e suporte integrado ao **Protetor de Tela** sobre a janela.
+- **Navegação padronizada:** alterne os valores com o direcional **`←/→`**, com setas indicadoras na cor do tema (sem setas quando há uma única opção disponível).
 - **Opções disponíveis:**
   - **Tema:** `PlayStation` (anéis azuis PU-20), `PSone` (cinza bloqueado PM-41 com grade de quadrados e cursor contrastado), `Midnight/OLED` e `Personalizado`;
   - **Tema PicoPlayer:** `PlayStation` ou `PSone`;
@@ -134,6 +137,8 @@ cp build/picostation-menu.bin ./picostation-menu.bin
   - **Confirmar/Voltar:** `Padrão Ocidental (X/O)` ↔ `Padrão Oriental (O/X)`;
   - **Padrões globais de execução:** `Overclock` *(ocultado automaticamente em firmwares Stock sem `_OC`)*, `Correção EDC` e `Correção Bootsector` (alterações feitas dentro do menu de um jogo específico valem apenas para aquele boot);
   - **Onde salvar:** `SD (config.ini)` *(padrão, boot instantâneo)* ou `Memory Card (Slot 1)`.
+- **Bloqueio de salvamento sem SD:** sem cartão SD, `Onde salvar` fica travado em `Memory Card (Slot 1)` (sem setas nem opção SD) e a gravação em `.ini` é recusada sem gravar, evitando o falso aviso de configurações salvas; sem Memory Card presente, é exibida a mensagem de erro correspondente.
 - **Saída limpa do PicoPlayer:** ao retornar de mídia ou vídeos do PicoPlayer, `PP_EXIT` limpa cache de setores e o carregador de diretórios valida páginas `"LST1"` contra duplicatas, evitando páginas repetidas ou falso estado de pasta vazia antes de montar títulos multi-trilha.
-- **Memory Card Virtual (`PICO-00001`) e Save físico (`BIPICO-00001`):** no boot, o PicoMenu envia `sendGameID("PICO-00001")` em menos de `2 ms` (deixando o canal montado em segundo plano em **PSXMemCard / SD2PSX / MemCard PRO / OWMC**). Quando **`Onde salvar`** está em **`SD (config.ini)`**, o boot pula leituras ao Memory Card para abrir instantaneamente; quando está em **`Memory Card (Slot 1)`** (ou quando o console é ligado **sem cartão SD**), o menu carrega e persiste tudo em um save PS1 válido de **1 bloco (`8 KB`, `PicoStation Config`)** com ícone 16×16 colorido e verificação CRC32.
+- **Memory Card Virtual (`PICO-00001`) e Save físico (`BIPICO-00001`):** no boot, o PicoMenu envia `sendGameID("PICO-00001")` em menos de `2 ms` (deixando o canal montado em segundo plano em **PSXMemCard / SD2PSX / MemCard PRO / OWMC**). Quando **`Onde salvar`** está em **`SD (config.ini)`**, o boot pula leituras ao Memory Card para abrir instantaneamente; quando está em **`Memory Card (Slot 1)`** (ou quando o console é ligado **sem cartão SD**), o menu carrega e persiste tudo em um save PS1 válido de **1 bloco (`8 KB`, `PicoStation Config`)** com ícone Raspberry 16×16 colorido, título completo `Configurações do PicoStation` e verificação CRC32.
 - **Gravação atômica em `SD:/config.ini` (`EXTENDED_SAVE_CFG`):** ao salvar no SD, o firmware Core 1 grava em `config.tmp`, executa `f_sync()`, verifica e renomeia atomicamente para `config.ini` (com `rev` e `crc32` compatíveis com o **PicoManager 2.5**).
+- **Correções visuais:** wallpaper com desenho opaco e flush da faixa direita de textura + neve sem rastros/acúmulo de flocos, além do título de **Informações do Sistema** legível em branco no tema `PSone`.

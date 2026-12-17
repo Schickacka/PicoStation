@@ -23,11 +23,17 @@ O RP2040 opera a `271.2 MHz` dividindo o trabalho de forma determinística entre
   - Quando o **PicoPlayer** está ativo, reutiliza os setores ociosos do cache (`~141 KB`) como arena determinística (zero fragmentação de heap) e decodifica **MP3 (`libhelix-mp3` em SRAM)** ou **WAV PCM** em tempo real.
   - Disponibiliza telemetria em tempo real ao **PicoMenu** (`EXTENDED_GET_SYSINFO`): versão do firmware, placa-mãe alvo, status de overclock, região SCEX, clock real do RP2040 (MHz), uso real de RAM e Flash, temperatura interna via sensor `ADC4` (°C) e sistema de arquivos/ocupação do cartão microSD (`FAT16`/`FAT32`/`exFAT`), além de persistência atômica de `SD:/config.ini` via `EXTENDED_SAVE_CFG` (`config.tmp` → `f_sync` → `f_rename`).
 
+### Tampa aberta, hot-swap de SD e retry no cold boot
+
+- **Troca de cartão SD com o console ligado:** é possível **abrir a tampa do console e trocar o cartão microSD com o PlayStation 1 ligado**, sem desligar o videogame. Ao detectar a tampa aberta (`Pin::DOOR`), o firmware executa o comando estendido `EXTENDED_SD_REMOUNT`, que encerra com segurança o FatFS/SPI e desmonta o cartão microSD antes da troca (interrompendo também músicas/vídeos do PicoPlayer).
+- **Remontagem automática sincronizada ao fechar:** ao fechar a tampa, o RP2040 remonta o cartão SD (até 5 tentativas de `f_mount` com pausas progressivas de 50/80/100/120 ms e `sd_deinit()` entre falhas), recarrega a listagem raiz e só então publica o setor `"LST1"` (`MenuDataKind::LISTING`) para o PicoMenu confirmar a remontagem real — sem espera cega. Se o cartão não estiver presente, o menu exibe a tela limpa `"Nenhum cartão SD."`, oculta e bloqueia o atalho `□ PicoPlayer` e mantém o salvamento em Memory Card.
+- **Inicialização SPI robusta no hot-plug e no cold boot:** `sd_init()` inicializa o barramento em **SPI Mode 0** (`CPOL=0`/`CPHA=0`, alinhado ao padrão SD e ao `boot3`), estabiliza por 2 ms após sair de `sd_deinit()`, configura pulls coerentes (`CS`/`MOSI`/`MISO` em pull-up e `SCK` em pull-down), envia 32 bytes de clock inicial (256 ciclos) com `CS` alto antes do `CMD0` e repete `CMD0` até 8 vezes mantendo os pinos SPI ativos (sem `sd_deinit()` entre tentativas), com 16 bytes dummy e 10 ms entre falhas; no `CMD0`, a espera por MISO pronto é limitada a 64 bytes para não travar após o hot-plug. `acmd41_loop()` e `cmd1_loop()` rejeitam retornos negativos do barramento. `sd_deinit()` mantém os 4 pinos em entrada com pulls coerentes com o Mode 0. `DirectoryListing::init()` e `remount()` tentam `f_mount(&s_fatFS, "", 1)` até 5 vezes com as mesmas pausas progressivas (0 ms extras quando monta na 1ª tentativa); só reportam `SD_MOUNT_FAIL` após esgotar todas as tentativas, mantendo `sd_present = false`.
+
 ---
 
 ## Como escolher entre as 16 variantes `.uf2`
 
-Cada release disponibiliza um arquivo compactado (`PicoStation_Release_2.6_Firmwares.zip`) contendo os **16 arquivos `.uf2`**, organizados em duas pastas (`PU8/` e `PU18/`), além do bootloader SD opcional `bootloaderpicostation.uf2` (licença `0BSD`):
+Cada release disponibiliza um arquivo compactado (`PicoStation_Release_2.7_Firmwares.zip`) contendo os **16 arquivos `.uf2`**, organizados em duas pastas (`PU8/` e `PU18/`), além do bootloader SD opcional `bootloaderpicostation.uf2` (licença `0BSD`):
 
 | Parâmetro | Opções | Explicação |
 |---|---|---|
@@ -35,7 +41,7 @@ Cada release disponibiliza um arquivo compactado (`PicoStation_Release_2.6_Firmw
 | **Overclock do Mechacon** | *(padrão)* / `_OC` | Use `_OC` **somente** se você tiver feito a modificação de clock do Mechacon ligada ao `GPIO 3`. Se não instalou esse fio, use a versão **sem `_OC`**. |
 | **Região (`SCEX`)** | `SCEA`, `SCEE`, `SCEI`, `Generic` | Deve corresponder à **região da BIOS do seu console**:<br>• `SCEA` = NTSC-U (América)<br>• `SCEE` = PAL (Europa)<br>• `SCEI` = NTSC-J (Japão)<br>• `Generic` = envia todas as regiões (ideal se não souber qual BIOS está instalada). |
 
-> **Licenças regionais, `SCEx` e estabilidade USB:** a partir da **Release 2.4**, todos os `.uf2` são compilados com `PICO_FLASH_SPI_CLKDIV=4` no `boot2` para inicializar de forma estável mesmo gravados direto via USB em `PU-8` e `PU-18`. A **Release 2.6** também força `SCEx` em modo *open-drain* na `PU-18` e *push-pull* na `PU-8`, além de abortar o *reset* de forma segura caso o Core 1 esteja ocupado no FatFS durante o *quiesce*. As variantes `SCEA` e `SCEE` embutem as telas de licença regionais autênticas (`LICENSEA.DAT` / `LICENSEE.DAT`), enquanto `SCEI` e `Generic` utilizam `LICENSEJ.DAT` por compatibilidade com BIOS japonesas.
+> **Licenças regionais, `SCEx` e estabilidade USB:** a partir da **Release 2.4**, todos os `.uf2` são compilados com `PICO_FLASH_SPI_CLKDIV=4` no `boot2` para inicializar de forma estável mesmo gravados direto via USB em `PU-8` e `PU-18`. A **Release 2.6** também força `SCEx` em modo *open-drain* na `PU-18` e *push-pull* na `PU-8`, além de abortar o *reset* de forma segura caso o Core 1 esteja ocupado no FatFS durante o *quiesce*. A **Release 2.7** acrescenta retry de `f_mount` no cold boot e desmontagem/remontagem segura do SD ao abrir e fechar a tampa (`EXTENDED_SD_REMOUNT`). As variantes `SCEA` e `SCEE` embutem as telas de licença regionais autênticas (`LICENSEA.DAT` / `LICENSEE.DAT`), enquanto `SCEI` e `Generic` utilizam `LICENSEJ.DAT` por compatibilidade com BIOS japonesas.
 
 ---
 
@@ -77,7 +83,7 @@ Cada release disponibiliza um arquivo compactado (`PicoStation_Release_2.6_Firmw
 - [Raspberry Pi Pico SDK 2.1.1](https://github.com/raspberrypi/pico-sdk)
 
 ### Compilação da matriz completa (16 `.uf2`)
-Configure o CMake para cada combinação de `PICOSTATION_MAINBOARD` (`PU8`/`PU18`), `PICOSTATION_OVERCLOCK` (`OFF`/`ON`), `PICOSTATION_SCEX_REGION` (`0`..`3`) e `PICOSTATION_MENU_BIN` (`picostation-menu-scea.bin`, `picostation-menu-scee.bin`, `picostation-menu.bin`), ou execute `./tools/build_release_matrix.sh Release_2.6` para gerar os 16 `.uf2` em `releases/Release_2.6/PU8/` e `releases/Release_2.6/PU18/`.
+Configure o CMake para cada combinação de `PICOSTATION_MAINBOARD` (`PU8`/`PU18`), `PICOSTATION_OVERCLOCK` (`OFF`/`ON`), `PICOSTATION_SCEX_REGION` (`0`..`3`) e `PICOSTATION_MENU_BIN` (`picostation-menu-scea.bin`, `picostation-menu-scee.bin`, `picostation-menu.bin`), ou execute `./tools/build_release_matrix.sh Release_2.7` para gerar os 16 `.uf2` em `releases/Release_2.7/PU8/` e `releases/Release_2.7/PU18/`.
 
 ---
 

@@ -13,30 +13,87 @@ uint32_t mc_crc32(const uint8_t *data, size_t len) {
     return ~crc;
 }
 
+/* 16x16 4bpp Raspberry icon for OWMC / MemCard PRO (unique shared build:
+ * PS1 menu + host tests). Palette index 0 is the transparent background. */
 void mc_build_icon(uint8_t *clut_out, uint8_t *bitmap_out) {
-    uint16_t clut[16] = {0x0000, 0x7C00, 0x7FFF, 0x001F, 0x03FF, 0x7FFF, 0x4210, 0x2108,
-                         0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000};
-    memcpy(clut_out, clut, 32);
+    /* PS1 15-bit BGR555 (0BBBBBGGGGGRRRRR); index 0 transparent. */
+    static const uint16_t clut[16] = {
+        0x0000, /* 0 transparent */
+        0x0C28, /* 1 dark maroon outline */
+        0x1452, /* 2 deep red seams */
+        0x18BC, /* 3 main red body */
+        0x41FF, /* 4 pink highlight */
+        0x1541, /* 5 dark green leaf outline */
+        0x2264, /* 6 mid green leaf */
+        0x374A, /* 7 bright green leaf */
+        0x6B3F, /* 8 pale pink shine */
+        0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000
+    };
+    static const uint8_t pixels[16][16] = {
+        {0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0},
+        {0, 0, 0, 0, 5, 6, 5, 0, 0, 5, 6, 5, 0, 0, 0, 0},
+        {0, 0, 0, 5, 6, 7, 6, 5, 5, 6, 7, 6, 5, 0, 0, 0},
+        {0, 0, 0, 5, 6, 7, 7, 7, 7, 7, 7, 6, 5, 0, 0, 0},
+        {0, 0, 0, 0, 5, 5, 7, 7, 7, 7, 5, 5, 0, 0, 0, 0},
+        {0, 0, 0, 0, 0, 1, 3, 3, 3, 3, 1, 0, 0, 0, 0, 0},
+        {0, 0, 0, 1, 1, 3, 8, 3, 4, 4, 3, 1, 1, 0, 0, 0},
+        {0, 0, 1, 3, 8, 3, 3, 3, 3, 3, 3, 4, 3, 1, 0, 0},
+        {0, 0, 1, 3, 3, 3, 2, 2, 3, 3, 3, 3, 3, 1, 0, 0},
+        {0, 1, 3, 4, 3, 3, 2, 3, 3, 2, 3, 3, 4, 3, 1, 0},
+        {0, 1, 3, 3, 3, 2, 2, 3, 3, 2, 2, 3, 3, 3, 1, 0},
+        {0, 0, 1, 3, 3, 3, 2, 3, 3, 2, 3, 3, 3, 1, 0, 0},
+        {0, 0, 1, 3, 3, 3, 2, 2, 3, 3, 3, 3, 3, 1, 0, 0},
+        {0, 0, 0, 1, 3, 3, 2, 3, 3, 2, 3, 3, 1, 0, 0, 0},
+        {0, 0, 0, 0, 1, 1, 3, 3, 3, 3, 1, 1, 0, 0, 0, 0},
+        {0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0}
+    };
+    memcpy(clut_out, clut, sizeof(clut));
     memset(bitmap_out, 0, 128);
     for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
-        uint8_t c;
-        if (x < 2 || y < 2 || x >= 14 || y >= 14) c = 2;
-        else if (x >= 5 && x < 11 && y >= 5 && y < 11) c = 3;
-        else c = 1;
+        uint8_t c = (uint8_t)(pixels[y][x] & 0x0Fu);
         uint8_t *px = bitmap_out + (y * 16 + x) / 2;
-        if (x & 1) *px = (uint8_t)((*px & 0x0Fu) | (c << 4)); else *px = (uint8_t)((*px & 0xF0u) | c);
+        if (x & 1) *px = (uint8_t)((*px & 0x0Fu) | (uint8_t)(c << 4));
+        else       *px = (uint8_t)((*px & 0xF0u) | c);
     }
+}
+
+/* Full-width Shift-JIS title (2 bytes per glyph, PS1 native range
+ * 0x8140..0x84BF), split into two BIOS lines because the PS1 BIOS breaks
+ * lines only when strlen(title) >= 0x20 and shows 16 glyphs per line.
+ * Accented Portuguese glyphs (c-cedilla, o-tilde) are not in the BIOS
+ * 0x8140..0x84BF full-width range, so ASCII letters are used:
+ *   line 1 (0x04..0x23, 16 glyphs = 32 bytes): "Configuracoes do"
+ *          (13 letters + 1 full-width space 0x81 0x40 + "do")
+ *   line 2 (0x24..0x3B, 12 glyphs = 24 bytes): " PicoStation" (the leading
+ *          full-width space keeps a visible gap because the BIOS renders
+ *          line 1 and line 2 consecutively on the same label row)
+ * Total: 56 bytes, zero-padded to the 64-byte title field (0x04..0x43). */
+static const uint8_t kSaveTitleSjis[] = {
+    /* Line 1: C o n f i g u r a c o e s <full-width space> d o */
+    0x82,0x62, 0x82,0x8F, 0x82,0x8E, 0x82,0x86, 0x82,0x89, 0x82,0x87, 0x82,0x95,
+    0x82,0x92, 0x82,0x81, 0x82,0x83, 0x82,0x8F, 0x82,0x85, 0x82,0x93,
+    0x81,0x40, 0x82,0x84, 0x82,0x8F,
+    /* Line 2: <full-width space> P i c o S t a t i o n */
+    0x81,0x40, 0x82,0x6F, 0x82,0x89, 0x82,0x83, 0x82,0x8F, 0x82,0x72, 0x82,0x94, 0x82,0x81,
+    0x82,0x94, 0x82,0x89, 0x82,0x8F, 0x82,0x8E
+};
+_Static_assert(sizeof(kSaveTitleSjis) == 56u, "2-line full-width Shift-JIS title must be 56 bytes");
+
+/* Builds frames 0..2 (384 bytes): SC header, Shift-JIS title (64 bytes,
+ * zero-padded), icon CLUT+bitmap, config payload. Shared by SD card image
+ * builder and PS1 slot-1 writer so the two paths cannot diverge. */
+void mc_build_save_head(uint8_t *head /*384*/, const PicoCfgPayload *payload) {
+    memset(head, 0, 3u * MC_FRAME_SIZE);
+    head[0] = 'S'; head[1] = 'C'; head[2] = 0x11; head[3] = 0x01;
+    memcpy(head + 0x04, kSaveTitleSjis, sizeof(kSaveTitleSjis));
+    /* head + 0x04..0x43 is the 64-byte title field; rest remains zero. */
+    mc_build_icon(head + 0x60, head + 0x80);
+    memcpy(head + PICO_CFG_PAYLOAD_OFF, payload, sizeof(PicoCfgPayload));
 }
 
 void mc_build_save_block(uint8_t *s_save /*8192*/, const PicoCfgPayload *payload) {
     memset(s_save, 0xFF, MC_BLOCK_SIZE);
-    s_save[0] = 'S'; s_save[1] = 'C'; s_save[2] = 0x11; s_save[3] = 0x01;
-    { const char *title = MC_SAVE_TITLE; size_t tl = strlen(title); if (tl > 32) tl = 32;
-      memset(s_save + 0x04, 0, 32); memcpy(s_save + 0x04, title, tl); }
-    memset(s_save + 0x44, 0, 0x1C);
-    mc_build_icon(s_save + 0x60, s_save + 0x80);
-    memset(s_save + PICO_CFG_PAYLOAD_OFF, 0, sizeof(PicoCfgPayload));
-    memcpy(s_save + PICO_CFG_PAYLOAD_OFF, payload, sizeof(PicoCfgPayload));
+    mc_build_save_head(s_save, payload);
 }
 
 int mc_dir_find(const uint8_t *block0, const char *name) {

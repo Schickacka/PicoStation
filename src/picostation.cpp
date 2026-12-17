@@ -381,6 +381,7 @@ void picostation::initHW()
     gpio_set_input_hysteresis_enabled(Pin::SQCK, true);
     gpio_set_input_hysteresis_enabled(Pin::RESET, true);
     gpio_set_input_hysteresis_enabled(Pin::CMD_CK, true);
+    gpio_set_input_hysteresis_enabled(Pin::DOOR, true);
     
     if (Pin::EXP_I2C0_SDA != Pin::NOT_USED && Pin::EXP_I2C0_SCL != Pin::NOT_USED)
     {
@@ -614,6 +615,7 @@ void picostation::reset(const uint8_t resetMode)
         }
 
         s_dataLocation = picostation::DiscImage::DataLocation::RAM;
+        m_i2s.m_ppVideoMounted = false;
         m_i2s.menu_active = true;
         m_i2s.s_doorPending = false;
         {

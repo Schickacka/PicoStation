@@ -26,6 +26,8 @@ typedef struct {
     const char *cheatNotFound;
     const char *cheatHelpFmt;    // "%c Play %c %s \x96 ON/OFF\n\x97/\x98 ON/OFF all"
     const char *lidOpened;
+    const char *lidSwapHint;
+    const char *lidReloading;
     const char *mountFmt;        // "%s\nMount %s.cue\n"
     const char *updateToc;
     const char *checkCd;

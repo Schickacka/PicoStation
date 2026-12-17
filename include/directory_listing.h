@@ -8,6 +8,8 @@ class DirectoryListing {
   public:
     
 	static void init();
+	static void unmount();
+	static bool remount();
 	static void gotoRoot();
     static bool gotoDirectory(const uint32_t index);
     static bool getPath(const uint32_t index, char* filePath);

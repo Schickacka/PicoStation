@@ -189,7 +189,9 @@ bool pmSettingsSave(void) {
     }
 
     /* PM_SAVE_SD */
+    pmSysInfoRefreshLive();
     if (!pmSysInfoIsSdPresent()) {
+        g_cfg.saveTarget = PM_SAVE_MC;
         s_lastSaveStatus = "Sem cart\xe3""o SD!";
         g_cfg.rev = oldRev;
         return false;
@@ -218,6 +220,48 @@ static void pmSettingsCopyCustomColors(RgbColor dst[5], const MenuConfig *src) {
     dst[0] = src->bg; dst[1] = src->frame; dst[2] = src->filelist; dst[3] = src->text; dst[4] = src->cursor;
 }
 
+/* Format an option value with directional indicators matching the clamp input:
+ *   count <= 1     -> "Value"          (no arrows)
+ *   idx == 0       -> "Value \x89"     (right arrow only)
+ *   idx == count-1 -> "\x88 Value"     (left arrow only)
+ *   middle         -> "\x88 Value \x89" */
+static const char *pmSettingsFormatValue(char *out, size_t outSize,
+                                         int idx, int count, const char *value) {
+    if (count <= 1) {
+        snprintf(out, outSize, "%s", value);
+    } else if (idx <= 0) {
+        snprintf(out, outSize, "%s \x89", value);
+    } else if (idx >= count - 1) {
+        snprintf(out, outSize, "\x88 %s", value);
+    } else {
+        snprintf(out, outSize, "\x88 %s \x89", value);
+    }
+    return out;
+}
+
+/* Advance an option index using only LEFT/RIGHT, clamping at the ends (no wrap,
+ * no change). The confirm button does not alter option values; it is reserved
+ * for Salvar/Voltar and modal confirmation. Returns true only on change. */
+static bool pmSettingsStepIndex(int *idx, int count,
+                                bool leftPressed, bool rightPressed) {
+    if (count <= 1) return false;
+    int cur = *idx;
+    if (cur < 0) cur = 0;
+    if (cur >= count) cur = count - 1;
+    int next = cur;
+    if (leftPressed) {
+        if (cur > 0) next = cur - 1;
+    } else if (rightPressed) {
+        if (cur < count - 1) next = cur + 1;
+    }
+    if (next == cur) {
+        *idx = cur;
+        return false;
+    }
+    *idx = next;
+    return true;
+}
+
 bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
                               uint16_t buttons, uint16_t prevButtons,
                               void (*sfxClick)(void), void (*sfxSlide)(void)) {
@@ -241,8 +285,14 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
         s_confirmExit = false;
         s_confirmSel = 0;
         s_ignoreBackUntilRelease = false;
+        pmSysInfoRefreshLive();
         if (!pmSysInfoIsSdPresent()) {
             g_cfg.saveTarget = PM_SAVE_MC;
+            g_cfg.wallpaperAvailable = false;
+            g_cfg.hasWallpaperTex = false;
+            s_wallProbed = false;
+        } else {
+            s_wallProbed = false;
         }
         s_snap = g_cfg;
         s_snap.cursor = pmSettingsBaseCursor();
@@ -303,14 +353,16 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
 
     int boxX = 10, boxY = 8;
     pmDrawBox(chain, boxX, boxY, SETTINGS_W, SETTINGS_H, true, g_cfg.filelist, false);
-    pmPrintString(chain, font, boxX + 6, boxY + 4, "Configura\xe7\xf5""es / Settings", boxX + SETTINGS_W - 4);
+    pmPrintString(chain, font, boxX + 6, boxY + 4, "Configura\xe7\xf5""es", boxX + SETTINGS_W - 4);
 
     if (s_ignoreBackUntilRelease) {
         if ((buttons & g_cfg.backMask) == 0u) {
             s_ignoreBackUntilRelease = false;
         }
     }
-    bool openPressed = (pressed & g_cfg.openMask) != 0;
+    bool openPressed  = (pressed & g_cfg.openMask) != 0;
+    bool leftPressed  = (pressed & BUTTON_MASK_LEFT) != 0;
+    bool rightPressed = (pressed & BUTTON_MASK_RIGHT) != 0;
     bool backPressed = !s_ignoreBackUntilRelease &&
                        ((g_cfg.backMask & buttons) == 0u) && ((g_cfg.backMask & prevButtons) != 0u);
 
@@ -357,66 +409,101 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
                 init = false;
                 return false;
             }
-        } else if (openPressed || (pressed & BUTTON_MASK_RIGHT) || (pressed & BUTTON_MASK_LEFT)) {
-            int dir = (pressed & BUTTON_MASK_LEFT) ? -1 : 1;
+        } else if (openPressed || leftPressed || rightPressed) {
             bool changed = false;
             if (sel == idxTheme) {
-                if (g_cfg.theme == PM_THEME_CUSTOM) pmSettingsCopyCustomColors(s_customPal, &g_cfg);
-                int t = (int)g_cfg.theme + dir; if (t < 0) t = 3; if (t > 3) t = 0;
-                if (t == PM_THEME_CUSTOM) {
-                    g_cfg.bg = s_customPal[0]; g_cfg.frame = s_customPal[1];
-                    g_cfg.filelist = s_customPal[2]; g_cfg.text = s_customPal[3]; g_cfg.cursor = s_customPal[4];
-                    pmRgbToHsv(&g_cfg.cursor, &g_cfg.cursorHsv);
-                    g_cfg.cursorVMax = g_cfg.cursorHsv.v; g_cfg.cursorDir = -1;
+                int next = (int)(g_cfg.theme & 3u);
+                if (pmSettingsStepIndex(&next, 4, leftPressed, rightPressed)) {
+                    if (g_cfg.theme == PM_THEME_CUSTOM) pmSettingsCopyCustomColors(s_customPal, &g_cfg);
+                    if (next == PM_THEME_CUSTOM) {
+                        g_cfg.bg = s_customPal[0]; g_cfg.frame = s_customPal[1];
+                        g_cfg.filelist = s_customPal[2]; g_cfg.text = s_customPal[3]; g_cfg.cursor = s_customPal[4];
+                        pmRgbToHsv(&g_cfg.cursor, &g_cfg.cursorHsv);
+                        g_cfg.cursorVMax = g_cfg.cursorHsv.v; g_cfg.cursorDir = -1;
+                    }
+                    pmApplyTheme((uint8_t)next);
+                    changed = true;
                 }
-                pmApplyTheme((uint8_t)t);
-                changed = true;
             } else if (sel == idxPpSkin) {
-                g_cfg.ppSkin = g_cfg.ppSkin ? 0u : 1u;
-                changed = true;
-            } else if (sel == idxSnow) {
-                g_cfg.snow = !g_cfg.snow;
-                changed = true;
-            } else if (sel == idxStyle) {
-                g_cfg.style = g_cfg.style ? 0u : 1u;
-                changed = true;
-            } else if (wallpaperOpt && sel == idxWall) {
-                g_cfg.wallpaper = !g_cfg.wallpaper;
-                if (g_cfg.wallpaper && !g_cfg.hasWallpaperTex) {
-                    waitForDMADone();
-                    waitForGP0Ready();
-                    pmWallpaperLoad();
+                int next = g_cfg.ppSkin ? 1 : 0;
+                if (pmSettingsStepIndex(&next, 2, leftPressed, rightPressed)) {
+                    g_cfg.ppSkin = (uint8_t)next;
+                    changed = true;
                 }
-                changed = true;
+            } else if (sel == idxSnow) {
+                int next = g_cfg.snow ? 1 : 0;
+                if (pmSettingsStepIndex(&next, 2, leftPressed, rightPressed)) {
+                    g_cfg.snow = (next != 0);
+                    changed = true;
+                }
+            } else if (sel == idxStyle) {
+                int next = g_cfg.style ? 1 : 0;
+                if (pmSettingsStepIndex(&next, 2, leftPressed, rightPressed)) {
+                    g_cfg.style = (uint8_t)next;
+                    changed = true;
+                }
+            } else if (wallpaperOpt && sel == idxWall) {
+                int next = g_cfg.wallpaper ? 1 : 0;
+                if (pmSettingsStepIndex(&next, 2, leftPressed, rightPressed)) {
+                    bool nv = (next != 0);
+                    g_cfg.wallpaper = nv;
+                    if (nv && !g_cfg.hasWallpaperTex) {
+                        waitForDMADone();
+                        waitForGP0Ready();
+                        pmWallpaperLoad();
+                    }
+                    changed = true;
+                }
             } else if (sel == idxSs) {
-                uint8_t i = pmScreensaverToIndex(g_cfg.screensaverSec);
-                i = (uint8_t)((i + dir + 5) % 5);
-                pmScreensaverFromIndex(i, &g_cfg.screensaverSec);
-                changed = true;
+                int next = (int)pmScreensaverToIndex(g_cfg.screensaverSec);
+                if (pmSettingsStepIndex(&next, 5, leftPressed, rightPressed)) {
+                    pmScreensaverFromIndex((uint8_t)next, &g_cfg.screensaverSec);
+                    changed = true;
+                }
             } else if (sel == idxAs) {
-                uint8_t i = pmAutostartToIndex(g_cfg.autostartSec);
-                i = (uint8_t)((i + dir + 4) % 4);
-                pmAutostartFromIndex(i, &g_cfg.autostartSec);
-                changed = true;
+                int next = (int)pmAutostartToIndex(g_cfg.autostartSec);
+                if (pmSettingsStepIndex(&next, 4, leftPressed, rightPressed)) {
+                    pmAutostartFromIndex((uint8_t)next, &g_cfg.autostartSec);
+                    changed = true;
+                }
             } else if (sel == idxBtn) {
-                bool confirmX = (g_cfg.openMask & BUTTON_MASK_X) != 0;
-                if (confirmX) { g_cfg.openMask = BUTTON_MASK_CIRCLE; g_cfg.backMask = BUTTON_MASK_X; g_cfg.openGlyph = 0x94; g_cfg.backGlyph = 0x91; }
-                else          { g_cfg.openMask = BUTTON_MASK_X;      g_cfg.backMask = BUTTON_MASK_CIRCLE; g_cfg.openGlyph = 0x91; g_cfg.backGlyph = 0x94; }
-                s_ignoreBackUntilRelease = true;
-                changed = true;
+                int next = ((g_cfg.openMask & BUTTON_MASK_X) != 0) ? 0 : 1;
+                if (pmSettingsStepIndex(&next, 2, leftPressed, rightPressed)) {
+                    if (next == 0) {
+                        g_cfg.openMask = BUTTON_MASK_X;      g_cfg.backMask = BUTTON_MASK_CIRCLE;
+                        g_cfg.openGlyph = 0x91; g_cfg.backGlyph = 0x94;
+                    } else {
+                        g_cfg.openMask = BUTTON_MASK_CIRCLE; g_cfg.backMask = BUTTON_MASK_X;
+                        g_cfg.openGlyph = 0x94; g_cfg.backGlyph = 0x91;
+                    }
+                    s_ignoreBackUntilRelease = true;
+                    changed = true;
+                }
             } else if (showOc && sel == idxOc) {
-                g_cfg.optOverclock = !g_cfg.optOverclock;
-                changed = true;
+                int next = g_cfg.optOverclock ? 1 : 0;
+                if (pmSettingsStepIndex(&next, 2, leftPressed, rightPressed)) {
+                    g_cfg.optOverclock = (next != 0);
+                    changed = true;
+                }
             } else if (sel == idxEdc) {
-                g_cfg.optEdc = !g_cfg.optEdc;
-                changed = true;
+                int next = g_cfg.optEdc ? 1 : 0;
+                if (pmSettingsStepIndex(&next, 2, leftPressed, rightPressed)) {
+                    g_cfg.optEdc = (next != 0);
+                    changed = true;
+                }
             } else if (sel == idxBs) {
-                g_cfg.optBootsector = !g_cfg.optBootsector;
-                changed = true;
+                int next = g_cfg.optBootsector ? 1 : 0;
+                if (pmSettingsStepIndex(&next, 2, leftPressed, rightPressed)) {
+                    g_cfg.optBootsector = (next != 0);
+                    changed = true;
+                }
             } else if (sel == idxSaveTarget) {
                 if (pmSysInfoIsSdPresent()) {
-                    g_cfg.saveTarget = (g_cfg.saveTarget == PM_SAVE_MC) ? PM_SAVE_SD : PM_SAVE_MC;
-                    changed = true;
+                    int next = (g_cfg.saveTarget == PM_SAVE_MC) ? 1 : 0;
+                    if (pmSettingsStepIndex(&next, 2, leftPressed, rightPressed)) {
+                        g_cfg.saveTarget = (next != 0) ? PM_SAVE_MC : PM_SAVE_SD;
+                        changed = true;
+                    }
                 }
             } else if (sel == idxSave && openPressed) {
                 if (sfxSlide) sfxSlide();
@@ -446,28 +533,48 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
     int y = boxY + ((rowCount >= 13) ? 17 : 20);
     int colDivX = boxX + 144;
     int tableTopY = y - 1;
+    /* Column width check (pmMeasureString):
+     * left  boxX+8..colDivX-4 = 18..150: widest label "Correção Bootsector" = 110 px
+     * right colDivX+6..boxX+SETTINGS_W-4 = 160..306: widest value
+     *       "Padrão Ocidental (X/O) \x89" = 128 px -> fits with 18 px margin. */
     bool confirmX = (g_cfg.openMask & BUTTON_MASK_X) != 0;
-    const char *btn = confirmX ? "Padr\xe3""o Ocidental (X/O)" : "Padr\xe3""o Oriental (O/X)";
-    const char *styleStr = g_cfg.style ? "Apenas Lista" : "Lista + Capa";
+    bool sdPresent = pmSysInfoIsSdPresent();
+    int themeIdx   = (int)(g_cfg.theme & 3u);
+    int ppSkinIdx  = g_cfg.ppSkin ? 1 : 0;
+    int snowIdx    = g_cfg.snow ? 1 : 0;
+    int styleIdx   = g_cfg.style ? 1 : 0;
+    int wallIdx    = g_cfg.wallpaper ? 1 : 0;
+    int ssIdx      = (int)pmScreensaverToIndex(g_cfg.screensaverSec);
+    int asIdx      = (int)pmAutostartToIndex(g_cfg.autostartSec);
+    int btnIdx     = confirmX ? 0 : 1;
+    int ocIdx      = g_cfg.optOverclock ? 1 : 0;
+    int edcIdx     = g_cfg.optEdc ? 1 : 0;
+    int bsIdx      = g_cfg.optBootsector ? 1 : 0;
+    int saveIdx    = sdPresent ? ((g_cfg.saveTarget == PM_SAVE_MC) ? 1 : 0) : 1;
+    int saveCount  = sdPresent ? 2 : 1;
+    char rowVal[80];
 
-    #define ROW(idx, label, val) do { \
+    #define ROW(idx, label, valIdx, valCount, valStr) do { \
         if (idx == sel) pmDrawSolidRect(chain, boxX+4, y-1, SETTINGS_W-8, rowStep-1, g_cfg.cursor); \
         pmPrintString(chain, font, boxX+8, y, label, colDivX-4); \
-        pmPrintString(chain, font, colDivX+6, y, val, boxX+SETTINGS_W-4); \
+        pmPrintString(chain, font, colDivX+6, y, \
+                      pmSettingsFormatValue(rowVal, sizeof(rowVal), valIdx, valCount, valStr), \
+                      boxX+SETTINGS_W-4); \
         y += rowStep; } while(0)
 
-    ROW(idxTheme, "Tema", kThemeNames[g_cfg.theme & 3]);
-    ROW(idxPpSkin, "Tema PicoPlayer", kPpSkinNames[g_cfg.ppSkin ? 1 : 0]);
-    ROW(idxSnow, "Fazer nevar", g_cfg.snow ? "Sim" : "N\xe3""o");
-    ROW(idxStyle, "Estilo da lista", styleStr);
-    if (wallpaperOpt) { ROW(idxWall, "Wallpaper", g_cfg.wallpaper ? "ON" : "OFF"); }
-    ROW(idxSs, "Protetor de Tela", kSsNames[pmScreensaverToIndex(g_cfg.screensaverSec)]);
-    ROW(idxAs, "Autoin\xed""cio", kAsNames[pmAutostartToIndex(g_cfg.autostartSec)]);
-    ROW(idxBtn, "Confirmar/Voltar", btn);
-    if (showOc) { ROW(idxOc, "Overclock", g_cfg.optOverclock ? "ON" : "OFF"); }
-    ROW(idxEdc, "Corre\xe7\xe3""o EDC", g_cfg.optEdc ? "ON" : "OFF");
-    ROW(idxBs, "Corre\xe7\xe3""o Bootsector", g_cfg.optBootsector ? "ON" : "OFF");
-    ROW(idxSaveTarget, "Onde salvar", kSaveNames[g_cfg.saveTarget == PM_SAVE_MC ? 1 : 0]);
+    ROW(idxTheme, "Tema", themeIdx, 4, kThemeNames[themeIdx]);
+    ROW(idxPpSkin, "Tema PicoPlayer", ppSkinIdx, 2, kPpSkinNames[ppSkinIdx]);
+    ROW(idxSnow, "Fazer nevar", snowIdx, 2, snowIdx ? "Sim" : "N\xe3""o");
+    ROW(idxStyle, "Estilo da lista", styleIdx, 2, g_cfg.style ? "Apenas Lista" : "Lista + Capa");
+    if (wallpaperOpt) { ROW(idxWall, "Wallpaper", wallIdx, 2, wallIdx ? "ON" : "OFF"); }
+    ROW(idxSs, "Protetor de Tela", ssIdx, 5, kSsNames[ssIdx]);
+    ROW(idxAs, "Autoin\xed""cio", asIdx, 4, kAsNames[asIdx]);
+    ROW(idxBtn, "Confirmar/Voltar", btnIdx, 2,
+        confirmX ? "Padr\xe3""o Ocidental (X/O)" : "Padr\xe3""o Oriental (O/X)");
+    if (showOc) { ROW(idxOc, "Overclock", ocIdx, 2, ocIdx ? "ON" : "OFF"); }
+    ROW(idxEdc, "Corre\xe7\xe3""o EDC", edcIdx, 2, edcIdx ? "ON" : "OFF");
+    ROW(idxBs, "Corre\xe7\xe3""o Bootsector", bsIdx, 2, bsIdx ? "ON" : "OFF");
+    ROW(idxSaveTarget, "Onde salvar", saveIdx, saveCount, kSaveNames[saveIdx]);
     pmDrawSolidRect(chain, colDivX, tableTopY, 1, (y - 1) - tableTopY, g_cfg.frame);
     pmDrawSolidRect(chain, boxX + 6, y + 1, SETTINGS_W - 12, 1, g_cfg.frame);
     y += 4;

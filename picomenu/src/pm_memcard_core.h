@@ -8,6 +8,7 @@
 
 uint8_t mc_frame_checksum(uint8_t msb, uint8_t lsb, const uint8_t *data, uint32_t len);
 void mc_build_icon(uint8_t *clut_out, uint8_t *bitmap_out);
+void mc_build_save_head(uint8_t *head /*384: frames 0..2*/, const PicoCfgPayload *payload);
 void mc_build_save_block(uint8_t *blk /*8192*/, const PicoCfgPayload *payload);
 uint32_t mc_crc32(const uint8_t *data, size_t len);
 

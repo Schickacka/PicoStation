@@ -112,6 +112,17 @@ void picoplayer_prepare_screensaver(void);
 void picoplayer_begin_exit(void);
 void picoplayer_finish_exit(void);
 
+/* True when the player requested exit because the CD lid was opened. Cleared
+ * on every entry into the player. */
+bool picoplayer_exited_by_lid(void);
+
+/* Non-blocking CD lid poll for PicoPlayer (music / video / screensaver). */
+bool ppCheckLidOpen(void);
+
+/* Abort the player without touching the mounted SD card / game image when
+ * the lid is opened (the RP2040 lid state machine already cleaned up). */
+void picoplayer_abort_for_lid(void);
+
 /*
  * Stops playback, mutes CD-DA/I2S capture and restores 320x240p cleanly.
  * Always call this after update_and_draw() returned true.

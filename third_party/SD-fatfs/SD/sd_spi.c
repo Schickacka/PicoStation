@@ -5,6 +5,7 @@
 
 #include "hardware/spi.h"
 #include "hardware/gpio.h"
+#include "hardware/timer.h"
 #include "ff.h"			/* Obtains integer types */
 #include "diskio.h"		/* Declarations of disk functions */
 #include "picostation_pinout.h"
@@ -101,15 +102,24 @@ static int __not_in_flash_func(sd_send_cmd)(uint8_t cmd, uint32_t arg) {
     /* Wait for the SD card to be ready to accept our command... */
     spi_read_byte();
     
-    do {
-        rv = spi_read_byte();
-        ++i;
-    } while(rv != 0xFF && i < MAX_RETRIES);
+    if(cmd == CMD(0)) {
+        /* CMD0 (reset) must always be transmitted after hot-plug even if MISO
+           is stuck low; bound the wait to 64 bytes instead of MAX_RETRIES. */
+        do {
+            rv = spi_read_byte();
+            ++i;
+        } while(rv != 0xFF && i < 64);
+    } else {
+        do {
+            rv = spi_read_byte();
+            ++i;
+        } while(rv != 0xFF && i < MAX_RETRIES);
 
-    /* If we never got a response, something's wrong... bail out */
-    if(rv != 0xFF) {
-        return -1;
-	}
+        /* If we never got a response, something's wrong... bail out */
+        if(rv != 0xFF) {
+            return -1;
+        }
+    }
 
     /* Pack up the packet */
     pkt[0] = cmd;
@@ -148,11 +158,13 @@ static int __not_in_flash_func(acmd41_loop)(uint32_t arg) {
     /* Try to send ACMD41 for a while. It could take up to 1 second to come
        back to us, but will likely take much less. */
     while(i++ < MAX_RETRIES) {
-        if(sd_send_cmd(CMD(55), 0) > 1) {
+        rv = sd_send_cmd(CMD(55), 0);
+        if(rv < 0 || rv > 1) {
             return -1;
 		}
 
-        if((rv = sd_send_cmd(CMD(41), arg)) > 1) {
+        rv = sd_send_cmd(CMD(41), arg);
+        if(rv < 0 || rv > 1) {
             return -1;
 		}
 
@@ -175,7 +187,8 @@ static int __not_in_flash_func(cmd1_loop)(void) {
     /* Try to send CMD1 for a while. It could take up to 1 second to come
        back to us, but will likely take much less. */
     while(i++ < MAX_RETRIES) {
-        if((rv = sd_send_cmd(CMD(1), 0)) > 1) {
+        rv = sd_send_cmd(CMD(1), 0);
+        if(rv < 0 || rv > 1) {
             return -1;
 		}
 
@@ -202,35 +215,53 @@ int __not_in_flash_func(sd_init)() {
 
     byte_mode = is_mmc = false;
 
-    /* Initialize interface with low speed for reliability */
+    /* Initialize interface with low speed for reliability (SPI Mode 0,
+       matching boot3 and the SD SPI specification). */
+    gpio_set_function(GPIO_SD_CS, GPIO_FUNC_SIO);
+    gpio_put(GPIO_SD_CS, CS_OFF);
+    gpio_set_dir(GPIO_SD_CS, GPIO_OUT);
+    gpio_pull_up(GPIO_SD_MISO);
+    gpio_pull_up(GPIO_SD_MOSI);
+    gpio_pull_down(GPIO_SD_SCK);
+    busy_wait_us_32(2000);
+
     spi_init(spi1, 250 * 1000);
-    spi_set_format(spi1, 8, SPI_CPOL_1, SPI_CPHA_1, SPI_MSB_FIRST);
-    
-	gpio_set_function(GPIO_SD_MISO, GPIO_FUNC_SPI);
-	gpio_set_function(GPIO_SD_MOSI, GPIO_FUNC_SPI);
-	gpio_set_function(GPIO_SD_SCK, GPIO_FUNC_SPI);
-	
-	gpio_set_slew_rate(GPIO_SD_SCK, GPIO_SLEW_RATE_FAST);
-	
-	gpio_set_drive_strength(GPIO_SD_MOSI, GPIO_DRIVE_STRENGTH_4MA);
-	gpio_set_drive_strength(GPIO_SD_SCK, GPIO_DRIVE_STRENGTH_12MA);
-	
-	gpio_pull_up(GPIO_SD_MISO);
-	
-    /* Send 10 idle bytes so as to delay the required number of clock cycles
-       after asserting the /CS pin (we have to delay at least 74 clock cycles,
-       and sending 10 idle bytes is 80 cycles). Once that is done, deassert the
-       /CS line. */
-	
-    for(i = 0; i < 10; ++i) {
+    spi_set_format(spi1, 8, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
+
+    gpio_set_function(GPIO_SD_MISO, GPIO_FUNC_SPI);
+    gpio_set_function(GPIO_SD_MOSI, GPIO_FUNC_SPI);
+    gpio_set_function(GPIO_SD_SCK, GPIO_FUNC_SPI);
+
+    gpio_set_slew_rate(GPIO_SD_SCK, GPIO_SLEW_RATE_SLOW);
+    gpio_set_drive_strength(GPIO_SD_MOSI, GPIO_DRIVE_STRENGTH_4MA);
+    gpio_set_drive_strength(GPIO_SD_SCK, GPIO_DRIVE_STRENGTH_4MA);
+
+    /* Send 32 dummy bytes (256 clocks ≈ 1.02 ms at 250 kHz) with CS_OFF
+       before the CMD(0) loop. */
+    for(i = 0; i < 32; ++i) {
         spi_read_byte();
     }
 
     spi_set_cs(CS_ON);
 
-    /* Reset the card, putting it in its idle state. */
-    if(sd_send_cmd(CMD(0), 0) != 1) {
+    /* Reset the card, putting it in its idle state. Retry CMD0 up to 8 times
+       while keeping the SPI pins active (no sd_deinit between attempts). */
+    int cmd0_ok = 0;
+    for (int tries = 0; tries < 8; ++tries) {
+        spi_set_cs(CS_ON);
+        if (sd_send_cmd(CMD(0), 0) == 1) {
+            cmd0_ok = 1;
+            break;
+        }
         spi_set_cs(CS_OFF);
+        for (int d = 0; d < 16; ++d) {
+            spi_read_byte();
+        }
+        busy_wait_us_32(10000);
+    }
+    if (!cmd0_ok) {
+        spi_set_cs(CS_OFF);
+        initted = false;
         return -1;
     }
 
@@ -243,18 +274,21 @@ int __not_in_flash_func(sd_init)() {
 
         if((buf[2] & 0x0F) != 0x01 || buf[3] != 0xAA) {
             spi_set_cs(CS_OFF);
+            initted = false;
             return -2;
         }
 
         /* ACMD41 until we're ready */
         if(acmd41_loop(0x40000000)) {
             spi_set_cs(CS_OFF);
+            initted = false;
             return -1;
         }
 
         /* Detect if we do byte addressing or block addressing with CMD58 */
         if(sd_send_cmd(CMD(58), 0)) {
             spi_set_cs(CS_OFF);
+            initted = false;
             return -1;
         }
 
@@ -273,6 +307,7 @@ int __not_in_flash_func(sd_init)() {
             /* Try with CMD1 instead then... */
             if(cmd1_loop()) {
                 spi_set_cs(CS_OFF);
+                initted = false;
                 return -1;
             }
 
@@ -283,6 +318,7 @@ int __not_in_flash_func(sd_init)() {
         /* Set the block length to 512 with CMD16 */
         if(sd_send_cmd(CMD(16), 512)) {
             spi_set_cs(CS_OFF);
+            initted = false;
             return -1;
         }
 
@@ -295,10 +331,32 @@ int __not_in_flash_func(sd_init)() {
     spi_write_byte(SPI_FILL_CHAR);
 
     /* Switch to maximum speed after successful initialization */
+    gpio_set_slew_rate(GPIO_SD_SCK, GPIO_SLEW_RATE_FAST);
+    gpio_set_drive_strength(GPIO_SD_SCK, GPIO_DRIVE_STRENGTH_12MA);
 	spi_set_baudrate(spi1, SD_BAUD_RATE);
 
     initted = true;
     return 0;
+}
+
+void __not_in_flash_func(sd_deinit)(void) {
+    initted = false;
+    byte_mode = false;
+    is_mmc = false;
+    spi_set_cs(CS_OFF);
+    spi_deinit(spi1);
+    gpio_set_function(GPIO_SD_SCK, GPIO_FUNC_SIO);
+    gpio_set_function(GPIO_SD_MOSI, GPIO_FUNC_SIO);
+    gpio_set_function(GPIO_SD_MISO, GPIO_FUNC_SIO);
+    gpio_set_function(GPIO_SD_CS, GPIO_FUNC_SIO);
+    gpio_set_dir(GPIO_SD_SCK, GPIO_IN);
+    gpio_set_dir(GPIO_SD_MOSI, GPIO_IN);
+    gpio_set_dir(GPIO_SD_MISO, GPIO_IN);
+    gpio_set_dir(GPIO_SD_CS, GPIO_IN);
+    gpio_pull_up(GPIO_SD_CS);
+    gpio_pull_up(GPIO_SD_MOSI);
+    gpio_pull_up(GPIO_SD_MISO);
+    gpio_pull_down(GPIO_SD_SCK);
 }
 
 static int __not_in_flash_func(wait_nbsy)() {
@@ -575,7 +633,7 @@ DSTATUS __not_in_flash_func(disk_status)()
 
 DSTATUS __not_in_flash_func(disk_initialize)() {
 	if(sd_init()) {
-		return RES_NOTRDY;
+		return STA_NOINIT;
 	}
     
     // See http://elm-chan.org/fsw/ff/doc/dstat.html

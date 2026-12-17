@@ -95,6 +95,7 @@ bool     ppMdecIsPlaying(void);
 bool     ppMdecIsPaused(void);
 bool     ppMdecIsEof(void);
 bool     ppMdecIsFullscreen(void);
+bool     ppMdecIsStalled(void);
 /* Last ppMdecPlay failure stage: 0=ok, 1=init/malloc, 2=stream start. */
 int      ppMdecLastError(void);
 /* Formatted instrumentation snapshot (peak values since play started):

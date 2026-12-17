@@ -12,7 +12,11 @@
 #include <stdatomic.h>
 #include "delay.h"
 #include "system.h"
+#include "irq.h"
 #include "../logging.h"
+
+extern bool pmModalAnimAutoPumpActive(void);
+extern bool pmModalAnimPumpIfActive(void);
 
 #if DEBUG_CDROM
 #define DEBUG_PRINT(...) printf(__VA_ARGS__)
@@ -26,7 +30,9 @@ volatile bool waitingForInt3;
 volatile bool waitingForInt4;
 volatile bool waitingForInt5;
 volatile bool cdromBusy = false;
+volatile bool cdromShellOpenSeen = false;
 static volatile bool s_waitingPauseInt2 = false;
+static volatile uint8_t s_lastCdromCmd = 0;
 
 bool cdromDataReady;
 
@@ -112,6 +118,7 @@ void issueCDROMCommand(uint8_t cmd, const uint8_t *arg, size_t argLength) {
     for (; argLength > 0; argLength--)
         CDROM_PARAMETER = *(arg++);
 
+    s_lastCdromCmd = cmd;
     CDROM_COMMAND = cmd;
 
     if (irqWasEnabled) {
@@ -119,7 +126,36 @@ void issueCDROMCommand(uint8_t cmd, const uint8_t *arg, size_t argLength) {
     }
 }
 
+/* While an animated notice/loading modal is visible, pump its snow/disc
+ * frames during CD-ROM waits instead of freezing the screen. Timeout is
+ * measured in VBlanks so the original wall-clock bound is preserved. */
+static bool modalWaitPumpFlag(volatile bool *flag, uint32_t timeoutMs) {
+    if (!pmModalAnimAutoPumpActive()) {
+        return false;
+    }
+    const uint32_t fps = ((GPU_GP1 & GP1_STAT_FB_MODE_BITMASK) == GP1_STAT_FB_MODE_PAL) ? 50u : 60u;
+    const uint32_t maxFrames = (timeoutMs * fps + 999u) / 1000u;
+    uint32_t startVb = g_vblankCounter;
+    uint32_t lastVb = startVb;
+    while (*flag && waitingForInt5) {
+        if (g_vblankCounter != lastVb) {
+            if (!pmModalAnimPumpIfActive()) {
+                return false;
+            }
+            lastVb = g_vblankCounter;
+            if ((uint32_t)(g_vblankCounter - startVb) >= maxFrames) {
+                waitingForInt5 = false;
+                return true;
+            }
+        } else {
+            delayMicroseconds(100);
+        }
+    }
+    return true;
+}
+
 void waitForINT1(){
+    if (modalWaitPumpFlag(&waitingForInt1, 2500)) return;
     for (int t = 0; t < 25000 && waitingForInt1 && waitingForInt5; t++) {
         delayMicroseconds(100);
     }
@@ -129,6 +165,7 @@ void waitForINT1(){
 }
 
 void waitForINT2(){
+    if (modalWaitPumpFlag(&waitingForInt2, 2500)) return;
     for (int t = 0; t < 25000 && waitingForInt2 && waitingForInt5; t++) {
         delayMicroseconds(100);
     }
@@ -138,6 +175,7 @@ void waitForINT2(){
 }
 
 void waitForINT3(){
+    if (modalWaitPumpFlag(&waitingForInt3, 1500)) return;
     for (int t = 0; t < 15000 && waitingForInt3 && waitingForInt5; t++) {
         delayMicroseconds(100);
     }
@@ -207,11 +245,38 @@ void startCDROMRead(uint32_t lba, void *ptr, size_t numSectors, size_t sectorSiz
     if (wait)
     {
         int timeout = 0;
-        while (cdromBusy && waitingForInt5 && timeout < 25000)
+        if (pmModalAnimAutoPumpActive())
         {
-            // Wait until INT1 DMA + PAUSE INT2 (or INT5 error) complete cleanly
-            delayMicroseconds(100);
-            timeout++;
+            const uint32_t fps = ((GPU_GP1 & GP1_STAT_FB_MODE_BITMASK) == GP1_STAT_FB_MODE_PAL) ? 50u : 60u;
+            const uint32_t maxFrames = (2500u * fps + 999u) / 1000u;
+            uint32_t startVb = g_vblankCounter;
+            uint32_t lastVb = startVb;
+            while (cdromBusy && waitingForInt5)
+            {
+                if (g_vblankCounter != lastVb)
+                {
+                    if (!pmModalAnimPumpIfActive()) break;
+                    lastVb = g_vblankCounter;
+                    if ((uint32_t)(g_vblankCounter - startVb) >= maxFrames)
+                    {
+                        timeout = 25000;
+                        break;
+                    }
+                }
+                else
+                {
+                    delayMicroseconds(100);
+                }
+            }
+        }
+        else
+        {
+            while (cdromBusy && waitingForInt5 && timeout < 25000)
+            {
+                // Wait until INT1 DMA + PAUSE INT2 (or INT5 error) complete cleanly
+                delayMicroseconds(100);
+                timeout++;
+            }
         }
         if (timeout >= 25000 && cdromBusy)
         {
@@ -221,9 +286,12 @@ void startCDROMRead(uint32_t lba, void *ptr, size_t numSectors, size_t sectorSiz
             cdromReadDataNumSectors = 0;
             issueCDROMCommand(CDROM_CMD_PAUSE, NULL, 0);
             waitForINT3();
-            for (int w = 0; w < 3000 && waitingForInt2 && waitingForInt5; w++)
+            if (!modalWaitPumpFlag(&waitingForInt2, 300))
             {
-                delayMicroseconds(100);
+                for (int w = 0; w < 3000 && waitingForInt2 && waitingForInt5; w++)
+                {
+                    delayMicroseconds(100);
+                }
             }
             waitingForInt5 = false;
             cdromBusy = false;
@@ -346,7 +414,15 @@ void cdromINT2(void){
 
 // This is usually just reading the status. It may be more than one parameter, however I don't handle that.
 void cdromINT3(void){
-    cdromStatus = cdromResponse[0];
+    if (s_lastCdromCmd != CDROM_CMD_GETLOC_L &&
+        s_lastCdromCmd != CDROM_CMD_GETLOC_P &&
+        s_lastCdromCmd != CDROM_CMD_TEST &&
+        s_lastCdromCmd != CDROM_CMD_GET_Q) {
+        cdromStatus = cdromResponse[0];
+        if (cdromStatus & 0x10u) {
+            cdromShellOpenSeen = true;
+        }
+    }
     waitingForInt3 = false;
     
     return;
@@ -360,6 +436,9 @@ void cdromINT4(void){
 
 // This is the "Error" interrupt.
 void cdromINT5(void){
+    if (cdromRespLength >= 1u && (cdromResponse[0] & 0x10u)) {
+        cdromShellOpenSeen = true;
+    }
     waitingForInt5 = false;
     s_waitingPauseInt2 = false;
     cdromBusy = false;

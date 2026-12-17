@@ -12,8 +12,8 @@
 #include "pm_proto.h"
 #include "pm_ui.h"
 
-#define PICOSTATION_VER_SHORT "2.6"
-#define PICOMENU_VER_SHORT    "2.5.1"
+#define PICOSTATION_VER_SHORT "2.7"
+#define PICOMENU_VER_SHORT    "2.6"
 #define PICOPLAYER_VER_SHORT  "2.2"
 
 typedef struct __attribute__((packed)) {
@@ -185,7 +185,7 @@ static void fetchPicoTelemetry(void) {
     return;
 #else
     picoSendCommand(PICO_CMD_EXTENDED, (uint16_t)(PICO_EXT_GET_SYSINFO << 1));
-    for (int attempt = 0; attempt < 5; attempt++) {
+    for (int attempt = 0; attempt < 12; attempt++) {
         memset(s_sysSecBuf, 0, 128);
         startCDROMRead(PICO_LBA_SYSINFO, s_sysSecBuf, 1, 2340, true, true);
         if (!waitingForInt5) {
@@ -198,7 +198,7 @@ static void fetchPicoTelemetry(void) {
             s_sys.hasPicoInfo = true;
             break;
         }
-        delayMicroseconds(5000);
+        delayMicroseconds(10000);
     }
     /* Always disarm MenuDataKind::SYSINFO / PROCESS_FILES cleanly (matches pmConfigLoad) */
     picoSendCommand(PICO_CMD_NONE, 0);
@@ -251,7 +251,10 @@ void pmSysInfoDraw(DMAChain *chain, const TextureInfo *fontTex, const TextureInf
     static const RgbColor kTitleBg = { 28, 52, 108 };
     static const RgbColor kDivCol  = { 72, 104, 168 };
     pmDrawSolidRect(chain, 10, 36, 300, 15, kTitleBg);
+    RgbColor savedText = g_cfg.text;
+    g_cfg.text = (RgbColor){ 0xFF, 0xFF, 0xFF };
     pmPrintString(chain, fontTex, 14, 37, g_lang->sysInfoTitle, 306);
+    g_cfg.text = savedText;
 
     int y = 53;
     char c1[64];

@@ -15,6 +15,7 @@
 #include "diskio.h"
 #include "hardware/adc.h"
 #include "hardware/clocks.h"
+#include "pico/stdlib.h"
 #include "listingBuilder.h"
 #include "logging.h"
 #include "picostation.h"
@@ -44,6 +45,7 @@ static bool sd_present = false;
 static bool s_dirCountValid = false;
 static uint16_t s_cachedDirCount = 0;
 static uint16_t s_transferBuf[1162];
+static const uint32_t kRetryMs[4] = { 50, 80, 100, 120 };
 
 // Audit finding: ping-pong part cache for menu assets. open*() preloads
 // parts cur+cur+1; read*() serves from cache and prefetches cur+2 while the
@@ -97,21 +99,116 @@ void DirectoryListing::init()
     memcpy(s_lastGameCache, "DEAD", 4);
     s_assetKind = AssetKind::NONE;
     
-    FRESULT fr = f_mount(&s_fatFS, "", 1);
-	
-	if (FR_OK == fr)
-	{
-		sd_present = true;
-		StatusLed::clear(StatusLedError::SD_MOUNT_FAIL);
-		//panic("f_mount error: (%d)\n", fr);
-	}
-	else
-	{
-		StatusLed::report(StatusLedError::SD_MOUNT_FAIL);
-	}
+    FRESULT fr = FR_NOT_READY;
+    for (int attempt = 0; attempt < 5; attempt++)
+    {
+        fr = f_mount(&s_fatFS, "", 1);
+        if (fr == FR_OK)
+        {
+            break;
+        }
+        sd_deinit();
+        if (attempt < 4)
+        {
+            sleep_ms(kRetryMs[attempt]);
+        }
+    }
+
+    if (fr == FR_OK)
+    {
+        sd_present = true;
+        StatusLed::clear(StatusLedError::SD_MOUNT_FAIL);
+    }
+    else
+    {
+        sd_present = false;
+        sd_deinit();
+        StatusLed::report(StatusLedError::SD_MOUNT_FAIL);
+    }
     
     fileListing = new listingBuilder();
     gotoRoot();
+}
+
+void DirectoryListing::unmount()
+{
+    if (cover_fp.obj.fs != nullptr) f_close(&cover_fp);
+    if (cheat_fp.obj.fs != nullptr) f_close(&cheat_fp);
+    if (cfg_fp.obj.fs != nullptr) f_close(&cfg_fp);
+    if (bg_fp.obj.fs != nullptr) f_close(&bg_fp);
+    memset(&cover_fp, 0, sizeof(FIL));
+    memset(&cheat_fp, 0, sizeof(FIL));
+    memset(&cfg_fp, 0, sizeof(FIL));
+    memset(&bg_fp, 0, sizeof(FIL));
+
+    s_assetKind = AssetKind::NONE;
+    s_assetValid[0] = false;
+    s_assetValid[1] = false;
+    s_assetBytes[0] = 0;
+    s_assetBytes[1] = 0;
+    s_assetCur = 0;
+    s_dirCountValid = false;
+    s_cachedDirCount = 0;
+    s_sdUsageCached = false;
+    s_cachedSdTotalMB = 0;
+    s_cachedSdUsedMB = 0xFFFFFFFFu;
+    memset(s_lastGameCache, 0, sizeof(s_lastGameCache));
+    memcpy(s_lastGameCache, "DEAD", 4);
+    currentDirectory[0] = '\0';
+
+    f_mount(nullptr, "", 0);
+    memset(&s_fatFS, 0, sizeof(FATFS));
+    sd_present = false;
+    sd_deinit();
+
+    if (fileListing != nullptr)
+    {
+        fileListing->clear();
+    }
+}
+
+bool DirectoryListing::remount()
+{
+    unmount();
+
+    FRESULT fr = FR_NOT_READY;
+    for (int attempt = 0; attempt < 5; attempt++)
+    {
+        fr = f_mount(&s_fatFS, "", 1);
+        if (fr == FR_OK)
+        {
+            break;
+        }
+        sd_deinit();
+        if (attempt < 4)
+        {
+            const uint32_t delayMs = kRetryMs[attempt];
+            for (uint32_t waited = 0; waited < delayMs; waited += 5u)
+            {
+                if (g_ioQuiesce)
+                {
+                    sd_deinit();
+                    return false;
+                }
+                sleep_ms(5);
+            }
+        }
+    }
+
+    if (fr == FR_OK)
+    {
+        sd_present = true;
+        StatusLed::clear(StatusLedError::SD_MOUNT_FAIL);
+    }
+    else
+    {
+        sd_present = false;
+        sd_deinit();
+        StatusLed::report(StatusLedError::SD_MOUNT_FAIL);
+    }
+
+    gotoRoot();
+    return sd_present;
 }
 
 void DirectoryListing::gotoRoot()
@@ -1016,7 +1113,7 @@ void DirectoryListing::openSysInfo(void)
     s_sysInfo.sdTotalMB = s_cachedSdTotalMB;
     s_sysInfo.sdUsedMB  = s_cachedSdUsedMB;
 
-    strncpy(s_sysInfo.fwVersion, "2.6", sizeof(s_sysInfo.fwVersion) - 1u);
+    strncpy(s_sysInfo.fwVersion, "2.7", sizeof(s_sysInfo.fwVersion) - 1u);
 }
 
 uint16_t* __time_critical_func(DirectoryListing::readSysInfo)(void)

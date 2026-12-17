@@ -31,6 +31,7 @@ DSTATUS disk_status ();
 DRESULT disk_read (BYTE* buff, LBA_t sector, UINT count, const WORD* sc, BYTE  dt);
 DRESULT disk_write (const BYTE* buff, LBA_t sector, UINT count);
 DRESULT disk_ioctl (BYTE cmd, void* buff);
+void sd_deinit (void);
 
 
 /* Disk Status Bits (DSTATUS) */

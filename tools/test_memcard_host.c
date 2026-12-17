@@ -21,6 +21,47 @@
 static int fails = 0;
 #define CHECK(cond, msg) do { if(!(cond)){ printf("FAIL: %s\n", msg); fails++; } else { printf("ok: %s\n", msg); } } while(0)
 
+/* Full-width Shift-JIS title (2 bytes/glyph, PS1 native range 0x8140..0x84BF),
+ * split for the BIOS 16-glyph line limit: line 1 "Configuracoes do" (16 glyphs
+ * = 32 bytes), line 2 " PicoStation" (12 glyphs = 24 bytes, leading full-width
+ * space for visible separation); 56 bytes zero-padded to the 64-byte title
+ * field (0x04..0x43). */
+static const uint8_t kExpectedTitleSjis[] = {
+    /* line 1: C o n f i g u r a c o e s <full-width space> d o */
+    0x82,0x62, 0x82,0x8F, 0x82,0x8E, 0x82,0x86, 0x82,0x89, 0x82,0x87,
+    0x82,0x95, 0x82,0x92, 0x82,0x81, 0x82,0x83, 0x82,0x8F, 0x82,0x85, 0x82,0x93,
+    0x81,0x40, 0x82,0x84, 0x82,0x8F,
+    /* line 2: <full-width space> P i c o S t a t i o n */
+    0x81,0x40, 0x82,0x6F, 0x82,0x89, 0x82,0x83, 0x82,0x8F, 0x82,0x72, 0x82,0x94, 0x82,0x81,
+    0x82,0x94, 0x82,0x89, 0x82,0x8F, 0x82,0x8E
+};
+
+/* Expected 16x16 4bpp Raspberry icon (PS1 BGR555 CLUT + packed bitmap). */
+static const uint8_t kExpectedIconClut[32] = {
+    0x00, 0x00, 0x28, 0x0C, 0x52, 0x14, 0xBC, 0x18,
+    0xFF, 0x41, 0x41, 0x15, 0x64, 0x22, 0x4A, 0x37,
+    0x3F, 0x6B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+};
+static const uint8_t kExpectedIconBitmap[128] = {
+    0x00, 0x00, 0x50, 0x00, 0x00, 0x05, 0x00, 0x00,
+    0x00, 0x00, 0x65, 0x05, 0x50, 0x56, 0x00, 0x00,
+    0x00, 0x50, 0x76, 0x56, 0x65, 0x67, 0x05, 0x00,
+    0x00, 0x50, 0x76, 0x77, 0x77, 0x67, 0x05, 0x00,
+    0x00, 0x00, 0x55, 0x77, 0x77, 0x55, 0x00, 0x00,
+    0x00, 0x00, 0x10, 0x33, 0x33, 0x01, 0x00, 0x00,
+    0x00, 0x10, 0x31, 0x38, 0x44, 0x13, 0x01, 0x00,
+    0x00, 0x31, 0x38, 0x33, 0x33, 0x43, 0x13, 0x00,
+    0x00, 0x31, 0x33, 0x22, 0x33, 0x33, 0x13, 0x00,
+    0x10, 0x43, 0x33, 0x32, 0x23, 0x33, 0x34, 0x01,
+    0x10, 0x33, 0x23, 0x32, 0x23, 0x32, 0x33, 0x01,
+    0x00, 0x31, 0x33, 0x32, 0x23, 0x33, 0x13, 0x00,
+    0x00, 0x31, 0x33, 0x22, 0x33, 0x33, 0x13, 0x00,
+    0x00, 0x10, 0x33, 0x32, 0x23, 0x33, 0x01, 0x00,
+    0x00, 0x00, 0x11, 0x33, 0x33, 0x11, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x11, 0x11, 0x00, 0x00, 0x00
+};
+
 static void put_fake_save(uint8_t *card, int slot_block, const char *name) {
     /* directory entry in block0 + a minimal SC block */
     uint8_t *block0 = card; /* block 0 */
@@ -95,10 +136,41 @@ int main(void) {
     CHECK(sblk[0]=='S' && sblk[1]=='C', "SC magic");
     CHECK(sblk[2]==0x11, "one icon frame");
     CHECK(sblk[3]==0x01, "1 block");
-    CHECK(memcmp(sblk+4, MC_SAVE_TITLE, strlen(MC_SAVE_TITLE))==0, "title PicoStation Config");
-    /* icon CLUT present + bitmap non-trivial */
-    { int any=0; for(int i=0;i<32;i++) if(sblk[0x60+i]) any=1; CHECK(any,"icon CLUT (16 colors)"); }
-    { int nz=0; for(int i=0;i<128;i++) if(sblk[0x80+i]) nz++; CHECK(nz>0,"icon 16x16 4bpp bitmap"); }
+    CHECK(strcmp(MC_SAVE_TITLE, "Configuracoes do PicoStation")==0, "MC_SAVE_TITLE readable label");
+    CHECK(sizeof(kExpectedTitleSjis)==56, "title is 56 full-width Shift-JIS bytes (2 lines)");
+    CHECK(memcmp(sblk+4, kExpectedTitleSjis, sizeof(kExpectedTitleSjis))==0,
+          "title Configuracoes do / PicoStation in full-width Shift-JIS");
+    CHECK(sblk[4 + 32] == 0x81 && sblk[4 + 33] == 0x40,
+          "line 2 starts at 0x24 with full-width space (0x81 0x40)");
+    CHECK(sblk[4 + 34] == 0x82 && sblk[4 + 35] == 0x6F,
+          "line 2 P (0x82 0x6F) follows the space");
+    CHECK(sblk[4 + 56] == 0, "title NUL-terminated after 56 bytes");
+    { int z=1; for(int i=0x04+56;i<0x44;i++) if(sblk[i]!=0) z=0;
+      CHECK(z, "title field zero-padded 0x3C..0x43 (64 bytes)"); }
+    /* new Raspberry icon: exact CLUT + 16x16 4bpp packed bitmap */
+    {
+        uint8_t clut[32], bitmap[128];
+        mc_build_icon(clut, bitmap);
+        CHECK(memcmp(clut, kExpectedIconClut, 32)==0, "mc_build_icon CLUT (Raspberry palette)");
+        CHECK(memcmp(bitmap, kExpectedIconBitmap, 128)==0, "mc_build_icon 16x16 bitmap (Raspberry logo)");
+        CHECK(memcmp(sblk+0x60, kExpectedIconClut, 32)==0, "save block icon CLUT");
+        CHECK(memcmp(sblk+0x80, kExpectedIconBitmap, 128)==0, "save block icon bitmap");
+    }
+    /* icon semantics: transparent corners, green leaves top, red body */
+    {
+        const uint8_t *b = sblk + 0x80;
+        CHECK((b[0] & 0x0Fu) == 0u && (b[127] >> 4) == 0u,
+              "icon corners transparent (palette index 0)");
+        int greenTop = 0, redBody = 0;
+        for (int y=0; y<16; y++) for (int x=0; x<16; x++) {
+            uint8_t v = b[(y*16+x)/2];
+            uint8_t c = (x & 1) ? (uint8_t)(v >> 4) : (uint8_t)(v & 0x0Fu);
+            if (y < 5 && c >= 5u && c <= 7u) greenTop++;
+            if (y >= 5 && (c == 1u || c == 2u || c == 3u || c == 4u || c == 8u)) redBody++;
+        }
+        CHECK(greenTop >= 30, "green leaves present at top");
+        CHECK(redBody >= 100, "red/pink raspberry body present");
+    }
     /* payload */
     const PicoCfgPayload *pp = (const PicoCfgPayload *)(sblk + PICO_CFG_PAYLOAD_OFF);
     CHECK(pp->magic==PICO_CFG_MAGIC, "PicoCfgPayload magic");

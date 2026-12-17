@@ -708,6 +708,7 @@ static struct {
     int      pendingFsBaseY;
     int      curDispBaseY;
     uint32_t fsFlipVb;       /* g_vblankCounter captured when the FS flip was armed */
+    uint32_t lastInt1Vb;     /* g_vblankCounter captured on the last CD-ROM INT1 */
 
     /* Tick instrumentation (Timer2 extension, shown on the paused FS OSD) */
     bool     dbgValid;
@@ -1823,6 +1824,7 @@ static void ppMdecOnInt1(void) {
         ppMdecDiscardSector();
         return;
     }
+    s_mdec.lastInt1Vb = g_vblankCounter;
     /* PS1 hardware errata (PSn00bSDK): never run DMA3 (CD-ROM) while
      * DMA1 (MDEC-out) is active — defer sector drain to slice boundary
      * (~0.9 ms max vs 6.67 ms @2x sector period). */
@@ -3019,6 +3021,7 @@ bool ppMdecPlay(uint32_t startLba, uint32_t sectors,
     s_mdec.paused      = false;
     s_mdec.doubleSpeed = mdecDetectDoubleSpeed(startLba, sectors);
     s_mdec.playing     = true;
+    s_mdec.lastInt1Vb  = g_vblankCounter;
 
     mdecInitHardware();
     mdecEnableXaAudio();
@@ -3120,6 +3123,7 @@ void ppMdecResume(void) {
     s_mdec.sectorsSeen = 0;
     s_mdec.eof         = false;
     s_mdec.paused      = false;
+    s_mdec.lastInt1Vb  = g_vblankCounter;
     /* The ring was just reset: any in-flight overlap VLC/upload state is
      * stale (and its frame stamps would span the pause). Drop it. */
     fsOverlapReset();
@@ -3308,6 +3312,10 @@ bool     ppMdecIsPlaying(void)    { return s_mdec.playing; }
 bool     ppMdecIsPaused(void)     { return s_mdec.paused; }
 bool     ppMdecIsEof(void)        { return s_mdec.eof; }
 bool     ppMdecIsFullscreen(void) { return s_mdec.fullscreen; }
+bool     ppMdecIsStalled(void) {
+    return s_mdec.playing && !s_mdec.paused && !s_mdec.eof &&
+           (uint32_t) (g_vblankCounter - s_mdec.lastInt1Vb) >= 35u;
+}
 uint32_t ppMdecCurrentFrame(void) { return s_mdec.curFrame; }
 uint32_t ppMdecTotalFrames(void)  { return s_mdec.totalFrames; }
 uint16_t ppMdecWidth(void)        { return s_mdec.width; }

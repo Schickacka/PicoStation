@@ -17,6 +17,7 @@
 #include "pp_skin.h"
 #include "pp_viz.h"
 #include "pm_proto.h"
+#include "pm_sysinfo.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -132,6 +133,7 @@ static struct {
     uint8_t  unmountChoice;     /* 0 = NAO (default), 1 = SIM */
     bool     unmountWasPlaying;
     bool     requestExit;
+    bool     lidOpened;
     uint8_t  exitFade;
     uint8_t  menuClickTimer;
     int8_t   menuClickIdx;
@@ -203,6 +205,7 @@ static char         s_gameTitle[64];
 static uint16_t s_browserRawIdx[PP_MAX_TRACKS];
 static uint8_t  s_browserType[PP_MAX_TRACKS];
 static uint8_t  s_browserDepth = 0;
+static bool     s_browserNoSd = false;
 static bool     s_prevWasVideoMode = false;
 
 /* Album art cache in PS1 RAM (preloaded during SD scan before audio mount so
@@ -2384,6 +2387,14 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
 
     /* Mode 2: SD Game / Media Browser (opened via TRIANGLE) */
     if (s_pp.browserMode) {
+        if (s_browserNoSd) {
+            pu20DrawFontClippedClean(chain, 0, 118, 166, 342, "SELECIONAR M\xCD" "DIA", colSpec);
+            ppSolid(chain, 115, 181, 230, prata ? 2 : 1, border);
+            pu20DrawFontClippedClean(chain, 0, 118, 190, 344, "NENHUM CART\xC3O SD.", txtMain);
+            pu20DrawFontClippedClean(chain, 0, 118, 208, 344, "INSIRA UM CART\xC3O SD", colArt);
+            pu20DrawFontClippedClean(chain, 0, 118, 226, 344, "E FECHE A TAMPA", colAlb);
+            return;
+        }
         pu20DrawFontClippedClean(chain, 0, 118, 166, 342,
                                  s_browserDepth ? "SD:/PASTA/" : "SELECIONAR M\xCD" "DIA",
                                  colSpec);
@@ -4111,8 +4122,12 @@ static void ppHandleKeypad(uint16_t pressed) {
 }
 
 static void ppHandleUnmountConfirm(uint16_t pressed) {
-    if (pressed & (BUTTON_MASK_LEFT | BUTTON_MASK_RIGHT)) {
-        s_pp.unmountChoice ^= 1u;
+    if (pressed & BUTTON_MASK_LEFT) {
+        s_pp.unmountChoice = 0u; /* LEFT = NAO */
+        return;
+    }
+    if (pressed & BUTTON_MASK_RIGHT) {
+        s_pp.unmountChoice = 1u; /* RIGHT = SIM */
         return;
     }
     if (pressed & (BUTTON_MASK_CIRCLE | BUTTON_MASK_TRIANGLE)) {
@@ -4992,6 +5007,7 @@ static void ppPopulateVideoCatalog(void) {
 
 extern void pmDrawLoadingProgress(const char *title, int current, int total, int found);
 extern DMAChain *pmGetScratchChain(void);
+extern void pmModalAnimStop(void);
 
 static void ppScanProgressMenuCb(int probed, int total, int found) {
     pmDrawLoadingProgress("PicoPlayer", probed, total, found);
@@ -5164,6 +5180,28 @@ static void ppMountGameAndScan(uint16_t rawFileIdx, const char *displayName,
 static void ppPopulateBrowserFromFileManager(uint16_t rawCount) {
     int out = 0;
 
+    bool noSd = !pmSysInfoIsSdPresent();
+    if (!noSd && s_browserDepth == 0 && rawCount == 1) {
+        fileData *fd0 = file_manager_get_file_data(0);
+        if (fd0 && strcmp(fd0->filename, "No SD Card") == 0) {
+            noSd = true;
+        }
+    }
+    s_browserNoSd = noSd;
+    if (noSd) {
+        s_pp.catalogCount = 0;
+        s_pp.firstTrack   = 0;
+        s_pp.lastTrack    = 0;
+        s_pp.tocValid     = false;
+        s_pp.curTrack     = 0;
+        s_pp.selTrack     = 0;
+        s_pp.listCursor   = 0;
+        s_pp.listScroll   = 0;
+        s_pp.focus        = PP_FOCUS_MENU;
+        s_pp.menuIndex    = PP_MENU_CONTINUE;
+        return;
+    }
+
     if (s_browserDepth == 0) {
         /* Slot 0 on root: jump straight back to SD:/PicoPlayer/ Music */
         PpTrackMeta *m = &s_catalog[out];
@@ -5189,6 +5227,7 @@ static void ppPopulateBrowserFromFileManager(uint16_t rawCount) {
         fileData *fd = file_manager_get_file_data(i);
         uint16_t raw = file_manager_get_file_index(i);
         if (!fd) continue;
+        if (strcmp(fd->filename, "No SD Card") == 0) continue;
 
         /* Skip PicoPlayer audio folder in game browser (already at slot 0) */
         if (s_browserDepth == 0 && fd->flag == 1 &&
@@ -5220,6 +5259,7 @@ static void ppPopulateBrowserFromFileManager(uint16_t rawCount) {
 
 static void ppSwitchToSdMusic(void) {
     ppMdecShutdown();
+    s_browserNoSd    = false;
     s_pp.videoMode   = false;
     s_pp.browserMode = false;
     s_pp.playing     = false;
@@ -5275,7 +5315,11 @@ static void ppOpenMediaBrowser(void) {
     s_pp.paused      = false;
     s_pp.keypad      = false;
     ppPopulateBrowserFromFileManager(cnt);
-    ppToast("ESCOLHA O JOGO");
+    if (s_browserNoSd) {
+        ppToast("NENHUM CART\xC3O SD.");
+    } else {
+        ppToast("ESCOLHA O JOGO");
+    }
     s_vis.bgDirty = true;
 }
 
@@ -5327,6 +5371,8 @@ void picoplayer_enter_game_video(uint16_t rawFileIndex, const char *gameLabel) {
     s_vis.bgDirty = true;
 
     s_pp.active         = true;
+    s_pp.lidOpened      = false;
+    s_browserNoSd       = false;
     s_pp.fps            = ((GPU_GP1 & GP1_STAT_FB_MODE_BITMASK) ==
                            GP1_STAT_FB_MODE_PAL) ? 50 : 60;
     s_pp.focus          = PP_FOCUS_GRID;
@@ -5340,6 +5386,10 @@ void picoplayer_enter_game_video(uint16_t rawFileIndex, const char *gameLabel) {
 
     /* Keep PicoMenu loading modal visible with live progress bar while mounting & scanning */
     ppMountGameAndScan(rawFileIndex, gameLabel, ppScanProgressMenuCb);
+
+    /* Stop the 320x240 modal engine BEFORE switching to 640x480i so cdrom.c
+     * waits cannot draw the modal over the 640x480 VRAM/fbOffset! */
+    pmModalAnimStop();
 
     /* Switch cleanly to 640x480i and upload PU-20 textures (~10 ms blanked) */
     waitForDMADone();
@@ -5362,6 +5412,8 @@ void picoplayer_enter(void) {
     s_vis.bgDirty = true;
 
     s_pp.active         = true;
+    s_pp.lidOpened      = false;
+    s_browserNoSd       = false;
     s_pp.fps            = ((GPU_GP1 & GP1_STAT_FB_MODE_BITMASK) ==
                            GP1_STAT_FB_MODE_PAL) ? 50 : 60;
     s_pp.focus          = PP_FOCUS_MENU;
@@ -5401,6 +5453,11 @@ void picoplayer_enter(void) {
             }
         }
     }
+
+    /* Stop the 320x240 modal engine BEFORE switching to 640x480i so
+     * ppProbeDataTrack1()/ppIsoScanVideos() cdrom waits cannot draw the
+     * modal over the 640x480 VRAM/fbOffset! */
+    pmModalAnimStop();
 
     /* Now switch cleanly to 640x480i and upload PU-20 textures (~10 ms blanked) */
     waitForDMADone();
@@ -5559,6 +5616,57 @@ void picoplayer_post_present(void) {
     }
 }
 
+bool ppCheckLidOpen(void) {
+    if (cdromShellOpenSeen) {
+        s_pp.lidOpened = true;
+        s_pp.requestExit = true;
+        return true;
+    }
+    static uint32_t s_lidPollCounter = 0;
+    static uint32_t s_stallPollCounter = 0;
+    if (s_pp.videoMode && ppMdecIsPlaying() && !ppMdecIsPaused()) {
+        if (!ppMdecIsStalled()) {
+            s_stallPollCounter = 0;
+            return false;
+        }
+        if (++s_stallPollCounter < 15u) return false;
+        s_stallPollCounter = 0;
+    } else {
+        if (++s_lidPollCounter < 15u) return false;
+        s_lidPollCounter = 0;
+        if (cdromBusy) return false;
+    }
+    issueCDROMCommand(CDROM_CMD_NOP, NULL, 0);
+    waitForINT3();
+    if ((cdromStatus & 0x10u) || cdromShellOpenSeen) {
+        s_pp.lidOpened = true;
+        s_pp.requestExit = true;
+        return true;
+    }
+    return false;
+}
+
+void picoplayer_abort_for_lid(void) {
+    ppMdecShutdown();
+    ppAudioEnable(false);
+    ppArtFree();
+    ppRestorePicoCardId();
+    ppSetVideoMode(false, true);
+    s_ppSdMounted = false;
+    s_ppGameMounted = false;
+    s_videoCount = 0;
+    s_pp.playing = false;
+    s_pp.paused = false;
+    s_pp.scope = false;
+    s_pp.videoMode = false;
+    s_pp.active = false;
+    cdromBusy = false;
+}
+
+bool picoplayer_exited_by_lid(void) {
+    return s_pp.lidOpened;
+}
+
 void picoplayer_begin_exit(void) {
     if (!s_pp.active) return;
 
@@ -5613,6 +5721,7 @@ void picoplayer_exit(void) {
 bool picoplayer_update_and_draw(DMAChain *chain, const TextureInfo *font,
                                 uint16_t buttons, uint16_t prevButtons) {
     if (!s_pp.active) return true;
+    if (ppCheckLidOpen()) return true;
 
     bool inVideoFs = (s_pp.videoMode && ppMdecIsFullscreen());
 

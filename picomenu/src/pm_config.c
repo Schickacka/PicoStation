@@ -3,6 +3,7 @@
 #include "pm_lang.h"
 #include "pm_proto.h"
 #include "controller.h"
+#include "ps1/registers.h"
 #include "psxproject/cdrom.h"
 #include "psxproject/delay.h"
 #include <stdlib.h>
@@ -269,6 +270,7 @@ void pmWallpaperLoad(void) {
                 // Right strip shares the exact same CLUT!
                 sendVRAMData(bgRawBuf + 512 + (256 * 240), 512, 256, 64 / 2, 240);
                 waitForDMADone();
+                GPU_GP0 = 0x01000000u;
                 g_cfg.bgTexRight.u      = 0;
                 g_cfg.bgTexRight.v      = 0;
                 g_cfg.bgTexRight.width  = 64;
@@ -293,7 +295,7 @@ void pmDetectWallpaper(void) {
     memset(s_cfgSecBuf, 0, sizeof(s_cfgSecBuf));
     startCDROMRead(PICO_LBA_BG_BASE, s_cfgSecBuf, 1, 2340, true, true);
     const uint8_t *hdr = s_cfgSecBuf + 12;
-    bool present = (!waitingForInt5) && (memcmp(hdr, "PART", 4) == 0);
+    bool present = (waitingForInt5) && (memcmp(hdr, "PART", 4) == 0);
     picoSendCommand(PICO_CMD_NONE, 0);
     g_cfg.wallpaperAvailable = present;
 }

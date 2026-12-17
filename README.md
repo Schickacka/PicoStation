@@ -9,17 +9,30 @@ Emulador de drive óptico (ODE) 100% open-source para **PlayStation 1 (`PU-8` e 
 
 ## Componentes do ecossistema
 
-- **PicoStation (Firmware RP2040):** emula o barramento óptico do PlayStation 1 em tempo real usando os dois núcleos e PIOs do RP2040, com suporte a placas `PU-8` e `PU-18`, Overclock (`_OC`), regiões `SCEA`/`SCEE`/`SCEI`/`Generic`, jogos multi-trilha CDDA, LibCrypt, decodificação de áudio em tempo real e telemetria de hardware/SD.
+- **PicoStation (Firmware RP2040):** emula o barramento óptico do PlayStation 1 em tempo real usando os dois núcleos e PIOs do RP2040, com suporte a placas `PU-8` e `PU-18`, Overclock (`_OC`), regiões `SCEA`/`SCEE`/`SCEI`/`Generic`, jogos multi-trilha CDDA, LibCrypt, decodificação de áudio em tempo real, telemetria de hardware/SD, montagem do cartão SD no cold boot com retry e desmontagem/remontagem segura no hot-swap da tampa.
   [Documentação completa do Firmware →](docs/PicoStation-Firmware.md)
 
-- **PicoMenu (Menu embarcado PS1):** interface open-source carregada diretamente no PlayStation 1 para navegar pelas pastas do cartão microSD, exibir capas `.cov`, usar `Fast Boot` ou `Full Boot`, configurar `Overclock` / `EDC` / `Bootsector`, aplicar cheats GameShark (`.cht`), enviar GameID para Memory Cards virtuais (`OpenWirelessMC`, `MemCard PRO`, `SD2PSX`), consultar a tela de **Informações do Sistema** (BIOS/CRC32, GPU, Mechacon e telemetria do RP2040), ativar **protetor de tela anti-burn-in** e abrir o **PicoPlayer** (músicas do SD ou vídeos de uma imagem `.cue`).
+- **PicoMenu (Menu embarcado PS1):** interface open-source carregada diretamente no PlayStation 1 para navegar pelas pastas do cartão microSD, exibir capas `.cov`, usar `Fast Boot` ou `Full Boot`, configurar `Overclock` / `EDC` / `Bootsector`, aplicar cheats GameShark (`.cht`), enviar GameID para Memory Cards virtuais (`OpenWirelessMC`, `MemCard PRO`, `SD2PSX`), consultar a tela de **Informações do Sistema** (BIOS/CRC32, GPU, Mechacon e telemetria do RP2040), ativar **protetor de tela anti-burn-in** e abrir o **PicoPlayer** (músicas do SD ou vídeos de uma imagem `.cue`). Inclui detecção de tampa aberta com hot-swap de SD, Configurações com navegação padronizada por direcional `←/→`, bloqueio de salvo em `.ini` sem SD, ocultação/bloqueio do atalho `□ PicoPlayer` sem cartão e save no Memory Card com ícone Raspberry colorido.
   [Documentação completa do PicoMenu →](docs/PicoMenu.md)
 
-- **PicoPlayer (Player de Áudio, Vídeo FMV/MDEC & SoundScope):** player nativo para o PS1 em **`640×480i`** com temas **PlayStation** (escuro PU-20) e **PSone** (claro PM-41), capaz de reproduzir arquivos `.mp3` (CBR/VBR até 320 kbps) e `.wav` diretamente de `SD:/PicoPlayer/` com metadados ID3, capas de álbum e o **SoundScope** com **24 visualizadores gráficos** (`320×240p`), além de reproduzir **vídeos FMV/MDEC em hardware** (STR/BS v1–v3, SMJ, Polyphony IKI com GT-ZIP LZSS, containers `.HOG`, Raw-Disc scanner, áudio XA-ADPCM e AKAO SPU-ADPCM 44.1 kHz Estéreo) em PiP ou Tela Cheia.
+- **PicoPlayer (Player de Áudio, Vídeo FMV/MDEC & SoundScope):** player nativo para o PS1 em **`640×480i`** com temas **PlayStation** (escuro PU-20) e **PSone** (claro PM-41), capaz de reproduzir arquivos `.mp3` (CBR/VBR até 320 kbps) e `.wav` diretamente de `SD:/PicoPlayer/` com metadados ID3, capas de álbum e o **SoundScope** com **24 visualizadores gráficos** (`320×240p`), além de reproduzir **vídeos FMV/MDEC em hardware** (STR/BS v1–v3, SMJ, Polyphony IKI com GT-ZIP LZSS, containers `.HOG`, Raw-Disc scanner, áudio XA-ADPCM e AKAO SPU-ADPCM 44.1 kHz Estéreo) em PiP ou Tela Cheia, com interrupção segura ao abrir a tampa do console; no navegador de mídia, a ausência de cartão SD é exibida em PT-BR com orientação para inserir o cartão e fechar a tampa.
   [Documentação completa do PicoPlayer →](docs/PicoPlayer.md)
 
 - **PicoManager (Aplicativo Desktop — Windows, Linux e macOS):** ferramenta gráfica para preparar o cartão microSD no computador — formata o cartão SD no padrão recomendado (**MBR + alinhamento 4 MiB + exFAT [padrão] ou FAT32 32/64 KB**, inclusive acima de 32 GB no Windows com elevação sob demanda e detecção automática de `exfatprogs` no Linux), organiza jogos e converte capas `.cov`, importa e converte músicas (`.flac`, `.wav`, `.mp3`, `.ogg`, `.m4a`, `.opus`) com alta fidelidade LAME (`VBR V0`, `320 kbps CBR` ou `WAV` sem perdas), gera o índice acelerado `index.pp` com deduplicação de capas e edita o `config.ini` (tema, opções padrão de boot, protetor de tela) e papel de parede (`background.raw`).
   [Documentação completa do PicoManager →](docs/PicoManager.md)
+
+---
+
+## Troca de cartão SD com o console ligado (Hot-Swap pela tampa)
+
+Agora é possível **abrir a tampa do CD do PlayStation 1 com o console ligado e trocar o cartão microSD sem precisar desligar o videogame**. O PicoStation trata a tampa como uma troca a quente segura, tanto no PicoMenu quanto no PicoPlayer:
+
+1. Com o console ligado (no PicoMenu ou no PicoPlayer), **abra a tampa do CD**.
+2. Aguarde aparecer o **aviso de tampa aberta** na tela — nesse momento o PicoStation já desmontou o cartão SD e o barramento SPI com segurança (se houver música, vídeo ou protetor de tela ativo no PicoPlayer, a reprodução é interrompida com segurança).
+3. **Remova o cartão microSD atual e insira o novo cartão.**
+4. **Feche a tampa.** O PicoStation remonta o novo cartão automaticamente e recarrega a lista de jogos e as configurações na hora, sem reiniciar o console.
+
+> **Boas práticas:** não remova o cartão SD com a tampa fechada nem durante a gravação de configurações. Se fechar a tampa sem nenhum cartão inserido, o PicoMenu exibe `"Nenhum cartão SD."`, oculta o atalho `□ PicoPlayer` e trava o salvamento em `Memory Card (Slot 1)`.
 
 ---
 
@@ -90,6 +103,21 @@ Para instruções detalhadas de instalação, estrutura do cartão microSD e com
 - **Licença:** Apache License 2.0 ([LICENSE](LICENSE)).
 
 ---
+
+## Novidades da Release 2.7 (`PicoStation 2.7` / `PicoMenu 2.6` / `PicoPlayer 2.2` / `PicoManager 2.5`)
+
+- **Troca de cartão SD com o console ligado (abrindo a tampa):** abra a tampa do CD com o PlayStation 1 ligado, aguarde o aviso de tampa aberta, troque o cartão microSD e feche a tampa — o PicoStation desmonta e remonta o cartão com segurança e recarrega a lista de jogos e configurações na hora, sem desligar o console (veja o passo a passo completo acima).
+- **PicoStation 2.7 (Firmware RP2040):**
+  - **Cold boot do SD reforçado:** a montagem inicial do cartão microSD (`f_mount`) agora tenta até 5 vezes com pausas progressivas (50/80/100/120 ms) e reinicialização do barramento SPI entre falhas; `sd_init()` inicializa em **SPI Mode 0** (alinhado ao padrão SD/`boot3`), envia 32 bytes de clock inicial com `CS` alto, repete `CMD0` até 8 vezes com 16 bytes dummy e 10 ms entre tentativas mantendo os pinos SPI ativos, trata retornos negativos em `acmd41_loop`/`cmd1_loop` e sinaliza erro apenas ao esgotar todas as tentativas. `sd_deinit()` mantém pulls coerentes com o Mode 0 (`CS`/`MOSI`/`MISO` em pull-up e `SCK` em pull-down).
+  - **Tampa aberta e hot-swap de SD (`EXTENDED_SD_REMOUNT`):** ao abrir a tampa (`Pin::DOOR`), o firmware desmonta FatFS/SPI com segurança; ao fechar, remonta o cartão automaticamente (com retry progressivo) e sincroniza a remontagem com o PicoMenu antes de liberar a listagem raiz atualizada (`"LST1"`), sem espera cega.
+- **PicoMenu 2.6:**
+  - **Detecção de tampa aberta + hot-swap de SD:** modal de tampa aberta, tela limpa `"Nenhum cartão SD."` quando o cartão é removido, handshake sincronizado aguardando a nova listagem do firmware e sincronização de telemetria/wallpaper após a remontagem.
+  - **Sem cartão SD:** o atalho `□ PicoPlayer` é ocultado do rodapé e bloqueado (não abre sem cartão); qualquer fallback de lista no PicoPlayer é exibido em PT-BR (`"Nenhum cartão SD."` e instruções para inserir o cartão e fechar a tampa, sem o texto antigo em inglês).
+  - **Configurações aprimoradas:** navegação padronizada pelos valores com o direcional `←/→` e setas na cor do tema; sem cartão SD, `Onde salvar` fica travado em `Memory Card (Slot 1)` e o salvamento em `config.ini` é bloqueado sem gravar.
+  - **Save no Memory Card:** ícone Raspberry 16×16 colorido e título completo `Configurações do PicoStation` no bloco PS1 salvo no Slot 1.
+  - **Correções visuais:** título de **Informações do Sistema** branco e legível no tema `PSone`, e correção de wallpaper + neve (fundo opaco e flush da faixa direita de textura, sem rastros).
+- **PicoPlayer 2.2:** abrir a tampa durante música, vídeo (PiP/Tela Cheia) ou protetor de tela interrompe e desmonta a imagem com segurança, retornando ao modal de tampa aberta.
+- **PicoManager 2.5:** mantido com o seletor de tema do PicoPlayer e o utilitário **Formatar SD**.
 
 ## Novidades da Release 2.6 (`PicoStation 2.6` / `PicoMenu 2.5.1` / `PicoPlayer 2.2` / `PicoManager 2.5`)
 

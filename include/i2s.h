@@ -20,6 +20,7 @@ class I2S {
     int dmaChannel;
     volatile bool menu_active;
     volatile bool s_doorPending;
+    volatile bool m_ppVideoMounted = false;
     
     void i2s_set_state(uint8_t state) { i2s_state = state; }
     int getSectorSending() { return m_sectorSending.Load(); }

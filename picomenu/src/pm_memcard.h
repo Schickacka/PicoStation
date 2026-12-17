@@ -10,7 +10,11 @@
 #define MC_FRAMES_PER_BLOCK  64u
 #define MC_MAX_BLOCKS        15u            /* blocks 1..15 */
 #define MC_SAVE_NAME         "BIPICO-00001" /* OWMC / MemCard PRO serial */
-#define MC_SAVE_TITLE        "PicoStation Config"
+/* Human-readable label only. The on-card SC title is full-width Shift-JIS
+ * (2 bytes/glyph, 56 bytes total, zero-padded to the 64-byte field):
+ *   line 1: "Configuracoes do" (16 glyphs / 32 bytes)
+ *   line 2: " PicoStation" (12 glyphs / 24 bytes) -> see mc_build_save_head(). */
+#define MC_SAVE_TITLE        "Configuracoes do PicoStation"
 #define MC_SAVE_GAMEID       "BIPICO-00001"
 
 /* Config payload stored inside the save block (offset 0x100). */

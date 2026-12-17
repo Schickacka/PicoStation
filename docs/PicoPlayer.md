@@ -73,6 +73,8 @@ O **PicoPlayer 2.2** decodifica e reproduz vídeos diretamente no hardware **MDE
 - **Cronômetro `MIN:SEG` 1.000× exato** sincronizado por VBlank de hardware (`g_vblankCounter`).
 - **Pause/Resume no frame exato** (via `GETLOC_P`), **OSD de status por 3 segundos** em Tela Cheia, **avanço automático** ao final de cada vídeo e **diálogo de confirmação (`DESMONTAR IMAGEM?`)** ao pressionar `△`.
 - **VU oculto no vídeo** (área restaurada ao fundo limpo, sem esboço nem rótulos), **Protetor de Tela** nativo em double-buffering nas grades de áudio e vídeo (nunca dispara durante reprodução/pausa de vídeo) e **Memory Card pelo ID do jogo**: ao montar a imagem, o GameID do disco (`SYSTEM.CNF`) é enviado ao card; SAIR/unmount restaura `PICO-00001`.
+- **Tampa aberta durante a reprodução (troca de SD com o console ligado):** abrir a tampa do console durante música, vídeo (PiP ou Tela Cheia) ou protetor de tela interrompe a reprodução, desmonta a imagem/cartão com segurança e retorna ao modal de tampa aberta do PicoMenu — você pode trocar o cartão microSD com o PlayStation 1 ligado; ao fechar a tampa, o SD é remontado automaticamente.
+- **Sem cartão SD no navegador de mídia:** se o cartão não estiver presente, o navegador exibe em PT-BR `"Nenhum cartão SD."`, `"INSIRA UM CARTÃO SD"` e `"E FECHE A TAMPA"` (nada de `"No SD Card"`/`"NO SD CARD"` como pasta clicável), mantendo o catálogo vazio até o cartão ser inserido.
 
 | Botão | No modo PiP (`640×480i`) | Em Tela Cheia (`240p`/`256p`) |
 |---|---|---|
@@ -86,7 +88,7 @@ O **PicoPlayer 2.2** decodifica e reproduz vídeos diretamente no hardware **MDE
 
 ---
 
-## SoundScope — 22 Visualizadores em Tempo Real (`320×240p`)
+## SoundScope — 24 Visualizadores em Tempo Real (`320×240p`)
 
 Pressione **`SELECT`** durante a reprodução para abrir o **SoundScope**, que captura o áudio real em tempo real diretamente dos buffers de captura CD-Left/CD-Right da SPU do PlayStation 1 e calcula o espectro de 24 bandas (filtro de Goertzel) a **60 FPS** em **`320×240p` double-buffered** (cores vivas em vídeo composto, S-Video e RGB, com flip sincronizado no VBlank).
 

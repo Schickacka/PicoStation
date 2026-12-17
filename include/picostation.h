@@ -32,7 +32,8 @@ enum class FileListingStates {
     PP_SCAN_SD,
     PP_MOUNT_SD,
     PP_EXIT,
-    PP_GET_ART
+    PP_GET_ART,
+    SD_REMOUNT
 };
 
 enum class MenuDataKind {

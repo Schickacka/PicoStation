@@ -1,8 +1,6 @@
 /* PS1 Memory Card slot 1 raw SIO0 + PicoStation Config PS1 save. */
-#include "pm_memcard.h"
+#include "pm_memcard_core.h"
 #include "pm_crc32.h"
-
-bool mc_decode_payload(const uint8_t *raw128, PicoCfgPayload *out);
 
 #include <string.h>
 
@@ -98,12 +96,6 @@ static void mc_deselect(void) {
     delayMicroseconds(20);
 }
 
-static uint8_t mc_frame_checksum(uint8_t msb, uint8_t lsb, const uint8_t *data, uint32_t len) {
-    uint8_t c = (uint8_t)(msb ^ lsb);
-    for (uint32_t i = 0; i < len; i++) c ^= data[i];
-    return c;
-}
-
 /* read one 128-byte frame `frame` into `out`. frame = block*64 + idx.
  * Matches exact Sony PS1 / sd2psXtd / OWMC SIO0 Read ('R' = 0x52) wire sequence. */
 static bool mc_read_frame(uint16_t frame, uint8_t *out) {
@@ -162,29 +154,6 @@ static bool mc_write_frame(uint16_t frame, const uint8_t *data) {
 static void mc_restore_controller(void) { initControllerBus(); }
 
 _Static_assert(sizeof(PicoCfgPayload) <= MC_FRAME_SIZE, "PicoCfgPayload must fit in 1 MC frame");
-
-/* 16x16 color icon + 16-color CLUT for OWMC / MemCard PRO. */
-static void mc_build_icon(uint8_t *clut_out, uint8_t *bitmap_out) {
-    /* 16 colors: 0=transparent,1=PS1 blue,2=white,3=red,4=yellow, rest grey */
-    uint16_t clut[16] = {0x0000, 0x7C00, 0x7FFF, 0x001F, 0x03FF, 0x7FFF, 0x4210, 0x2108,
-                         0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000};
-    /* PS1 15-bit: 0xRRRRR GGGGG BBBBB; make blue = 0x7C00 */
-    clut[1] = 0x7C00; clut[2] = 0x7FFF; clut[3] = 0x001F;
-    memcpy(clut_out, clut, 32);
-    memset(bitmap_out, 0, 128);
-    /* simple border + inner block using colors 1/2 */
-    for (int y = 0; y < 16; y++) {
-        for (int x = 0; x < 16; x++) {
-            uint8_t c;
-            if (x < 2 || y < 2 || x >= 14 || y >= 14) c = 2;
-            else if (x >= 5 && x < 11 && y >= 5 && y < 11) c = 3;
-            else c = 1;
-            uint8_t *px = bitmap_out + (y * 16 + x) / 2;
-            if (x & 1) *px = (uint8_t)((*px & 0x0Fu) | (c << 4));
-            else       *px = (uint8_t)((*px & 0xF0u) | c);
-        }
-    }
-}
 
 bool pmMcPresent(void) {
     waitForDMADone(); waitForGP0Ready();
@@ -286,16 +255,7 @@ bool pmMcWriteSave(const PicoCfgPayload *payload) {
 
     /* Build ONLY frames 0, 1, 2 (384 B) of targetBlock */
     uint8_t s_head[3u * MC_FRAME_SIZE];
-    memset(s_head, 0, sizeof(s_head));
-    s_head[0] = 'S'; s_head[1] = 'C'; s_head[2] = 0x11; s_head[3] = 0x01;
-    {
-        const char *title = MC_SAVE_TITLE;
-        size_t tl = strlen(title);
-        if (tl > 64) tl = 64;
-        memcpy(s_head + 0x04, title, tl);
-    }
-    mc_build_icon(s_head + 0x60, s_head + 0x80);
-    memcpy(s_head + PICO_CFG_PAYLOAD_OFF, payload, sizeof(PicoCfgPayload));
+    mc_build_save_head(s_head, payload);
 
     /* Write ONLY frames 0, 1, 2 of targetBlock (3 frames instead of 64!) */
     uint16_t baseFrame = (uint16_t)(targetBlock * MC_FRAMES_PER_BLOCK);

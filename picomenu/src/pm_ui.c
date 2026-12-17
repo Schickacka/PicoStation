@@ -1,6 +1,7 @@
 #include "pm_ui.h"
 #include "pm_font_sprites.h"
 #include "ps1/gpucmd.h"
+#include "ps1/registers.h"
 
 #define FONT_FIRST_CHAR  0x21
 #define FONT_SPACE_WIDTH 4
@@ -42,6 +43,15 @@ void pmDrawTexture(DMAChain *chain, const TextureInfo *tex, int x, int y) {
     ptr[4] = gp0_xy(tex->width, tex->height);
 }
 
+void pmDrawTextureOpaque(DMAChain *chain, const TextureInfo *tex, int x, int y) {
+    uint32_t *ptr = allocatePacket(chain, 5);
+    ptr[0] = gp0_texpage(tex->page, false, false);
+    ptr[1] = gp0_rectangle(true, true, false);
+    ptr[2] = gp0_xy(x, y);
+    ptr[3] = gp0_uv(tex->u, tex->v, tex->clut);
+    ptr[4] = gp0_xy(tex->width, tex->height);
+}
+
 static const PmSpriteInfo *lookupGlyph(uint8_t ch) {
     if (ch < FONT_FIRST_CHAR || (ch > 0x98 && ch < 0xA0)) {
         ch = 0x7F;
@@ -53,6 +63,25 @@ static const PmSpriteInfo *lookupGlyph(uint8_t ch) {
         return &pmFontSprites[ch - FONT_FIRST_CHAR];
     }
     return &pmFontSprites[120 + (ch - 0xA0)];
+}
+
+/* The 8bpp font texture stores the directional arrows (0x88/0x89) with
+ * yellow indices (0x21/0x1F) on transparent 0x04, unlike normal glyphs which
+ * use white index 0x22 modulated by g_cfg.text. Patch the 24x8 VRAM region
+ * (u=0..23, y=94..101) in place so arrows follow the active text color without
+ * modifying the source pm_font_tex.dat asset. */
+void pmPatchFontArrowGlyphs(const uint8_t *fontTex) {
+    uint8_t buf[24 * 8] __attribute__((aligned(4)));
+    for (int y = 0; y < 8; y++) {
+        const uint8_t *src = fontTex + (94 + y) * 96;
+        for (int x = 0; x < 24; x++) {
+            uint8_t px = src[x];
+            buf[y * 24 + x] = (px != 0x04) ? 0x22 : px;
+        }
+    }
+    sendVRAMData(buf, 640, 94, 12, 8);
+    waitForDMADone();
+    GPU_GP0 = 0x01000000u; /* flush GPU texture cache after VRAM write */
 }
 
 int pmMeasureString(const char *str) {
@@ -100,8 +129,10 @@ void pmPrintString(DMAChain *chain, const TextureInfo *font, int x, int y,
         }
 
         const PmSpriteInfo *sp = lookupGlyph(ch);
-        // PlayStation icon glyphs (0x80..0x98) use untinted texture (raw color); text uses g_cfg.text
-        bool rawIcon = (ch >= 0x80 && ch <= 0x98);
+        // PlayStation icon glyphs (0x80..0x98) use untinted texture (raw color); text uses g_cfg.text.
+        // Directional arrows (0x88/0x89) are patched to white index 0x22 in VRAM so they
+        // modulate with g_cfg.text exactly like normal letters.
+        bool rawIcon = (ch >= 0x80 && ch <= 0x98 && ch != 0x88 && ch != 0x89);
 
         if (curX + sp->width <= maxX) {
             if (rawIcon) {

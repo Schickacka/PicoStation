@@ -43,7 +43,8 @@ typedef enum {
     PICO_EXT_SAVE_CFG        = 8, // arg 16/17 -> PicoMenu persist config hook
     PICO_EXT_GET_LASTGAME    = 9, // arg 18 -> RP2040 fills LASTGAME at PICO_LBA_LASTGAME
     PICO_EXT_MOUNT_LASTGAME  = 10,// arg 20 -> RP2040 mounts SD:/lastgame.txt
-    PICO_EXT_SET_LASTCHEATS  = 11 // arg 22/23 -> begin/end 16-byte lastgame cheat bitmask stream
+    PICO_EXT_SET_LASTCHEATS  = 11,// arg 22/23 -> begin/end 16-byte lastgame cheat bitmask stream
+    PICO_EXT_SD_REMOUNT      = 12 // arg (12<<1)=unmount / (12<<1)|1=remount SD
 } PicoExtendedCmd;
 
 // Exact PM virtual LBAs (drive sector = 4650 + LBA)

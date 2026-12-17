@@ -137,6 +137,10 @@ static bool __time_critical_func(commitMenuReady)(const uint32_t cmdSeq, picosta
     m_lastSectorTime = 0;
     static uint32_t loadedImageIndex = 0;
     static uint16_t img_count;
+    static bool sdEjectedForLid = false;
+    static uint64_t lidOpenSinceUs = 0;
+    static uint64_t lidClosedSinceUs = 0;
+    static bool remountDoneByLid = false;
 
     needFileCheckAction = picostation::FileListingStates::IDLE;
     listReadyState = 0;
@@ -145,6 +149,7 @@ static bool __time_critical_func(commitMenuReady)(const uint32_t cmdSeq, picosta
     g_entryOffset = 0;
     s_dataLocation = picostation::DiscImage::DataLocation::RAM;
     
+    m_ppVideoMounted = false;
     menu_active = true;
     s_doorPending = false;
     
@@ -186,6 +191,107 @@ static bool __time_critical_func(commitMenuReady)(const uint32_t cmdSeq, picosta
         picostation::g_ioIdleAck = false;
         picostation::StatusLed::tick();
 
+        // Non-blocking lid hot-swap state machine (PicoMenu, PicoPlayer music/video)
+        {
+            const uint64_t nowUs = time_us_64();
+            const bool hotswapAllowed = (menu_active || g_picoAudio.isActive() || m_ppVideoMounted || sdEjectedForLid);
+            if (!hotswapAllowed)
+            {
+                lidOpenSinceUs = 0;
+                lidClosedSinceUs = 0;
+            }
+            else
+            {
+                const bool rawOpen = (gpio_get(Pin::DOOR) != 0);
+                if (!sdEjectedForLid)
+                {
+                    if (rawOpen)
+                    {
+                        if (lidOpenSinceUs == 0)
+                        {
+                            lidOpenSinceUs = nowUs;
+                        }
+                        else if ((nowUs - lidOpenSinceUs) >= 50000ull)
+                        {
+                            picostation::cancelSubqAlarm();
+                            mechCommand.cancelSoct();
+                            g_picoAudio.deactivate();
+                            g_discImage.unload();
+                            g_discImage.makeDummyCue();
+                            m_ppVideoMounted = false;
+                            s_dataLocation = picostation::DiscImage::DataLocation::RAM;
+                            menu_active = true;
+                            s_doorPending = false;
+                            {
+                                const uint32_t irq = picostation::lockFileCmd();
+                                needFileCheckAction = picostation::FileListingStates::IDLE;
+                                picostation::g_readyDataKind = picostation::MenuDataKind::NONE;
+                                listReadyState = 0;
+                                picostation::g_fileCmdSeq = picostation::g_fileCmdSeq.Load() + 1u;
+                                picostation::unlockFileCmd(irq);
+                            }
+                            picostation::DirectoryListing::unmount();
+                            picostation::StatusLed::clear(picostation::StatusLedError::SD_MOUNT_FAIL);
+                            g_targetPlaybackSpeed = 1;
+                            g_audioCtrlMode = audioControlModes::NORMAL;
+                            g_audioMuted = false;
+                            g_audioAttenuated = false;
+                            g_discImage.resetAudioPeak();
+                            reinitI2S();
+                            bufferForDMA = 0;
+                            bufferForSDRead = 1;
+                            lastSector = -1;
+                            for (int i = 0; i < CACHED_SECS; i++)
+                            {
+                                loadedSector[i] = -1;
+                            }
+                            g_entryOffset = 0;
+                            g_driveMechanics.resetDrive();
+                            g_discImage.set_skip_bootsector(false);
+                            g_discImage.set_skip_edc(false);
+                            mechCommand.resetBootSectorPattern();
+                            modChip.reset();
+                            sdEjectedForLid = true;
+                            lidOpenSinceUs = 0;
+                            lidClosedSinceUs = 0;
+                            remountDoneByLid = false;
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        lidOpenSinceUs = 0;
+                    }
+                }
+                if (sdEjectedForLid)
+                {
+                    s_doorPending = false;
+                    if (rawOpen)
+                    {
+                        lidClosedSinceUs = 0;
+                    }
+                    else
+                    {
+                        if (lidClosedSinceUs == 0)
+                        {
+                            lidClosedSinceUs = nowUs;
+                        }
+                        else if ((nowUs - lidClosedSinceUs) >= 250000ull)
+                        {
+                            const bool remountOk = picostation::DirectoryListing::remount();
+                            picostation::DirectoryListing::getDirectoryEntries(0);
+                            sdEjectedForLid = false;
+                            lidOpenSinceUs = 0;
+                            lidClosedSinceUs = 0;
+                            remountDoneByLid = remountOk;
+                            s_doorPending = false;
+                            lastSector = -1;
+                        }
+                    }
+                }
+            }
+        }
+
         // Sector could change during the loop, so we need to keep track of it
         currentSector = g_driveMechanics.getSector();
         
@@ -212,6 +318,7 @@ static bool __time_critical_func(commitMenuReady)(const uint32_t cmdSeq, picosta
 			g_picoAudio.deactivate();
 			g_discImage.unload();
 			g_discImage.makeDummyCue();
+			m_ppVideoMounted = false;
 			s_dataLocation = picostation::DiscImage::DataLocation::RAM;
 			menu_active = true;
 			s_doorPending = false;
@@ -222,6 +329,11 @@ static bool __time_critical_func(commitMenuReady)(const uint32_t cmdSeq, picosta
 				listReadyState = 0;
 				picostation::unlockFileCmd(irq);
 			}
+			g_targetPlaybackSpeed = 1;
+			g_audioCtrlMode = audioControlModes::NORMAL;
+			g_audioMuted = false;
+			g_audioAttenuated = false;
+			g_discImage.resetAudioPeak();
 			reinitI2S();
 			bufferForDMA = 0;
 			bufferForSDRead = 1;
@@ -239,8 +351,79 @@ static bool __time_critical_func(commitMenuReady)(const uint32_t cmdSeq, picosta
 			picostation::DirectoryListing::gotoRoot();
 			continue;
 		}
+
+		if (needFileCheckAction.Load() == picostation::FileListingStates::SD_REMOUNT && !menu_active)
+		{
+			uint32_t cmdSeq;
+			uint32_t cmdArg;
+			{
+				const uint32_t irq = picostation::lockFileCmd();
+				cmdSeq = picostation::g_fileCmdSeq.Load();
+				cmdArg = g_fileArg.Load();
+				picostation::unlockFileCmd(irq);
+			}
+			if ((cmdArg & 1u) != 0u)
+			{
+				if (!remountDoneByLid)
+				{
+					picostation::cancelSubqAlarm();
+					mechCommand.cancelSoct();
+					g_picoAudio.deactivate();
+					g_discImage.unload();
+					g_discImage.makeDummyCue();
+					m_ppVideoMounted = false;
+					s_dataLocation = picostation::DiscImage::DataLocation::RAM;
+					menu_active = true;
+					s_doorPending = false;
+					{
+						const uint32_t irq = picostation::lockFileCmd();
+						needFileCheckAction = picostation::FileListingStates::IDLE;
+						picostation::g_readyDataKind = picostation::MenuDataKind::NONE;
+						listReadyState = 0;
+						picostation::unlockFileCmd(irq);
+					}
+					g_targetPlaybackSpeed = 1;
+					g_audioCtrlMode = audioControlModes::NORMAL;
+					g_audioMuted = false;
+					g_audioAttenuated = false;
+					g_discImage.resetAudioPeak();
+					picostation::DirectoryListing::remount();
+					picostation::DirectoryListing::getDirectoryEntries(0);
+					reinitI2S();
+					bufferForDMA = 0;
+					bufferForSDRead = 1;
+					lastSector = -1;
+					for (int i = 0; i < CACHED_SECS; i++)
+					{
+						loadedSector[i] = -1;
+					}
+					g_entryOffset = 0;
+					g_driveMechanics.resetDrive();
+					g_discImage.set_skip_bootsector(false);
+					g_discImage.set_skip_edc(false);
+					mechCommand.resetBootSectorPattern();
+					modChip.reset();
+				}
+				else
+				{
+					picostation::DirectoryListing::getDirectoryEntries(0);
+				}
+				remountDoneByLid = false;
+			}
+			/* Unmount without first unloading the game/audio/video and
+			 * returning to menu_active is intentionally ignored here. */
+			if ((cmdArg & 1u) != 0u)
+			{
+				commitMenuReady(cmdSeq, picostation::MenuDataKind::LISTING, true, &lastSector);
+			}
+			else
+			{
+				commitMenuReady(cmdSeq, picostation::MenuDataKind::NONE, true, &lastSector);
+			}
+			continue;
+		}
 		
-		if (menu_active)
+		if (menu_active && !sdEjectedForLid)
 		{
 			picostation::FileListingStates pendingAction;
 			uint32_t cmdSeq;
@@ -298,6 +481,8 @@ static bool __time_critical_func(commitMenuReady)(const uint32_t cmdSeq, picosta
 					const bool mountLast = (pendingAction == picostation::FileListingStates::MOUNT_LASTGAME);
 					const bool skipSaveLast = (!mountLast) && ((cmdArg & 0x8000u) != 0u);
 					const uint8_t bootMode = (!mountLast) ? static_cast<uint8_t>((cmdArg >> 13) & 3u) : 0u;
+					m_ppVideoMounted = skipSaveLast;
+					remountDoneByLid = false;
 					picostation::cancelSubqAlarm();
 					mechCommand.cancelSoct();
 					g_picoAudio.deactivate();
@@ -328,6 +513,7 @@ static bool __time_critical_func(commitMenuReady)(const uint32_t cmdSeq, picosta
 
 					if (!mounted)
 					{
+						m_ppVideoMounted = false;
 						DEBUG_PRINT("mount failed: %s\n", gotPath ? filePath : "(invalid path)");
 						picostation::StatusLed::report(picostation::StatusLedError::IMAGE_MOUNT_FAIL);
 						if (mountLast)
@@ -494,6 +680,8 @@ static bool __time_critical_func(commitMenuReady)(const uint32_t cmdSeq, picosta
 
 				case picostation::FileListingStates::PP_MOUNT_SD:
 				{
+					m_ppVideoMounted = false;
+					remountDoneByLid = false;
 					picostation::cancelSubqAlarm();
 					mechCommand.cancelSoct();
 					{
@@ -542,12 +730,77 @@ static bool __time_critical_func(commitMenuReady)(const uint32_t cmdSeq, picosta
 					}
 					break;
 				}
+
+				case picostation::FileListingStates::SD_REMOUNT:
+				{
+					g_targetPlaybackSpeed = 1;
+					g_audioCtrlMode = audioControlModes::NORMAL;
+					g_audioMuted = false;
+					g_audioAttenuated = false;
+					g_discImage.resetAudioPeak();
+					if ((cmdArg & 1u) == 0u)
+					{
+						picostation::DirectoryListing::unmount();
+					}
+					else
+					{
+						if (!remountDoneByLid)
+						{
+							picostation::cancelSubqAlarm();
+							mechCommand.cancelSoct();
+							g_picoAudio.deactivate();
+							g_discImage.unload();
+							g_discImage.makeDummyCue();
+							m_ppVideoMounted = false;
+							s_dataLocation = picostation::DiscImage::DataLocation::RAM;
+							menu_active = true;
+							s_doorPending = false;
+							{
+								const uint32_t irq = picostation::lockFileCmd();
+								needFileCheckAction = picostation::FileListingStates::IDLE;
+								picostation::g_readyDataKind = picostation::MenuDataKind::NONE;
+								listReadyState = 0;
+								picostation::unlockFileCmd(irq);
+							}
+							picostation::DirectoryListing::remount();
+							picostation::DirectoryListing::getDirectoryEntries(0);
+							reinitI2S();
+							bufferForDMA = 0;
+							bufferForSDRead = 1;
+							lastSector = -1;
+							for (int i = 0; i < CACHED_SECS; i++)
+							{
+								loadedSector[i] = -1;
+							}
+							g_entryOffset = 0;
+							g_driveMechanics.resetDrive();
+							g_discImage.set_skip_bootsector(false);
+							g_discImage.set_skip_edc(false);
+							mechCommand.resetBootSectorPattern();
+							modChip.reset();
+						}
+						else
+						{
+							picostation::DirectoryListing::getDirectoryEntries(0);
+						}
+						remountDoneByLid = false;
+					}
+					if ((cmdArg & 1u) != 0u)
+					{
+						commitMenuReady(cmdSeq, picostation::MenuDataKind::LISTING, true, &lastSector);
+					}
+					else
+					{
+						commitMenuReady(cmdSeq, picostation::MenuDataKind::NONE, true, &lastSector);
+					}
+					break;
+				}
 				
 				default:
 					break;
 			}
 		}
-		else if (s_doorPending && !menu_active && !g_picoAudio.isActive())
+		else if (s_doorPending && !menu_active && !g_picoAudio.isActive() && !m_ppVideoMounted)
 		{
 			s_doorPending = false;
 
