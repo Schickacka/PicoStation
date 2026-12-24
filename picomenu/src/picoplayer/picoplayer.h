@@ -92,6 +92,9 @@ bool picoplayer_needs_fresh_vblank(void);
  */
 bool picoplayer_is_video_fullscreen(void);
 
+/* True while the SoundScope visualizer is active (320x240p/320x256p double-buffered disjoint). */
+bool picoplayer_is_scope(void);
+
 /* True while audio or video is actively playing (not paused/stopped). */
 bool picoplayer_is_playing(void);
 

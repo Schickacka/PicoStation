@@ -119,8 +119,9 @@ int main(void) {
     int slot = mc_dir_find(card, MC_SAVE_NAME);
     CHECK(slot >= 0, "directory has BIPICO-00001");
     const uint8_t *e = card + 0x80u + (uint32_t)slot * FRAME;
-    uint16_t blk = (uint16_t)(e[8] | ((uint16_t)e[9] << 8));
+    uint16_t blk = (uint16_t)(slot + 1);
     CHECK(e[0] == 0x51u, "directory magic 0x51");
+    CHECK(e[8] == 0xFFu && e[9] == 0xFFu, "single-block next pointer is 0xFFFF");
     CHECK(blk >= 1 && blk <= MC_MAX_BLOCKS, "block in 1..15");
     CHECK(blk != 1 && blk != 2, "did not clobber slots 1/2 blocks");
     CHECK((e[0x04] | (e[0x05]<<8)) == (int)BLOCK, "size 0x2000");
@@ -196,9 +197,10 @@ int main(void) {
     CHECK(mc_card_write_save(card, &p2), "update in place");
     int slot_after = mc_dir_find(card, MC_SAVE_NAME);
     const uint8_t *e2 = card + 0x80u + (uint32_t)slot_after * FRAME;
-    uint16_t blk_after = (uint16_t)(e2[8] | ((uint16_t)e2[9] << 8));
+    uint16_t blk_after = (uint16_t)(slot_after + 1);
     CHECK(slot_after==slot_before, "no duplicate slot");
     CHECK(blk_after==blk_before, "same block reused");
+    CHECK(e2[8] == 0xFFu && e2[9] == 0xFFu, "update keeps 0xFFFF single-block link");
     CHECK(memcmp(slot1, card + 1*BLOCK, BLOCK)==0, "slot1 still intact after update");
     CHECK(memcmp(slot2, card + 2*BLOCK, BLOCK)==0, "slot2 still intact after update");
     PicoCfgPayload out2; CHECK(mc_card_read_save(card,&out2) && out2.rev==2 && out2.theme==2, "rev=2 after update");
@@ -222,6 +224,209 @@ int main(void) {
         CHECK(mc_decode_payload(rawV1, &decoded), "v1 payload decodes");
         CHECK(decoded.rev == 9 && decoded.theme == 1 && decoded.lang == 8 && decoded.autostartIdx == 0 && decoded.ppSkin == 0,
               "v1 fields preserved and autostartIdx/ppSkin default to 0");
+    }
+
+    /* ---- Stage 2 Memory Card Manager pure core tests ---- */
+    {
+        /* 1. Shift-JIS -> Latin-1/ASCII */
+        char title[65];
+        mc_sjis_to_latin1(kExpectedTitleSjis, sizeof(kExpectedTitleSjis), title, sizeof(title));
+        CHECK(strcmp(title, "Configuracoes do PicoStation") == 0, "sjis decodes PicoStation title");
+
+        const uint8_t punctSjis[] = {
+            0x82,0x60, 0x81,0x46, 0x81,0x40, 0x82,0x4F, 0x81,0x5E, 0x82,0x58,
+            0x81,0x40, 0x81,0x40, 0x88,0x9F /* kanji -> ? */, 0x81,0x49, 0x00
+        };
+        mc_sjis_to_latin1(punctSjis, sizeof(punctSjis), title, sizeof(title));
+        CHECK(strcmp(title, "A: 0/9 ?!") == 0, "sjis digits, punct, space collapse, kanji fallback");
+
+        /* 2. Format block0 */
+        uint8_t dirA[16][128];
+        mc_format_block0(dirA);
+        CHECK(dirA[0][0] == 'M' && dirA[0][1] == 'C' && mc_dir_entry_xor_ok(dirA[0]), "format block0 header signed");
+        CHECK(dirA[1][0] == 0xA0u && mc_dir_entry_xor_ok(dirA[1]) && dirA[15][0] == 0xA0u, "format block0 free entries");
+
+        McCardSummary sumA;
+        CHECK(mc_parse_directory(dirA, &sumA) && sumA.formatted && sumA.saveCount == 0 && sumA.freeBlocks == 15,
+              "parse empty formatted card");
+
+        /* 3. Single-block save from card image (3 saves: fake1, fake2, BIPICO-00001) */
+        uint8_t dirImg[16][128];
+        memcpy(dirImg, card, sizeof(dirImg));
+        CHECK(mc_parse_directory(dirImg, &sumA) && sumA.saveCount == 3 && sumA.usedBlocks == 3 && sumA.freeBlocks == 12,
+              "parse 3 single-block saves");
+        CHECK(mc_dir_has_prodcode(dirImg, MC_SAVE_NAME) && !mc_dir_has_prodcode(dirImg, "MISSING"),
+              "dir_has_prodcode");
+
+        /* 4. Multi-block chained save (3 blocks: 2 -> 5 -> 7) + icon frames=3 */
+        McSaveEntry multi;
+        memset(&multi, 0, sizeof(multi));
+        strcpy(multi.prodCode, "SLUS-00099");
+        const uint8_t dstChain[15] = { 2, 5, 7 };
+        mc_build_dir_chain_entries(dirA, &multi, dstChain, 3);
+        CHECK(mc_parse_directory(dirA, &sumA) && sumA.saveCount == 1 && sumA.usedBlocks == 3 && sumA.freeBlocks == 12,
+              "parse 3-block chained save");
+        CHECK(sumA.saves[0].blockCount == 3 &&
+              sumA.saves[0].chain[0] == 2 &&
+              sumA.saves[0].chain[1] == 5 &&
+              sumA.saves[0].chain[2] == 7,
+              "chained block order 2->5->7");
+
+        uint8_t scHdr[128];
+        memset(scHdr, 0, sizeof(scHdr));
+        scHdr[0] = 'S'; scHdr[1] = 'C'; scHdr[2] = 0x13u;
+        memcpy(scHdr + 4, kExpectedTitleSjis, sizeof(kExpectedTitleSjis));
+        mc_parse_save_header(scHdr, &sumA.saves[0]);
+        CHECK(sumA.saves[0].iconFrames == 3 && strcmp(sumA.saves[0].title, "Configuracoes do PicoStation") == 0,
+              "parse SC header 3 icon frames + title");
+
+        /* 5. Loop protection: corrupt block 7 to 0x52 pointing back to block 5 (idx 4) */
+        uint8_t dirLoop[16][128];
+        memcpy(dirLoop, dirA, sizeof(dirLoop));
+        dirLoop[7][0] = 0x52u; dirLoop[7][8] = 4; dirLoop[7][9] = 0; mc_dir_entry_sign(dirLoop[7]);
+        McCardSummary sumLoop;
+        CHECK(mc_parse_directory(dirLoop, &sumLoop) && sumLoop.saveCount == 1 && sumLoop.saves[0].blockCount == 3,
+              "chain cycle guard stops at 3 blocks");
+
+        /* 6. Find free blocks & copy chain to second card */
+        uint8_t dirB[16][128];
+        mc_format_block0(dirB);
+        uint8_t freeB[15];
+        CHECK(mc_find_free_blocks(dirB, 3, freeB) == 3 && freeB[0] == 1 && freeB[1] == 2 && freeB[2] == 3,
+              "find 3 free blocks on empty card");
+        mc_build_dir_chain_entries(dirB, &sumA.saves[0], freeB, 3);
+        McCardSummary sumB;
+        CHECK(mc_parse_directory(dirB, &sumB) && sumB.saveCount == 1 && sumB.saves[0].blockCount == 3 &&
+              mc_dir_has_prodcode(dirB, "SLUS-00099"),
+              "copy 3-block save to card B");
+
+        /* 7. Delete chain */
+        mc_delete_dir_chain(dirA, &sumA.saves[0]);
+        CHECK(dirA[2][0] == 0xA1u && dirA[5][0] == 0xA2u && dirA[7][0] == 0xA3u &&
+              mc_dir_entry_xor_ok(dirA[2]) && mc_dir_entry_xor_ok(dirA[5]) && mc_dir_entry_xor_ok(dirA[7]),
+              "delete marks 0xA1/0xA2/0xA3 with valid XOR");
+        CHECK(mc_parse_directory(dirA, &sumA) && sumA.saveCount == 0 && sumA.freeBlocks == 15,
+              "card empty after delete");
+        CHECK(mc_find_free_blocks(dirA, 3, freeB) == 3, "deleted blocks reusable");
+
+        /* 8. Unformatted card rejected */
+        uint8_t badDir[16][128];
+        memset(badDir, 0xFF, sizeof(badDir));
+        CHECK(!mc_parse_directory(badDir, &sumA) && !sumA.formatted && sumA.freeBlocks == 0,
+              "unformatted card detected");
+
+        /* 9. Regression: delete BIPICO-00001 (0xA1) in slot 0 and recreate */
+        uint8_t *rcard = malloc(CARD_SIZE);
+        memset(rcard, 0xFF, CARD_SIZE);
+        rcard[0] = 'M'; rcard[1] = 'C';
+        for (int i = 0; i < 15; i++) {
+            uint8_t *de = rcard + 0x80u + (uint32_t)i * FRAME;
+            memset(de, 0, FRAME);
+            de[0] = 0xA0u;
+            mc_dir_entry_sign(de);
+        }
+        CHECK(mc_card_write_save(rcard, &p), "create BIPICO-00001 in slot 0");
+        /* Mark slot 0 as deleted (0xA1) and wipe its data block header */
+        {
+            uint8_t *de0 = rcard + 0x80u;
+            de0[0] = 0xA1u;
+            mc_dir_entry_sign(de0);
+            memset(rcard + 1 * BLOCK, 0xFF, BLOCK);
+        }
+        CHECK(mc_card_write_save(rcard, &p), "recreate BIPICO-00001 after 0xA1 delete");
+        {
+            uint8_t *de0 = rcard + 0x80u;
+            uint8_t *blk1 = rcard + 1 * BLOCK;
+            CHECK(de0[0] == 0x51u && de0[8] == 0xFFu && de0[9] == 0xFFu &&
+                  memcmp(de0 + 0x0Au, MC_SAVE_NAME, strlen(MC_SAVE_NAME)) == 0 &&
+                  mc_dir_entry_xor_ok(de0),
+                  "recreated save reuses deleted slot 0 with 0xFFFF link");
+            CHECK(blk1[0] == 'S' && blk1[1] == 'C', "recreated save SC header in block 1");
+            uint8_t rdir[16][128];
+            memcpy(rdir, rcard, sizeof(rdir));
+            McCardSummary rsum;
+            CHECK(mc_parse_directory(rdir, &rsum) && rsum.saveCount == 1 && rsum.saves[0].chain[0] == 1,
+                  "recreated save parsed in block 1");
+            mc_parse_save_header(blk1, &rsum.saves[0]);
+            CHECK(strcmp(rsum.saves[0].title, "Configuracoes do PicoStation") == 0,
+                  "recreated save title intact");
+        }
+        free(rcard);
+
+        /* 10. Fragmented 4-block save copy remaps onto next free blocks without clobbering existing saves */
+        {
+            uint8_t srcDir[16][128], dstDir[16][128];
+            mc_format_block0(srcDir);
+            mc_format_block0(dstDir);
+
+            /* Source save fragmented across blocks 1, 3, 5, 7 (0-based next: 2, 4, 6, 0xFFFF) */
+            McSaveEntry fragSrc;
+            memset(&fragSrc, 0, sizeof(fragSrc));
+            strcpy(fragSrc.prodCode, "SLUS-00400");
+            const uint8_t fragBlocks[15] = { 1, 3, 5, 7 };
+            mc_build_dir_chain_entries(srcDir, &fragSrc, fragBlocks, 4);
+            McCardSummary srcSum;
+            CHECK(mc_parse_directory(srcDir, &srcSum) && srcSum.saveCount == 1 &&
+                  srcSum.saves[0].blockCount == 4 &&
+                  srcSum.saves[0].chain[0] == 1 && srcSum.saves[0].chain[1] == 3 &&
+                  srcSum.saves[0].chain[2] == 5 && srcSum.saves[0].chain[3] == 7,
+                  "source fragmented 4-block chain parsed as 1->3->5->7");
+
+            /* Destination already has saves in block 1 and block 4 */
+            McSaveEntry existing1, existing4;
+            memset(&existing1, 0, sizeof(existing1));
+            memset(&existing4, 0, sizeof(existing4));
+            strcpy(existing1.prodCode, MC_SAVE_NAME);
+            strcpy(existing4.prodCode, "BASLUS-00099");
+            const uint8_t blk1Only[15] = { 1 };
+            const uint8_t blk4Only[15] = { 4 };
+            mc_build_dir_chain_entries(dstDir, &existing1, blk1Only, 1);
+            mc_build_dir_chain_entries(dstDir, &existing4, blk4Only, 1);
+
+            uint8_t dstBlocks[15];
+            memset(dstBlocks, 0, sizeof(dstBlocks));
+            int found = mc_find_free_blocks(dstDir, 4, dstBlocks);
+            CHECK(found == 4 &&
+                  dstBlocks[0] == 2 && dstBlocks[1] == 3 &&
+                  dstBlocks[2] == 5 && dstBlocks[3] == 6,
+                  "allocator skips occupied blocks 1 & 4 and selects 2,3,5,6");
+
+            mc_build_dir_chain_entries(dstDir, &srcSum.saves[0], dstBlocks, 4);
+            CHECK(mc_dir_entry_xor_ok(dstDir[2]) && mc_dir_entry_xor_ok(dstDir[3]) &&
+                  mc_dir_entry_xor_ok(dstDir[5]) && mc_dir_entry_xor_ok(dstDir[6]),
+                  "remapped directory entries have valid XOR");
+            CHECK(dstDir[2][0] == 0x51u && dstDir[2][8] == 2 && dstDir[2][9] == 0 &&
+                  dstDir[3][0] == 0x52u && dstDir[3][8] == 4 && dstDir[3][9] == 0 &&
+                  dstDir[5][0] == 0x52u && dstDir[5][8] == 5 && dstDir[5][9] == 0 &&
+                  dstDir[6][0] == 0x53u && dstDir[6][8] == 0xFFu && dstDir[6][9] == 0xFFu,
+                  "remapped chain pointers encode 0x51/0x52/0x53 -> 2->3->5->6");
+
+            McCardSummary dstSum;
+            CHECK(mc_parse_directory(dstDir, &dstSum) &&
+                  dstSum.saveCount == 3 && dstSum.freeBlocks == 9 &&
+                  dstSum.saves[0].chain[0] == 1 && strcmp(dstSum.saves[0].prodCode, MC_SAVE_NAME) == 0 &&
+                  dstSum.saves[2].chain[0] == 4 && strcmp(dstSum.saves[2].prodCode, "BASLUS-00099") == 0 &&
+                  dstSum.saves[1].firstBlock == 2 && dstSum.saves[1].blockCount == 4 &&
+                  dstSum.saves[1].chain[0] == 2 && dstSum.saves[1].chain[1] == 3 &&
+                  dstSum.saves[1].chain[2] == 5 && dstSum.saves[1].chain[3] == 6 &&
+                  strcmp(dstSum.saves[1].prodCode, "SLUS-00400") == 0,
+                  "destination preserves blocks 1 & 4 and mounts remapped 4-block save at 2->3->5->6");
+        }
+
+        /* 11. Broken sector list frame (frames 16..35 in full BIOS format) */
+        {
+            uint8_t broken[128];
+            mc_build_broken_sector_frame(broken);
+            CHECK(broken[0] == 0xFFu && broken[1] == 0xFFu &&
+                  broken[2] == 0xFFu && broken[3] == 0xFFu &&
+                  broken[8] == 0xFFu && broken[9] == 0xFFu,
+                  "broken sector frame sets 0..3 and 8..9 to 0xFF");
+            int othersZero = 1;
+            for (int k = 4; k < 8; k++) if (broken[k] != 0) othersZero = 0;
+            for (int k = 10; k < 127; k++) if (broken[k] != 0) othersZero = 0;
+            CHECK(othersZero && mc_dir_entry_xor_ok(broken),
+                  "broken sector frame zeroes reserved bytes and signs XOR");
+        }
     }
 
     free(card);

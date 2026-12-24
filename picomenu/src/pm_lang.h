@@ -39,6 +39,13 @@ typedef struct {
     const char *exitToBios;
     const char *vuLeft;   /* r\xf3""tulos do VU do PicoPlayer (E/D em PT-BR) */
     const char *vuRight;
+    const char *tools;
+    const char *mcManager;
+    const char *padTester;
+    const char *sysUpdater;
+    const char *comingSoon;
+    const char *mcPicoDefault;
+    const char *mcMark;
 } MenuStrings;
 
 extern const MenuStrings *g_lang;

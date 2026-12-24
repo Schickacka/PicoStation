@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PicoManager Core — Open-source SD Card Manager & Audio Encoder for PicoStation 2.6-beta10.
+PicoManager Core — Open-source SD Card Manager & Audio Encoder for PicoStation 2.6.
 
 Features:
 - PS1 ISO9660 GameID extraction from .cue/.bin (SYSTEM.CNF -> SLUS-00748)
@@ -13,6 +13,7 @@ Features:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -25,7 +26,9 @@ import tempfile
 import unicodedata
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
@@ -260,21 +263,62 @@ def _rgb888_to_ps1_rgb555(r: int, g: int, b: int) -> int:
 
 
 def convert_image_to_cov(src_image: Path, dst_cov: Path) -> None:
+    """Converts any PNG/JPG/WebP to PicoStation 128x128 8bpp .cov (16,896 bytes).
+
+    PS1 8bpp CLUT rules:
+      - Index 0 is reserved for transparency (CLUT word 0x0000).
+      - Source pixels with alpha < 128 become index 0.
+      - Opaque pixels are quantized to up to 255 colors (indices 1..255)
+        using median-cut + Floyd-Steinberg dithering, excluding transparent
+        pixels from the palette.
+      - Opaque colors whose RGB555 is 0x0000 (pure black) get STP bit 0x8000
+        set so the PS1 GPU does not treat them as transparent.
+    """
     if Image is None:
         raise RuntimeError("Pillow (PIL) não instalado. Instale com: pip install pillow")
-    img = Image.open(src_image).convert("RGB").resize((128, 128), Image.Resampling.LANCZOS)
-    pal_img = img.quantize(colors=256, method=Image.Quantize.MEDIANCUT)
-    palette = list(pal_img.getpalette() or [])
-    if len(palette) < 768:
-        palette.extend([0] * (768 - len(palette)))
-    clut = bytearray(512)
-    for i in range(256):
-        r, g, b = palette[i * 3], palette[i * 3 + 1], palette[i * 3 + 2]
-        struct.pack_into("<H", clut, i * 2, _rgb888_to_ps1_rgb555(r, g, b))
-    pixels = pal_img.tobytes()
+
+    # Resize in RGBA space: Pillow premultiplies alpha during LANCZOS resampling,
+    # so transparent pixels neither lose alpha nor bleed RGB into opaque edges.
+    with Image.open(src_image) as im:
+        rgba = im.convert("RGBA").resize((128, 128), Image.Resampling.LANCZOS)
+    px = list(rgba.getdata())
+    opaque_rgb = [p[:3] for p in px if p[3] >= 128]
+
+    clut = bytearray(512)          # entry 0 stays 0x0000 (transparent)
+    pixels = bytearray(128 * 128)  # index 0 (transparent) by default
+
+    if opaque_rgb:
+        # 1) Build the palette from opaque pixels only.
+        strip = Image.new("RGB", (len(opaque_rgb), 1))
+        strip.putdata(opaque_rgb)
+        pal_ref = strip.quantize(colors=255, method=Image.Quantize.MEDIANCUT)
+        palette = list(pal_ref.getpalette() or [])
+        if len(palette) < 255 * 3:
+            palette.extend([0] * (255 * 3 - len(palette)))
+
+        # 2) Map the full 128x128 frame to that fixed palette with Floyd-Steinberg
+        #    dithering (MEDIANCUT itself ignores the dither flag).
+        fill = opaque_rgb[0]
+        rgb_img = Image.new("RGB", (128, 128))
+        rgb_img.putdata([p[:3] if p[3] >= 128 else fill for p in px])
+        dithered = rgb_img.quantize(palette=pal_ref, dither=Image.Dither.FLOYDSTEINBERG)
+        indices = dithered.tobytes()
+
+        # 3) Palette color j maps to CLUT/pixel index j + 1 (reserve index 0).
+        for j in range(255):
+            r, g, b = palette[j * 3], palette[j * 3 + 1], palette[j * 3 + 2]
+            word = _rgb888_to_ps1_rgb555(r, g, b)
+            if word == 0x0000:
+                word = 0x8000  # STP=1: opaque black instead of GPU-transparent
+            struct.pack_into("<H", clut, (j + 1) * 2, word)
+
+        for i, p in enumerate(px):
+            if p[3] >= 128:
+                pixels[i] = indices[i] + 1  # 1..255; lower indices stay transparent
+
     assert len(pixels) == 16384
     dst_cov.parent.mkdir(parents=True, exist_ok=True)
-    dst_cov.write_bytes(bytes(clut) + pixels)
+    dst_cov.write_bytes(bytes(clut) + bytes(pixels))
 
 
 def convert_image_to_wallpaper(src_image: Path, dst_raw: Path) -> None:
@@ -306,25 +350,44 @@ def convert_image_to_wallpaper(src_image: Path, dst_raw: Path) -> None:
 # SD Card Cover / Cheat / LSD Scanner
 # ---------------------------------------------------------------------------
 
-def decode_cov_to_ppm(cov_path: Path) -> Optional[bytes]:
-    """Decodes a PicoStation .cov (16,896 B or 16,912 B with 16B GameID trailer: 512B RGB555 CLUT + 128x128 8bpp) into raw PPM (P6) bytes for tk.PhotoImage."""
+def _decode_cov_rgba(cov_path: Path) -> Optional[Tuple[List[Tuple[int, int, int, int]], bytes]]:
+    """Reads .cov (16,896 B or 16,912 B with 16B GameID trailer) into RGBA palette + pixels."""
     if not cov_path.is_file():
         return None
     try:
         data = cov_path.read_bytes()
-        if len(data) < 16896:
-            return None
-        pal: List[Tuple[int, int, int]] = []
-        for i in range(256):
-            w = struct.unpack_from("<H", data, i * 2)[0]
+    except OSError:
+        return None
+    if len(data) < 16896:
+        return None
+    pal: List[Tuple[int, int, int, int]] = []
+    for i in range(256):
+        w = struct.unpack_from("<H", data, i * 2)[0]
+        if w == 0x0000:
+            pal.append((0, 0, 0, 0))  # PS1 GPU transparent texel
+        else:
             r = (w & 0x1F) << 3
             g = ((w >> 5) & 0x1F) << 3
             b = ((w >> 10) & 0x1F) << 3
-            pal.append((r, g, b))
+            pal.append((r, g, b, 255))
+    return pal, data[512:16896]
+
+
+def decode_cov_to_ppm(cov_path: Path, background: Tuple[int, int, int] = (0, 0, 0)) -> Optional[bytes]:
+    """Decodes a PicoStation .cov into raw PPM (P6) bytes for tk.PhotoImage.
+
+    Transparent texels (CLUT word 0x0000) are composited over `background`."""
+    try:
+        decoded = _decode_cov_rgba(cov_path)
+        if decoded is None:
+            return None
+        pal, px = decoded
+        br, bg, bb = background
         rgb = bytearray(128 * 128 * 3)
-        px = data[512:16896]
         for idx, ci in enumerate(px):
-            r, g, b = pal[ci]
+            r, g, b, a = pal[ci]
+            if a == 0:
+                r, g, b = br, bg, bb
             rgb[idx * 3]     = r
             rgb[idx * 3 + 1] = g
             rgb[idx * 3 + 2] = b
@@ -334,28 +397,22 @@ def decode_cov_to_ppm(cov_path: Path) -> Optional[bytes]:
 
 
 def decode_cov_to_pil(cov_path: Path):
-    """Decodes a PicoStation .cov (16,896 B or 16,912 B with 16B GameID trailer) into a PIL RGB Image."""
-    if Image is None or not cov_path.is_file():
+    """Decodes a PicoStation .cov into a PIL RGBA Image (alpha 0 for transparent texels)."""
+    if Image is None:
         return None
     try:
-        data = cov_path.read_bytes()
-        if len(data) < 16896:
+        decoded = _decode_cov_rgba(cov_path)
+        if decoded is None:
             return None
-        pal: List[Tuple[int, int, int]] = []
-        for i in range(256):
-            w = struct.unpack_from("<H", data, i * 2)[0]
-            r = (w & 0x1F) << 3
-            g = ((w >> 5) & 0x1F) << 3
-            b = ((w >> 10) & 0x1F) << 3
-            pal.append((r, g, b))
-        rgb = bytearray(128 * 128 * 3)
-        px = data[512:16896]
+        pal, px = decoded
+        rgba = bytearray(128 * 128 * 4)
         for idx, ci in enumerate(px):
-            r, g, b = pal[ci]
-            rgb[idx * 3]     = r
-            rgb[idx * 3 + 1] = g
-            rgb[idx * 3 + 2] = b
-        return Image.frombytes("RGB", (128, 128), bytes(rgb))
+            r, g, b, a = pal[ci]
+            rgba[idx * 4]     = r
+            rgba[idx * 4 + 1] = g
+            rgba[idx * 4 + 2] = b
+            rgba[idx * 4 + 3] = a
+        return Image.frombytes("RGBA", (128, 128), bytes(rgba))
     except Exception:
         return None
 
@@ -499,6 +556,26 @@ def _get_bundled_cheats_zip() -> Optional[Path]:
     for p in candidates:
         if p.is_file():
             return p
+    return None
+
+
+def find_bundled_redump_dat() -> Optional[Path]:
+    """Localiza o DAT Redump PS1 oficial embutido (assets/redump_psx_dat.zip)."""
+    candidates: List[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "assets" / "redump_psx_dat.zip")
+    candidates.append(Path(__file__).resolve().parent / "assets" / "redump_psx_dat.zip")
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / "picostation_files" / "assets" / "redump_psx_dat.zip")
+        candidates.append(exe_dir / "assets" / "redump_psx_dat.zip")
+    for p in candidates:
+        try:
+            if p.is_file():
+                return p
+        except OSError:
+            continue
     return None
 
 
@@ -684,6 +761,494 @@ def scan_and_populate_sd(
                         log(f"[ERRO] SBI {dst_sbi.name}: {e}")
 
     return stats
+
+
+# ---------------------------------------------------------------------------
+# Forensics Add-in: Verificador de Imagens PS1 (Hash Redump / Integridade)
+# ---------------------------------------------------------------------------
+
+PS1_IMAGE_EXTS = {".cue", ".bin", ".img", ".iso", ".chd"}
+RAW_SECTOR_BYTES = 2352
+ISO_SECTOR_BYTES = 2048
+
+IMG_STATUS_REDUMP_OK = "Redump OK"
+IMG_STATUS_HASH_MISMATCH = "Hash Divergente"
+IMG_STATUS_STRUCT_OK = "Estrutura OK (sem .dat)"
+IMG_STATUS_CORRUPT = "Corrompido / Truncado"
+IMG_STATUS_NO_HASH = "Estrutura OK (sem hash Redump)"
+IMG_STATUS_NOT_IN_DAT = "Estrutura OK (sem entrada no .dat)"
+
+
+class ImageVerificationCancelled(Exception):
+    """Levantada quando o usuário cancela a verificação de imagens."""
+
+
+@dataclass
+class RedumpRom:
+    game: str
+    name: str
+    size: Optional[int]
+    crc32: str
+    md5: str
+    sha1: str
+
+
+@dataclass
+class RedumpDat:
+    path: Path
+    header_name: str
+    entries: List[RedumpRom]
+
+
+@dataclass
+class Ps1ImageResult:
+    path: Path
+    rel_path: str
+    kind: str
+    size_bytes: int
+    status: str
+    structure_ok: bool
+    crc32: str = ""
+    md5: str = ""
+    sha1: str = ""
+    details: str = ""
+    hashed: bool = False
+
+
+def _norm_dat_hash(value: str, width: int) -> str:
+    s = (value or "").strip().lower()
+    if s.startswith("0x"):
+        s = s[2:]
+    if not s or len(s) > width:
+        return ""
+    if any(ch not in "0123456789abcdef" for ch in s):
+        return ""
+    return s.zfill(width)
+
+
+def parse_redump_dat(dat_path: Path) -> RedumpDat:
+    """Carrega um .dat XML do Redump (arquivo .dat/.xml ou .zip com o .dat dentro)."""
+    dat_path = Path(dat_path)
+    try:
+        if dat_path.suffix.lower() == ".zip":
+            with zipfile.ZipFile(dat_path, "r") as zf:
+                member = next(
+                    (n for n in zf.namelist() if n.lower().endswith(".dat") and not n.endswith("/")),
+                    None,
+                )
+                if member is None:
+                    raise ValueError("arquivo .zip sem .dat Redump interno")
+                root = ET.fromstring(zf.read(member))
+        else:
+            tree = ET.parse(str(dat_path))
+            root = tree.getroot()
+    except (ET.ParseError, OSError, zipfile.BadZipFile, KeyError) as e:
+        raise ValueError(f"Falha ao ler .dat Redump: {e}") from e
+    except ValueError as e:
+        raise ValueError(f"Falha ao ler .dat Redump: {e}") from e
+    header_name = ""
+    hdr = root.find("header")
+    if hdr is not None:
+        for tag in ("name", "description"):
+            el = hdr.find(tag)
+            if el is not None and el.text and el.text.strip():
+                header_name = el.text.strip()
+                break
+    entries: List[RedumpRom] = []
+    for parent in root.iter():
+        ptag = parent.tag.split("}")[-1].lower()
+        if ptag not in ("game", "machine", "software"):
+            continue
+        game_name = (parent.attrib.get("name") or "").strip()
+        desc = parent.find("description")
+        if desc is not None and desc.text and desc.text.strip():
+            game_name = desc.text.strip()
+        for rom in parent.iter():
+            rtag = rom.tag.split("}")[-1].lower()
+            if rtag not in ("rom", "disk"):
+                continue
+            attrs = {k.lower(): (v or "").strip() for k, v in rom.attrib.items()}
+            name = attrs.get("name", "")
+            if not name:
+                continue
+            size_val: Optional[int] = None
+            if attrs.get("size"):
+                try:
+                    size_val = int(attrs["size"])
+                except ValueError:
+                    size_val = None
+            entries.append(RedumpRom(
+                game=game_name,
+                name=name,
+                size=size_val,
+                crc32=_norm_dat_hash(attrs.get("crc", ""), 8),
+                md5=_norm_dat_hash(attrs.get("md5", ""), 32),
+                sha1=_norm_dat_hash(attrs.get("sha1", ""), 40),
+            ))
+    return RedumpDat(path=dat_path, header_name=header_name or dat_path.name, entries=entries)
+
+
+def scan_ps1_images(root: Path) -> List[Path]:
+    """Lista .cue/.bin/.img/.iso/.chd sob a raiz do SD (ignora ocultos/UPDATE/PicoPlayer)."""
+    root = Path(root)
+    found: List[Path] = []
+    skip_dirs = {"update", "picoplayer", "system volume information", "$recycle.bin"}
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel = Path(dirpath).relative_to(root)
+        if str(rel) == ".":
+            dirnames[:] = sorted(d for d in dirnames if d.lower() not in skip_dirs and not d.startswith("."))
+        else:
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for fn in sorted(filenames):
+            if fn.startswith("."):
+                continue
+            if Path(fn).suffix.lower() in PS1_IMAGE_EXTS:
+                found.append(Path(dirpath) / fn)
+    found.sort(key=lambda p: str(p.relative_to(root)).lower())
+    return found
+
+
+def _resolve_cue_reference(cue_dir: Path, fname: str) -> Optional[Path]:
+    cand = cue_dir / fname
+    if cand.is_file():
+        return cand
+    base = Path(fname).name.lower()
+    try:
+        for child in cue_dir.iterdir():
+            if child.is_file() and child.name.lower() == base:
+                return child
+    except OSError:
+        pass
+    return None
+
+
+def _parse_cue_references(cue_path: Path) -> Tuple[List[str], int]:
+    try:
+        text = cue_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return [], 0
+    refs: List[str] = []
+    for line in text.splitlines():
+        m = _CUE_FILE_RE.search(line)
+        if m:
+            fname = (m.group(1) or m.group(2) or "").strip()
+            if fname and fname not in refs:
+                refs.append(fname)
+    tracks = sum(1 for line in text.splitlines() if re.match(r"^\s*TRACK\s+\d+\s+\w+", line, re.IGNORECASE))
+    return refs, tracks
+
+
+def _validate_cue(cue_path: Path) -> Tuple[List[str], str]:
+    issues: List[str] = []
+    refs, tracks = _parse_cue_references(cue_path)
+    if not refs:
+        issues.append("nenhuma referência FILE no .cue")
+    if tracks <= 0:
+        issues.append("nenhuma diretiva TRACK no .cue")
+    resolved_ok = 0
+    for ref in refs:
+        target = _resolve_cue_reference(cue_path.parent, ref)
+        if target is None:
+            issues.append(f"referência ausente: {ref}")
+            continue
+        resolved_ok += 1
+        suffix = target.suffix.lower()
+        sector = ISO_SECTOR_BYTES if suffix == ".iso" else RAW_SECTOR_BYTES
+        try:
+            size = target.stat().st_size
+        except OSError as e:
+            issues.append(f"{target.name}: erro ao ler tamanho ({e})")
+            continue
+        if size <= 0:
+            issues.append(f"{target.name}: arquivo vazio")
+        elif size % sector != 0:
+            issues.append(
+                f"{target.name}: tamanho {size} não é múltiplo de {sector} "
+                f"(resto {size % sector})"
+            )
+    detail = f"{resolved_ok} referência(s) OK" if not issues else "; ".join(issues)
+    return issues, detail
+
+
+def _validate_chd(path: Path) -> Tuple[List[str], str]:
+    issues: List[str] = []
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fp:
+            hdr = fp.read(16)
+    except OSError as e:
+        return [f"erro de leitura: {e}"], f"erro de leitura: {e}"
+    if len(hdr) < 16 or hdr[:8] != b"MComprHD":
+        issues.append("cabeçalho CHD inválido (magic MComprHD ausente)")
+    else:
+        header_len = struct.unpack(">I", hdr[8:12])[0]
+        if header_len < 124 or header_len > size:
+            issues.append(f"cabeçalho CHD inválido (header_len={header_len}, arquivo={size})")
+    detail = "cabeçalho CHD OK" if not issues else "; ".join(issues)
+    return issues, detail
+
+
+def _validate_raw_image(path: Path, sector: int) -> Tuple[List[str], str]:
+    try:
+        size = path.stat().st_size
+    except OSError as e:
+        return [f"erro de leitura: {e}"], f"erro de leitura: {e}"
+    if size <= 0:
+        return ["arquivo vazio"], "arquivo vazio"
+    rem = size % sector
+    if rem != 0:
+        msg = f"tamanho {size} não é múltiplo de {sector} (resto {rem})"
+        return [msg], msg
+    return [], f"tamanho múltiplo de {sector} bytes ({size // sector} setores)"
+
+
+def _hash_file_chunked(
+    path: Path,
+    progress_cb: Optional[Callable[[int, int, str], None]] = None,
+    cancel_cb: Optional[Callable[[], bool]] = None,
+    chunk_size: int = 4 * 1024 * 1024,
+) -> Tuple[str, str, str]:
+    md5 = hashlib.md5()
+    sha1 = hashlib.sha1()
+    crc = 0
+    total = path.stat().st_size
+    done = 0
+    with path.open("rb") as fp:
+        while True:
+            if cancel_cb and cancel_cb():
+                raise ImageVerificationCancelled()
+            buf = fp.read(chunk_size)
+            if not buf:
+                break
+            md5.update(buf)
+            sha1.update(buf)
+            crc = zlib.crc32(buf, crc)
+            done += len(buf)
+            if progress_cb:
+                progress_cb(done, total, path.name)
+    return f"{crc & 0xFFFFFFFF:08X}", md5.hexdigest().upper(), sha1.hexdigest().upper()
+
+
+def _compare_hashes_with_dat(result: Ps1ImageResult, dat: RedumpDat) -> Tuple[str, str]:
+    sha1_l = result.sha1.lower()
+    md5_l = result.md5.lower()
+    crc_l = result.crc32.lower()
+    name_l = result.path.name.lower()
+
+    def entry_matches(e: RedumpRom) -> Tuple[bool, List[str]]:
+        mismatch: List[str] = []
+        if e.size is not None and e.size != result.size_bytes:
+            mismatch.append(f"tamanho {result.size_bytes} != {e.size}")
+        if e.sha1 and sha1_l and e.sha1 != sha1_l:
+            mismatch.append("SHA-1")
+        if e.md5 and md5_l and e.md5 != md5_l:
+            mismatch.append("MD5")
+        if e.crc32 and crc_l and e.crc32 != crc_l:
+            mismatch.append("CRC32")
+        has_any = bool(e.sha1 or e.md5 or e.crc32)
+        return (has_any and not mismatch), mismatch
+
+    name_candidates = [e for e in dat.entries if e.name.lower() == name_l]
+    candidates = name_candidates
+    if not candidates:
+        for e in dat.entries:
+            if (e.sha1 and e.sha1 == sha1_l) or (e.md5 and e.md5 == md5_l) or (e.crc32 and e.crc32 == crc_l):
+                return IMG_STATUS_REDUMP_OK, f"Hash confere com '{e.name}' ({e.game})"
+        size_candidates = [e for e in dat.entries if e.size is not None and e.size == result.size_bytes]
+        if not size_candidates:
+            return IMG_STATUS_NOT_IN_DAT, f"Arquivo não consta em {dat.path.name}"
+        candidates = size_candidates
+
+    mismatch_details: List[str] = []
+    for e in candidates:
+        ok, mismatch = entry_matches(e)
+        if ok:
+            return IMG_STATUS_REDUMP_OK, f"Confere com '{e.name}' ({e.game})"
+        if mismatch:
+            mismatch_details.append(f"{e.name}: diverge em {', '.join(mismatch)}")
+        else:
+            mismatch_details.append(f"{e.name}: entrada .dat sem hash")
+    detail = mismatch_details[0] if mismatch_details else f"Entrada não confere com {dat.path.name}"
+    return IMG_STATUS_HASH_MISMATCH, detail
+
+
+def verify_ps1_images(
+    root: Path,
+    dat_path: Optional[Path] = None,
+    progress_cb: Optional[Callable[[int, int, str], None]] = None,
+    log: Optional[Callable[[str], None]] = None,
+    cancel_cb: Optional[Callable[[], bool]] = None,
+    on_result: Optional[Callable[[Ps1ImageResult], None]] = None,
+) -> Tuple[List[Ps1ImageResult], Optional[RedumpDat]]:
+    """
+    Escaneia imagens PS1 do SD e valida estrutura + hashes (CRC32/MD5/SHA-1).
+    Se `dat_path` for informado, compara com o .dat XML do Redump.
+    Pode ser cancelado via `cancel_cb` (levanta ImageVerificationCancelled).
+    """
+    root = Path(root)
+    if not root.is_dir():
+        raise ValueError(f"Pasta do SD inválida: {root}")
+
+    def _log(msg: str) -> None:
+        if log:
+            log(msg)
+
+    def _cancelled() -> bool:
+        return bool(cancel_cb and cancel_cb())
+
+    if _cancelled():
+        raise ImageVerificationCancelled()
+
+    dat: Optional[RedumpDat] = None
+    if dat_path is not None:
+        dat = parse_redump_dat(Path(dat_path))
+        _log(f"[DAT] {dat.header_name}: {len(dat.entries)} entrada(s) ROM carregada(s).")
+
+    files = scan_ps1_images(root)
+    _log(f"Encontrados {len(files)} arquivo(s) de imagem PS1 em {root}.")
+    if not files:
+        return [], dat
+
+    total_bytes = 0
+    for p in files:
+        try:
+            total_bytes += p.stat().st_size
+        except OSError:
+            pass
+    total_bytes = max(1, total_bytes)
+    done_before = 0
+    results: List[Ps1ImageResult] = []
+
+    for idx, path in enumerate(files, 1):
+        if _cancelled():
+            raise ImageVerificationCancelled()
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        rel = str(path.relative_to(root))
+        kind = path.suffix.lower().lstrip(".")
+        _log(f"[{idx}/{len(files)}] {rel} ({kind.upper()}, {size} bytes)")
+
+        issues: List[str] = []
+        detail = ""
+        if kind == "cue":
+            issues, detail = _validate_cue(path)
+        elif kind == "chd":
+            issues, detail = _validate_chd(path)
+        elif kind == "iso":
+            issues, detail = _validate_raw_image(path, ISO_SECTOR_BYTES)
+        elif kind in ("bin", "img"):
+            issues, detail = _validate_raw_image(path, RAW_SECTOR_BYTES)
+        else:
+            detail = "extensão não reconhecida"
+
+        structure_ok = not issues
+        crc32 = md5 = sha1 = ""
+        hashed = False
+        if kind in ("bin", "iso", "img"):
+            try:
+                def _prog(done: int, fsize: int, _name: str) -> None:
+                    if progress_cb:
+                        progress_cb(done_before + min(done, fsize), total_bytes, rel)
+
+                crc32, md5, sha1 = _hash_file_chunked(path, _prog, cancel_cb)
+                hashed = True
+            except ImageVerificationCancelled:
+                raise
+            except OSError as e:
+                issues.append(f"erro de leitura: {e}")
+                structure_ok = False
+
+        if not structure_ok:
+            status = IMG_STATUS_CORRUPT
+            detail = "; ".join(issues) if issues else detail
+        elif hashed:
+            if dat is None:
+                status = IMG_STATUS_STRUCT_OK
+            else:
+                status, dat_detail = _compare_hashes_with_dat(
+                    Ps1ImageResult(
+                        path=path, rel_path=rel, kind=kind, size_bytes=size,
+                        status="", structure_ok=True,
+                        crc32=crc32, md5=md5, sha1=sha1, hashed=True,
+                    ),
+                    dat,
+                )
+                detail = f"{detail}; {dat_detail}" if detail else dat_detail
+        else:
+            if dat is None:
+                status = IMG_STATUS_STRUCT_OK
+            else:
+                status = IMG_STATUS_NO_HASH
+                detail = f"{detail}; sem hash Redump comparável ({kind.upper()})"
+
+        done_before += size
+        if progress_cb:
+            progress_cb(done_before, total_bytes, rel)
+
+        res = Ps1ImageResult(
+            path=path,
+            rel_path=rel,
+            kind=kind,
+            size_bytes=size,
+            status=status,
+            structure_ok=structure_ok,
+            crc32=crc32,
+            md5=md5,
+            sha1=sha1,
+            details=detail,
+            hashed=hashed,
+        )
+        results.append(res)
+        if on_result:
+            on_result(res)
+
+    if _cancelled():
+        raise ImageVerificationCancelled()
+    return results, dat
+
+
+def find_sd_forensic_binary() -> Optional[Path]:
+    """Localiza o binário `sd-forensic` (bundle PyInstaller, app ao lado, repo, target/release|debug ou PATH)."""
+    exe = "sd-forensic.exe" if sys.platform.startswith("win") else "sd-forensic"
+    app_dir = get_app_dir()
+    repo_root = Path(__file__).resolve().parent.parent
+    candidates: List[Path] = [
+        app_dir / exe,
+        app_dir / "sd-forensic" / exe,
+        app_dir / "sd-forensic" / "target" / "release" / exe,
+        app_dir / "sd-forensic" / "target" / "debug" / exe,
+        app_dir.parent / "sd-forensic" / "target" / "release" / exe,
+        app_dir.parent / "sd-forensic" / "target" / "x86_64-pc-windows-gnu" / "release" / exe,
+        app_dir.parent / "sd-forensic" / "target" / "debug" / exe,
+        Path.cwd() / exe,
+        Path.cwd() / "sd-forensic" / "target" / "release" / exe,
+        repo_root / "sd-forensic" / "target" / "release" / exe,
+        repo_root / "sd-forensic" / "target" / "x86_64-pc-windows-gnu" / "release" / exe,
+        repo_root / "sd-forensic" / "target" / "debug" / exe,
+    ]
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        bundled: List[Path] = []
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            bundled.append(Path(meipass) / exe)
+        bundled.extend([
+            exe_dir / "picostation_files" / exe,
+            exe_dir / exe,
+            exe_dir / "sd-forensic" / exe,
+            exe_dir / "sd-forensic" / "target" / "release" / exe,
+        ])
+        candidates = bundled + candidates
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
+    which = shutil.which("sd-forensic")
+    return Path(which) if which else None
 
 
 # ---------------------------------------------------------------------------

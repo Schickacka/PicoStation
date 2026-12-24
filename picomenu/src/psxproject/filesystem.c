@@ -13,6 +13,71 @@
 
 // Internal global variable for this lib. Hides away the rootDirData for internal use.
 uint8_t rootDirData[2048];
+static uint32_t s_rootDirLba  = 0;
+static uint32_t s_rootDirSize = 0;
+
+static char fsAsciiLower(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+}
+
+static bool isoNameMatch(const char *entryName, const char *query) {
+    if (!entryName || !query) return false;
+    size_t elen = strlen(entryName);
+    size_t qlen = strlen(query);
+    if (elen >= 2u && entryName[elen - 2u] == ';' && entryName[elen - 1u] == '1') {
+        elen -= 2u;
+    }
+    if (qlen >= 2u && query[qlen - 2u] == ';' && query[qlen - 1u] == '1') {
+        qlen -= 2u;
+    }
+    if (elen != qlen) return false;
+    for (size_t i = 0; i < elen; i++) {
+        if (fsAsciiLower(entryName[i]) != fsAsciiLower(query[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool scanDirSector(uint8_t *sectorBuf, const char *filename, DirectoryEntry *out) {
+    DirectoryEntry tmp;
+    uint8_t recLen;
+    int offset = 0;
+    while (offset < 2048) {
+        if (parseDirRecord(&sectorBuf[offset], (uint32_t)(2048 - offset), &recLen, &tmp)) {
+            break;
+        }
+        offset += recLen;
+        DEBUG_PRINT(" Read file name: %s\t| %s\n", tmp.name, isoNameMatch(tmp.name, filename) ? "True" : "False");
+        if (isoNameMatch(tmp.name, filename)) {
+            if (out) *out = tmp;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool findInRootDir(const char *filename, DirectoryEntry *out) {
+    if (scanDirSector(rootDirData, filename, out)) {
+        return true;
+    }
+    if (s_rootDirSize <= 2048u || s_rootDirLba == 0u) {
+        return false;
+    }
+    uint32_t numSectors = (s_rootDirSize + 2047u) / 2048u;
+    if (numSectors > 16u) numSectors = 16u;
+    uint8_t secBuf[2048];
+    for (uint32_t s = 1u; s < numSectors; s++) {
+        startCDROMRead(s_rootDirLba + s, secBuf, 1, 2048, true, true);
+        if (!waitingForInt5) {
+            return false;
+        }
+        if (scanDirSector(secBuf, filename, out)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 
 int initFilesystem(void){
@@ -64,10 +129,13 @@ int parseDirRecord(uint8_t *dataSector, uint32_t remaining, uint8_t *recordLengt
 }
 
 
-// Gets the 2048 bytes that make up the root directory
+// Gets the first 2048 bytes of the root directory and records its full LBA/size
 int getRootDirData(void *rootDirData){
    uint8_t buffer[2048];
    uint32_t rootDirLBA;
+
+   s_rootDirLba  = 0;
+   s_rootDirSize = 0;
 
    // Read the PVD sector into ram
    startCDROMRead(
@@ -78,15 +146,18 @@ int getRootDirData(void *rootDirData){
       true,
       true
    );
+   if (!waitingForInt5) {
+      return -1;
+   }
 
 	if (strncmp((char *) &buffer[8], "PLAYSTATION", 11))
 	{
 		return -1;
 	}
-   // Get the LBA for the root directory.
-   getRootDirLba(buffer, &rootDirLBA);
+   // Get the LBA and byte size for the root directory.
+   uint32_t dirSize = getRootDirLba(buffer, &rootDirLBA);
 
-   // Read the contents of the root directory.
+   // Read the first sector of the root directory.
    startCDROMRead(
       rootDirLBA,
       rootDirData,
@@ -95,55 +166,31 @@ int getRootDirData(void *rootDirData){
       true,
       true
    );
-   
+   if (!waitingForInt5) {
+      return -1;
+   }
+
+   s_rootDirLba  = rootDirLBA;
+   s_rootDirSize = dirSize;
 	return 0;
 }
 
 #include <stdio.h>
 
-/// @brief Get the LBA to the file with a given filename, assuming it is stored in the root directory.
-/// @param rootDirData Pointer to the root directory data.
+/// @brief Get the LBA to the file with a given filename in the root directory.
 /// @param filename String containing the filename of the requested file.
 /// @return LBA to file or 0 if not found.
 uint32_t getLbaToFile(const char *filename){
     DirectoryEntry directoryEntry;
-    uint8_t  recLen;
-    int offset = 0;
-    while(offset < 2048){
-        if(parseDirRecord(
-            &rootDirData[offset], (uint32_t)(2048 - offset),
-            &recLen,
-            &directoryEntry
-        )){
-           break;
-        }
-        offset += recLen;
-        DEBUG_PRINT(" Read file name: %s\t| %s\n", directoryEntry.name, __builtin_strcmp(directoryEntry.name, filename) ? "False" : "True");
-
-        if(!__builtin_strcmp(directoryEntry.name, filename)){
-            return directoryEntry.lba;
-        }
+    if (findInRootDir(filename, &directoryEntry)) {
+        return directoryEntry.lba;
     }
     return 0;
 }
 
 bool getFileInfo(const char *filename, DirectoryEntry *output){
-    uint8_t  recLen;
-    int offset = 0;
-    initFilesystem();
-    while(offset < 2048){
-        if(parseDirRecord(
-            &rootDirData[offset], (uint32_t)(2048 - offset),
-            &recLen,
-            output
-        ))
-           break;
-
-        offset += recLen;
-        DEBUG_PRINT(" Read file name: %s\t| %s\n", output->name, __builtin_strcmp(output->name, filename) ? "False" : "True");
-
-        if(!__builtin_strcmp(output->name, filename))
-            return true;
+    if (initFilesystem() != 0) {
+        return false;
     }
-    return false; // file not found
+    return findInRootDir(filename, output);
 }

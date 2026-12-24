@@ -130,9 +130,10 @@ ChannelMask getFreeChannels(int count){
 
 void stopChannels(ChannelMask mask){
     mask &= ALL_CHANNELS;
+    const ChannelMask origMask = mask;
 
-    SPU_FLAG_OFF1 = mask & 0xffff;
-    SPU_FLAG_OFF2 = mask >> 16;
+    SPU_FLAG_OFF1 = origMask & 0xffff;
+    SPU_FLAG_OFF2 = origMask >> 16;
 
     for(Channel ch = 0; mask; ch++, mask >>= 1){
         if(!(mask & 1)){
@@ -145,8 +146,8 @@ void stopChannels(ChannelMask mask){
         SPU_CH_ADDR(ch)  = DUMMY_BLOCK_OFFSET / 8;
     }
 
-    SPU_FLAG_ON1 = mask & 0xffff;
-    SPU_FLAG_ON2 = mask >> 16;
+    SPU_FLAG_ON1 = origMask & 0xffff;
+    SPU_FLAG_ON2 = origMask >> 16;
 }
 
 size_t upload(uint32_t offset, const void *data, size_t length, bool wait){

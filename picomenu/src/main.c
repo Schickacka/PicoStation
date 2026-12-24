@@ -28,6 +28,8 @@
 #include "pm_pslogo.h"
 #include "pm_sysinfo.h"
 #include "pm_settings.h"
+#include "pm_padtest.h"
+#include "pm_mcman.h"
 #include "pm_ui.h"
 #include "picoplayer.h"
 #include "pu20_skin.h"
@@ -38,9 +40,9 @@
 #define MAX_FILES     4096
 #define SFX_VOL       10922
 
-#define PICOSTATION_RELEASE_STR "Release 2.7"
-#define PICOMENU_RELEASE_STR    "Release 2.6"
-#define PICOPLAYER_RELEASE_STR  "Release 2.2"
+#define PICOSTATION_RELEASE_STR "Release 2.8"
+#define PICOMENU_RELEASE_STR    "Release 2.7"
+#define PICOPLAYER_RELEASE_STR  "Release 2.4"
 
 #define COVER_PART_BYTES 2114
 #define COVER_PARTS      8
@@ -62,7 +64,10 @@ typedef enum {
     MENU_ACTION_OPEN_PLAYER = 9,
     MENU_ACTION_OPEN_PLAYER_GAME = 10,
     MENU_ACTION_OPEN_SYSINFO = 11,
-    MENU_ACTION_OPEN_SETTINGS = 12
+    MENU_ACTION_OPEN_SETTINGS = 12,
+    MENU_ACTION_OPEN_TOOLS = 13,
+    MENU_ACTION_OPEN_PADTEST = 14,
+    MENU_ACTION_OPEN_MCMAN = 15
 } MenuAction;
 
 typedef enum {
@@ -70,7 +75,10 @@ typedef enum {
     OVERLAY_OPTIONS,
     OVERLAY_CHEATS,
     OVERLAY_BOOTING,
-    OVERLAY_SETTINGS
+    OVERLAY_SETTINGS,
+    OVERLAY_TOOLS,
+    OVERLAY_PADTEST,
+    OVERLAY_MCMAN
 } OverlayMode;
 
 // Heap-allocated large buffers (keeps .psexe < 100 KB and ISO well under LBA 100!)
@@ -94,6 +102,8 @@ static bool        s_sysInfoOpen = false;
 static uint32_t    s_sysInfoRefreshTick = 0;
 static OverlayMode s_overlay = OVERLAY_NONE;
 static int         s_optSelected = 0;
+static int         s_toolsSelected = 0;
+static const char *s_toolsStatus = NULL;
 static bool        s_playerOpen = false;
 static uint16_t    s_playerPrev = 0;
 /* Bordas de botao latcheadas entre polls (tick pesado do PiP estica a
@@ -131,65 +141,6 @@ static void playSfxSlide(void) {
 }
 
 static uint32_t ssRand(void);
-
-#define SNOW_COUNT 36
-typedef struct {
-    int32_t x;
-    int32_t y;
-    int32_t vy;
-    uint8_t phase;
-} SnowFlake;
-
-static SnowFlake s_snow[SNOW_COUNT];
-static bool      s_snowInited = false;
-static uint32_t  s_snowLastFrame = 0xFFFFFFFFu;
-
-static void drawMenuSnow(DMAChain *chain) {
-    static const int8_t kSway[16] = { -2, -2, -1, 0, 1, 2, 2, 2, 2, 2, 1, 0, -1, -2, -2, -2 };
-    if (!s_snowInited) {
-        for (int i = 0; i < SNOW_COUNT; i++) {
-            s_snow[i].x     = (int32_t)(ssRand() % (uint32_t)SCREEN_WIDTH) << 8;
-            s_snow[i].y     = (int32_t)(ssRand() % (uint32_t)SCREEN_HEIGHT) << 8;
-            s_snow[i].vy    = (i < 22)
-                            ? (90 + (int32_t)(ssRand() % 70u))
-                            : (185 + (int32_t)(ssRand() % 105u));
-            s_snow[i].phase = (uint8_t)(ssRand() & 63u);
-        }
-        s_snowInited = true;
-    }
-
-    if (s_snowLastFrame != s_frame) {
-        s_snowLastFrame = s_frame;
-        for (int i = 0; i < SNOW_COUNT; i++) {
-            s_snow[i].y += s_snow[i].vy;
-            if (s_snow[i].y >= (SCREEN_HEIGHT << 8)) {
-                s_snow[i].y -= (SCREEN_HEIGHT << 8);
-                s_snow[i].x  = (int32_t)(ssRand() % (uint32_t)SCREEN_WIDTH) << 8;
-            }
-            if ((s_frame & 7u) == ((uint32_t)i & 7u)) {
-                s_snow[i].phase++;
-                int32_t dx = (int32_t)kSway[(s_snow[i].phase >> 2) & 15u] << 6;
-                s_snow[i].x += dx;
-                if (s_snow[i].x < 0) s_snow[i].x += (SCREEN_WIDTH << 8);
-                else if (s_snow[i].x >= (SCREEN_WIDTH << 8)) s_snow[i].x -= (SCREEN_WIDTH << 8);
-            }
-        }
-    }
-
-    const RgbColor colFar  = (g_cfg.theme == PM_THEME_PSONE_SLIM)
-                           ? (RgbColor){0xEC, 0xF0, 0xFA}
-                           : (RgbColor){0xC4, 0xD2, 0xEC};
-    const RgbColor colNear = {0xFF, 0xFF, 0xFF};
-    for (int i = 0; i < SNOW_COUNT; i++) {
-        int px = (int)(s_snow[i].x >> 8);
-        int py = (int)(s_snow[i].y >> 8);
-        if (i < 22) {
-            pmDrawSolidRect(chain, px, py, 1, 1, colFar);
-        } else {
-            pmDrawSolidRect(chain, px, py, 2, 2, colNear);
-        }
-    }
-}
 
 static void drawSantaHat(DMAChain *chain, int logoX, int logoY) {
     /* Pixel-art Santa hat perched cleanly over the 'P' of PicoStation logo */
@@ -241,7 +192,7 @@ static void drawMenuBackground(DMAChain *chain, bool allowWallpaper) {
         }
     }
     if (g_cfg.snow) {
-        drawMenuSnow(chain);
+        pmDrawMenuSnow(chain, s_frame);
     }
 }
 
@@ -985,6 +936,99 @@ static void drawOptionsOverlay(DMAChain *chain, uint16_t buttons, uint16_t prevB
     pmPrintString(chain, &s_fontTex, 30, 30 + innerH + 5, footer, 170);
 }
 
+static void drawToolsOverlay(DMAChain *chain, uint16_t buttons, uint16_t prevButtons,
+                             MenuAction *outAction) {
+    uint16_t pressed = (uint16_t)(~prevButtons & buttons);
+    const int boxX = 28;
+    const int boxY = 48;
+    const int boxW = 264;
+    const int boxH = 136;
+    const int itemCount = 5;
+
+    pmDrawBox(chain, boxX, boxY, boxW, boxH, true, g_cfg.filelist, false);
+    pmPrintString(chain, &s_fontTex, boxX + 8, boxY + 5, g_lang->tools, boxX + boxW - 6);
+    pmDrawSolidRect(chain, boxX + 6, boxY + 21, boxW - 12, 1, g_cfg.frame);
+
+    if (pressed & (g_cfg.backMask | BUTTON_MASK_SELECT)) {
+        s_toolsStatus = NULL;
+        s_overlay = OVERLAY_NONE;
+        sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
+        resetCoverIfNeeded();
+        return;
+    } else if (pressed & BUTTON_MASK_DOWN) {
+        s_toolsSelected = (s_toolsSelected + 1) % itemCount;
+        s_toolsStatus = NULL;
+        sound_playOnChannel(&s_sfxClick, SFX_VOL, SFX_VOL, 0);
+    } else if (pressed & BUTTON_MASK_UP) {
+        s_toolsSelected = (s_toolsSelected > 0) ? (s_toolsSelected - 1) : (itemCount - 1);
+        s_toolsStatus = NULL;
+        sound_playOnChannel(&s_sfxClick, SFX_VOL, SFX_VOL, 0);
+    } else if (pressed & g_cfg.openMask) {
+        if (s_toolsSelected == 0) {
+            s_toolsStatus = NULL;
+            s_overlay = OVERLAY_NONE;
+            *outAction = MENU_ACTION_OPEN_MCMAN;
+            sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
+            return;
+        } else if (s_toolsSelected == 1) {
+            s_toolsStatus = NULL;
+            s_overlay = OVERLAY_NONE;
+            *outAction = MENU_ACTION_OPEN_PADTEST;
+            sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
+            return;
+        } else if (s_toolsSelected == 2) {
+            s_toolsStatus = NULL;
+            s_overlay = OVERLAY_NONE;
+            *outAction = MENU_ACTION_OPEN_SYSINFO;
+            sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
+            return;
+        } else if (s_toolsSelected == 3) {
+            s_toolsStatus = NULL;
+            s_overlay = OVERLAY_NONE;
+            *outAction = MENU_ACTION_BOOTLOADER;
+            sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
+            return;
+        } else {
+            s_toolsStatus = NULL;
+            s_overlay = OVERLAY_NONE;
+            s_creditsOpen = true;
+            sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
+            return;
+        }
+    }
+
+    const char *labels[5] = {
+        g_lang->mcManager,
+        g_lang->padTester,
+        g_lang->sysInfo,
+        g_lang->sysUpdater,
+        g_lang->credits
+    };
+
+    for (int i = 0; i < itemCount; i++) {
+        int y = boxY + 28 + i * 16;
+        if (i == s_toolsSelected) {
+            pmStepCursorAnimation();
+            pmDrawSolidRect(chain, boxX + 6, y - 1, boxW - 12, 14, g_cfg.cursor);
+        }
+        pmPrintString(chain, &s_fontTex, boxX + 12, y, labels[i], boxX + boxW - 8);
+    }
+
+    pmDrawSolidRect(chain, boxX + 6, boxY + 111, boxW - 12, 1, g_cfg.frame);
+    if (s_toolsStatus) {
+        int sw = pmMeasureString(s_toolsStatus);
+        int sx = boxX + (boxW - sw) / 2;
+        if (sx < boxX + 6) sx = boxX + 6;
+        pmPrintString(chain, &s_fontTex, sx, boxY + 116, s_toolsStatus, boxX + boxW - 6);
+    } else {
+        char footer[64];
+        snprintf(footer, sizeof(footer), "%c OK      %c %s",
+                 (char)g_cfg.openGlyph, (char)g_cfg.backGlyph, g_lang->back);
+        int fw = pmMeasureString(footer);
+        pmPrintString(chain, &s_fontTex, boxX + (boxW - fw) / 2, boxY + 116, footer, boxX + boxW - 6);
+    }
+}
+
 static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButtons,
                            MenuAction *outAction, uint16_t fileCount, uint16_t *selectedIdx) {
     const bool styleFull = (g_cfg.style == 1);
@@ -997,9 +1041,9 @@ static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButto
 
     uint16_t pressed = (uint16_t)(~prevButtons & buttons);
 
-    // System Information screen (opened from Credits via TRIANGLE)
+    // System Information screen
     if (s_sysInfoOpen) {
-        if (pressed & (BUTTON_MASK_SELECT | BUTTON_MASK_TRIANGLE | g_cfg.backMask)) {
+        if (pressed & g_cfg.backMask) {
             s_sysInfoOpen = false;
             sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
             resetCoverIfNeeded();
@@ -1040,28 +1084,17 @@ static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButto
         s_holdRepeat = 0;
     }
 
-    // SELECT toggles credits screen (root directory only, or to close)
-    if ((pressed & BUTTON_MASK_SELECT) && (s_dirDepth == 0 || s_creditsOpen)) {
-        bool creditsWasOpen = s_creditsOpen;
-        s_creditsOpen = !s_creditsOpen;
-        sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
-        if (creditsWasOpen && !s_creditsOpen) {
-            resetCoverIfNeeded();
-        }
-    }
-
     if (*outAction != MENU_ACTION_NONE) {
         pmPrintString(chain, &s_fontTex, 40, 40, g_lang->loading, 310);
         return;
     }
 
     if (s_creditsOpen) {
-        if (pressed & BUTTON_MASK_TRIANGLE) {
-            *outAction = MENU_ACTION_OPEN_SYSINFO;
+        if (pressed & g_cfg.backMask) {
+            s_creditsOpen = false;
             sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
-        } else if (((buttons & (BUTTON_MASK_L1 | BUTTON_MASK_R1)) == (BUTTON_MASK_L1 | BUTTON_MASK_R1)) &&
-                   (pressed & (BUTTON_MASK_L1 | BUTTON_MASK_R1))) {
-            *outAction = MENU_ACTION_BOOTLOADER;
+            resetCoverIfNeeded();
+            return;
         }
         int tx = boxX + 8;
         int ty = boxY + 8;
@@ -1077,22 +1110,9 @@ static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButto
                  g_lang->hugeThanks);
         pmPrintString(chain, &s_fontTex, tx, ty + 78, thanks, maxTextX);
 
-        char footL[48], footM[48], footR[48];
-        snprintf(footL, sizeof(footL), "\x8c %s", g_lang->back);
-        snprintf(footM, sizeof(footM), "\x95 %s", g_lang->sysInfo);
-        snprintf(footR, sizeof(footR), "\x8d+\x8e %s", g_lang->updater);
-
-        int wR = pmMeasureString(footR);
-        int xR = SCREEN_WIDTH - 10 - wR;
-        int wM = pmMeasureString(footM);
-        int xM = (SCREEN_WIDTH - wM) / 2;
-        int leftEnd = 10 + pmMeasureString(footL) + 6;
-        if (xM < leftEnd) xM = leftEnd;
-        if (xM + wM > xR - 6) xM = xR - 6 - wM;
-
-        pmPrintString(chain, &s_fontTex, 10, 215, footL, xM - 2);
-        pmPrintString(chain, &s_fontTex, xM, 215, footM, xR - 2);
-        pmPrintString(chain, &s_fontTex, xR, 215, footR, SCREEN_WIDTH - 4);
+        char footL[48];
+        snprintf(footL, sizeof(footL), "%c %s", (char)g_cfg.backGlyph, g_lang->back);
+        pmPrintString(chain, &s_fontTex, 10, 215, footL, SCREEN_WIDTH - 4);
         return;
     }
 
@@ -1140,6 +1160,10 @@ static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButto
         }
         if ((pressed & BUTTON_MASK_TRIANGLE) && !s_creditsOpen && *outAction == MENU_ACTION_NONE) {
             *outAction = MENU_ACTION_OPEN_SETTINGS;
+            sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
+        }
+        if ((pressed & BUTTON_MASK_SELECT) && !s_creditsOpen && *outAction == MENU_ACTION_NONE) {
+            *outAction = MENU_ACTION_OPEN_TOOLS;
             sound_playOnChannel(&s_sfxSlide, SFX_VOL, SFX_VOL, 1);
         }
     }
@@ -1233,6 +1257,7 @@ static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButto
             pmPrintString(chain, &s_fontTex, 10, 215, footer, 312);
         } else {
             char leftBuf[48];
+            char toolsBuf[48];
             const char *items[4];
             int widths[4];
             int count = 0;
@@ -1241,7 +1266,8 @@ static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButto
                          (char)g_cfg.openGlyph, g_lang->open);
                 items[count++] = leftBuf;
             }
-            items[count++] = "\x8c Info";
+            snprintf(toolsBuf, sizeof(toolsBuf), "\x8c %s", g_lang->tools);
+            items[count++] = toolsBuf;
             if (!noSdState) {
                 items[count++] = "\x90 PicoPlayer";
             }
@@ -1487,7 +1513,7 @@ int main(int argc, const char **argv) {
         // transient mid-scroll rumble blips).
         waitForDMADone();
         waitForGP0Ready();
-        uint16_t buttons = getButtons(g_cfg.openMask, g_cfg.backMask);
+        uint16_t buttons = (s_overlay == OVERLAY_PADTEST) ? 0u : getButtons(g_cfg.openMask, g_cfg.backMask);
         bool lidModalFromPlayer = false;
 
         if (s_playerOpen) {
@@ -1567,7 +1593,7 @@ int main(int argc, const char **argv) {
              * cruza o limiar e derruba quadros — na 2.4 esse poll nao
              * existia e o FS era liso. Em FS o poll do topo do loop ja
              * basta p/ SELECT/CIRCLE/START. */
-            if (!picoplayer_is_video_fullscreen() && !s_ssWakeLatch) {
+            if (!picoplayer_is_video_fullscreen() && !picoplayer_is_scope() && !s_ssWakeLatch) {
                 uint16_t nowB = getButtons(g_cfg.openMask, g_cfg.backMask);
                 s_playerLatchedPressed |= (uint16_t) (~buttons & nowB);
             }
@@ -1619,52 +1645,75 @@ int main(int argc, const char **argv) {
 
             bool hasChain   = (chain->nextPacket != chain->data);
             bool needFresh  = picoplayer_needs_fresh_vblank();
+            bool inScope    = picoplayer_is_scope();
 
-            if (hasChain) {
-                *(chain->nextPacket) = gp0_endTag(0);
-                waitForGP0Ready();
-            }
-            if (needFresh || (hasChain && vblank)) {
-                /* Wait for a FRESH VBlank edge so both UI dirty rects (0.3 ms)
-                 * and PiP MDEC upload (0.3..5.2 ms) start strictly at scanline
-                 * 240 — ZERO list flicker AND ZERO PiP vertical tearing! */
-                vblank = false;
-                {
-                    /* Spin puro (forma 2.4): polls de pad aqui dentro atrasavam
-                     * o present p/ depois da borda do VBlank (frames perdidos
-                     * em fullscreen — beta10). Taps durante o tick continuam
-                     * cobertos pelo poll pos-tick acima (fora do fullscreen). */
-                    while (!vblank) {
-                        __asm__ volatile("");
-                    }
-                }
-                vblank = false;
-            } else {
-                waitForVblank();
-            }
-            /* In 640x480i interlaced mode, commit UI updates strictly at the start of
-             * an EVEN field (GP1 bit 13 == 0) so HDMI/TV weave deinterlacers always
-             * pair matching Even+Odd fields — eliminates 1px black combing stripes on
-             * the moving cursor and scrolling list items without affecting video PiP. */
-            if (hasChain && !needFresh && !picoplayer_is_video_fullscreen() &&
-                (anyInput || !picoplayer_in_video_mode()) &&
-                (GPU_GP1 & GP1_STAT_FB_VRES_BITMASK) == GP1_STAT_FB_VRES_512 &&
-                (GPU_GP1 & GP1_STAT_DISP_FIELD_BITMASK) == GP1_STAT_DISP_FIELD_ODD) {
-                vblank = false;
-                while (!vblank) {
-                    __asm__ volatile("");
-                }
-                vblank = false;
-            }
-            picoplayer_present_vblank();
-            if (hasChain) {
-                sendLinkedList(chain->data);
-                if (needFresh) {
+            if (inScope) {
+                if (hasChain) {
+                    *(chain->nextPacket) = gp0_endTag(0);
+                    waitForGP0Ready();
+                    sendLinkedList(chain->data);
                     waitForDMADone();
                     waitForGP0Ready();
                 }
+                {
+                    /* Wait for a fresh VBlank edge via g_vblankCounter so fast
+                     * patterns (<16 ms) hold 60 fps while heavy patterns that
+                     * overran mid-scanout snap cleanly to the next VBlank
+                     * instead of consuming a stale flag (0 tearing). */
+                    uint32_t vbNow = g_vblankCounter;
+                    while (g_vblankCounter == vbNow) {
+                        __asm__ volatile("");
+                    }
+                    vblank = false;
+                }
+                picoplayer_present_vblank();
+            } else {
+                if (hasChain) {
+                    *(chain->nextPacket) = gp0_endTag(0);
+                    waitForGP0Ready();
+                }
+                if (needFresh || (hasChain && vblank)) {
+                    /* Wait for a FRESH VBlank edge so both UI dirty rects (0.3 ms)
+                     * and PiP MDEC upload (0.3..5.2 ms) start strictly at scanline
+                     * 240 — ZERO list flicker AND ZERO PiP vertical tearing! */
+                    vblank = false;
+                    {
+                        /* Spin puro (forma 2.4): polls de pad aqui dentro atrasavam
+                         * o present p/ depois da borda do VBlank (frames perdidos
+                         * em fullscreen — beta10). Taps durante o tick continuam
+                         * cobertos pelo poll pos-tick acima (fora do fullscreen). */
+                        while (!vblank) {
+                            __asm__ volatile("");
+                        }
+                    }
+                    vblank = false;
+                } else {
+                    waitForVblank();
+                }
+                /* In 640x480i interlaced mode, commit UI updates strictly at the start of
+                 * an EVEN field (GP1 bit 13 == 0) so HDMI/TV weave deinterlacers always
+                 * pair matching Even+Odd fields — eliminates 1px black combing stripes on
+                 * the moving cursor and scrolling list items without affecting video PiP. */
+                if (hasChain && !needFresh && !picoplayer_is_video_fullscreen() &&
+                    (anyInput || !picoplayer_in_video_mode()) &&
+                    (GPU_GP1 & GP1_STAT_FB_VRES_BITMASK) == GP1_STAT_FB_VRES_512 &&
+                    (GPU_GP1 & GP1_STAT_DISP_FIELD_BITMASK) == GP1_STAT_DISP_FIELD_ODD) {
+                    vblank = false;
+                    while (!vblank) {
+                        __asm__ volatile("");
+                    }
+                    vblank = false;
+                }
+                picoplayer_present_vblank();
+                if (hasChain) {
+                    sendLinkedList(chain->data);
+                    if (needFresh) {
+                        waitForDMADone();
+                        waitForGP0Ready();
+                    }
+                }
+                picoplayer_post_present();
             }
-            picoplayer_post_present();
 
             /* Idle counting for the player screensaver (only when nothing
              * is playing: stopped/paused grid or paused video). */
@@ -1773,11 +1822,15 @@ int main(int argc, const char **argv) {
         // Anti-Burn-in DVD Screensaver: configurable timeout via config.ini (default 60s; 0=off)
         const uint32_t ssTimeout = (uint32_t)g_cfg.screensaverSec * (isPal ? 50u : 60u);
         if (s_screensaverActive) {
-            if (buttons != 0) {
+            bool wakeInput = (s_overlay == OVERLAY_PADTEST) ? pmPadTestPollAnyWake() : (buttons != 0);
+            if (wakeInput) {
                 s_screensaverActive = false;
                 s_idleFrames = 0;
                 s_ssWakeLatch = true; // Keep swallowing input until all buttons are released!
                 buttons = 0;
+                if (s_overlay == OVERLAY_PADTEST) {
+                    pmPadTestOnScreensaverWake();
+                }
             } else {
                 screensaverStepAndDraw(chain);
                 *(chain->nextPacket) = gp0_endTag(0);
@@ -1789,16 +1842,26 @@ int main(int argc, const char **argv) {
                 continue;
             }
         } else if (s_ssWakeLatch) {
-            if (buttons == 0) {
+            if (s_overlay == OVERLAY_PADTEST) {
+                // Pad Tester handles its own wake latch via padPollRaw()
+                s_ssWakeLatch = false;
+            } else if (buttons == 0) {
                 s_ssWakeLatch = false;
             } else {
                 buttons = 0;
             }
             s_idleFrames = 0;
         } else if (ssTimeout > 0u &&
-                   (s_overlay == OVERLAY_NONE || s_overlay == OVERLAY_SETTINGS || s_overlay == OVERLAY_OPTIONS) &&
+                   (s_overlay == OVERLAY_NONE ||
+                    s_overlay == OVERLAY_SETTINGS ||
+                    s_overlay == OVERLAY_OPTIONS ||
+                    s_overlay == OVERLAY_TOOLS ||
+                    s_overlay == OVERLAY_CHEATS ||
+                    s_overlay == OVERLAY_PADTEST ||
+                    (s_overlay == OVERLAY_MCMAN && !pmMcManIsBusy())) &&
                    pendingAction == MENU_ACTION_NONE) {
-            if (buttons != 0) {
+            bool hasInput = (s_overlay == OVERLAY_PADTEST) ? pmPadTestHasActivity() : (buttons != 0);
+            if (hasInput) {
                 s_idleFrames = 0;
             } else if (++s_idleFrames >= ssTimeout) {
                 screensaverStart();
@@ -1856,6 +1919,30 @@ int main(int argc, const char **argv) {
 
         if (s_overlay == OVERLAY_NONE) {
             drawMainScreen(chain, buttons, prevButtons, &pendingAction, fileCount, &selectedIdx);
+        } else if (s_overlay == OVERLAY_PADTEST) {
+            bool stillOpen = pmPadTestDrawAndUpdate(chain, &s_fontTex, playSfxClick, playSfxSlide);
+            if (!stillOpen) {
+                pmPadTestLeave();
+                s_overlay = OVERLAY_NONE;
+                s_ssWakeLatch = true;
+                s_idleFrames = 0;
+                resetCoverIfNeeded();
+            }
+        } else if (s_overlay == OVERLAY_MCMAN) {
+            bool stillOpen = pmMcManDrawAndUpdate(chain, &s_fontTex, buttons, prevButtons,
+                                                  playSfxClick, playSfxSlide);
+            if (!stillOpen) {
+                pmMcManLeave();
+                if (pmMcManDirChanged()) {
+                    fileCount = pmLoadDirectoryListing(PICO_CMD_GOTO_ROOT, 0);
+                    selectedIdx = 0;
+                    s_dirDepth = 0;
+                }
+                s_overlay = OVERLAY_NONE;
+                s_ssWakeLatch = true;
+                s_idleFrames = 0;
+                resetCoverIfNeeded();
+            }
         } else {
             // Render main list dimmed/static behind active modal
             drawMainScreen(chain, 0, 0, &pendingAction, fileCount, &selectedIdx);
@@ -1880,6 +1967,8 @@ int main(int argc, const char **argv) {
                     s_overlay = OVERLAY_NONE;
                     resetCoverIfNeeded();
                 }
+            } else if (s_overlay == OVERLAY_TOOLS) {
+                drawToolsOverlay(chain, buttons, prevButtons, &pendingAction);
             }
         }
 
@@ -1953,6 +2042,19 @@ int main(int argc, const char **argv) {
         } else if (pendingAction == MENU_ACTION_OPEN_SETTINGS) {
             cancelInFlightCover();
             s_overlay = OVERLAY_SETTINGS;
+        } else if (pendingAction == MENU_ACTION_OPEN_TOOLS) {
+            cancelInFlightCover();
+            s_toolsSelected = 0;
+            s_toolsStatus = NULL;
+            s_overlay = OVERLAY_TOOLS;
+        } else if (pendingAction == MENU_ACTION_OPEN_PADTEST) {
+            cancelInFlightCover();
+            pmPadTestEnter();
+            s_overlay = OVERLAY_PADTEST;
+        } else if (pendingAction == MENU_ACTION_OPEN_MCMAN) {
+            cancelInFlightCover();
+            pmMcManEnter(fileCount);
+            s_overlay = OVERLAY_MCMAN;
         } else if (pendingAction == MENU_ACTION_OPEN_OPTIONS) {
             s_optSelected  = 0;
             s_launchOptOc  = g_cfg.optOverclock;

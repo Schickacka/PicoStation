@@ -3,10 +3,10 @@
 > **Regra de ouro:** Sempre consultar este arquivo antes de propor ou implementar novos recursos, para nunca duplicar ou esquecer nada que já existe no projeto. Atualizar este documento a cada nova funcionalidade concluída.
 
 **Versões atuais:**
-- **PicoStation Firmware (RP2040):** `Release 2.7`
-- **PicoMenu (PS1 Loader):** `Release 2.6` (Configurações + Save Híbrido + Modo Natal + Tampa Aberta/Hot-Swap)
-- **PicoPlayer (Audio + MDEC/STR Video):** `Release 2.2`
-- **PicoManager (Desktop):** `2.5`
+- **PicoStation Firmware (RP2040):** `Release 2.8`
+- **PicoMenu (PS1 Loader):** `Release 2.7` (Hub Ferramentas + Gerenciador de Memory Cards + Diagnóstico de Controles + Auditoria BIOS)
+- **PicoPlayer (Audio + MDEC/STR Video):** `Release 2.4` (SoundScope 24 padrões fiel à BIOS sem tearing + correção de troca de vídeos)
+- **PicoManager (Desktop):** `2.6` *(inalterado)*
 
 ---
 
@@ -24,7 +24,8 @@
 - **Estabilidade USB & Bootloader SD (`CMakeLists.txt`, `tools/picostation-sdcard-bootloader-main/bootloaderpicostation.uf2`):** `PICO_FLASH_SPI_CLKDIV=4` no `bs2_default` para boot direto confiável via USB em `PU-8`/`PU-18` mantendo total compatibilidade com atualizações em `SD:/UPDATE/` via `bootloaderpicostation.uf2` (`0BSD`). Persistência via `EXTENDED_SAVE_CFG` (`config.tmp` → `f_sync` → rotação `config.ini→config.bak` → `f_rename`): uma queda de energia não deixa o SD sem nenhum `config.ini` legível. `CACHED_SECS=32` inalterado.
 - **Bootloader USB por comando do menu (`PICO_CMD_BOOTLOADER`, arg `0xBEEF`):** entra direto em modo BOOTSEL do RP2040 sem abrir o console.
 - **Telemetria do Sistema (`EXTENDED_GET_SYSINFO`, LBA virtual `160` / setor `4810`):** envia ao PicoMenu versão do firmware, placa-mãe alvo, status de overclock, região SCEX, clock real do RP2040 (MHz), **uso real de RAM (estática+heap+stack / 264 KB)** e **armazenamento Flash (binário / 2048 KB)**, temperatura interna do chip via ADC4 (em 0,1 °C), tipo de sistema de arquivos do SD (`FAT16`/`FAT32`/`exFAT`) e uso real em `% (GB usados de GB totais)` (FAT32 via FSInfo, exFAT via Allocation Bitmap).
-- **Tampa aberta, hot-swap de SD e retry de cold boot (`EXTENDED_SD_REMOUNT`, `DirectoryListing::init`, `sd_spi.c`):** é possível **abrir a tampa do console e trocar o cartão microSD com o PlayStation 1 ligado** — ao abrir a tampa (`Pin::DOOR`), o firmware desmonta FatFS/SPI com segurança e, ao fechar, remonta automaticamente o cartão SD (até 5 tentativas de `f_mount` com pausas progressivas de 50/80/100/120 ms e `sd_deinit()` entre falhas, 0 ms extras na 1ª tentativa) e publica a listagem `"LST1"` (`MenuDataKind::LISTING`) como confirmação real do handshake de remontagem; no cold boot, `DirectoryListing::init()` também tenta até 5 vezes e `sd_init()` inicializa em **SPI Mode 0** alinhado ao padrão SD/`boot3`, estabiliza o barramento (2 ms), envia 32 bytes de clock inicial com `CS` alto, repete `CMD0` até 8 vezes mantendo os pinos SPI ativos (16 bytes dummy + 10 ms entre tentativas e espera de MISO no `CMD0` limitada a 64 bytes), trata retornos negativos em `acmd41_loop`/`cmd1_loop` e mantém pulls coerentes no `sd_deinit()` antes de sinalizar `SD_MOUNT_FAIL`.
+- **Tampa aberta, hot-swap de SD e retry de cold boot (`EXTENDED_SD_REMOUNT`, `DirectoryListing::init`, `sd_spi.c`):** desmonta FatFS/SPI ao abrir a tampa (`Pin::DOOR`), remonta ao fechar (até 5 tentativas de `f_mount`, 50/80/100/120 ms, handshake `"LST1"`), inicializa em SPI Mode 0 com `CMD0` até 8 vezes e pulls coerentes no `sd_deinit()`.
+- **Estabilidade SD/SPI & Pilha do Core 1 (`Release 2.8`):** `CMD12` no caminho de erro do `CMD18`, clock SPI `24 MHz`, `MAX_RETRIES = 100000`, `GPIO_SLEW_RATE_FAST`/`12MA` em `SCK`/`MOSI`/`CS`, retry físico em `disk_read()`, remontagem segura no reset do console, contexto de `DiscImage::load()` alocado no heap (evitando estouro da pilha de `2.048 B` do Core 1) e cache de última trilha `m_lastTrackIdx`.
 
 ### Áudio SD em Tempo Real (`src/pico_audio.cpp`, `third_party/libhelix-mp3/`)
 - **Decodificação direta no RP2040 via I2S:** **MP3** (CBR/VBR até 320 kbps via `libhelix-mp3` otimizado em SRAM, hardened contra OOB em SideInfo/CRC e `CLZ` sem UB) e **WAV** (PCM 16-bit 44,1 kHz). **FLAC/OGG Vorbis NÃO são decodificados no Pico** — o PicoManager os converte para MP3/WAV no PC na importação.
@@ -43,15 +44,19 @@
   - **Inicialização Rápida** (Fast Boot — envia GameID `0x21` p/ MemCard PRO / SD2PSX + LoadExec);
   - **Inicialização Normal** (Full Boot — hard reset na BIOS Sony);
   - **Códigos de Trapaça** (Cheat Engine PM com `.cht`, ON/OFF individual ou em lote);
-  - **Abrir no PicoPlayer** (monta o `.cue` sem resetar o PS1 e abre o PicoPlayer 2.2 direto no modo Vídeos do Disco);
+  - **Abrir no PicoPlayer** (monta o `.cue` sem resetar o PS1 e abre o PicoPlayer 2.4 direto no modo Vídeos do Disco);
   - Toggles por sessão: **Overclock**, **Correção EDC** e **Correção Bootsector**.
 - **Atalhos da tela principal:**
   - `X`/`O` (`openMask`): abrir pasta ou menu de opções do jogo;
-  - `QUADRADO`: abrir **PicoPlayer 2.2** (Músicas do SD) — oculto no rodapé e bloqueado sem cartão SD;
-  - `SELECT`: abrir **Informações e Créditos**;
-- **Tela de Créditos & Informações do Sistema:** *(atualizado agora)*
-  - Dentro de **Créditos**: `SELECT` volta ao menu, `TRIÂNGULO` abre **Informações do Sistema**, `L1+R1` aciona o **Atualizador / Bootloader RP2040**;
-  - **Informações do Sistema:** lê e exibe em tempo real **Versão/Data/Modelo/CRC32 da BIOS do PS1**, região e modo de vídeo (`NTSC 60Hz`/`PAL 50Hz`), **revisão da GPU (`GPUv0`/`GPUv2`)**, **data/versão do Mechacon HC05**, RAM/VRAM + toda a telemetria do RP2040 (placa, overclock, SCEX, clock MHz, temperatura °C e uso do SD).
+  - `QUADRADO`: abrir **PicoPlayer 2.4** (Músicas do SD) — oculto no rodapé e bloqueado sem cartão SD;
+  - `SELECT`: abrir o hub **Ferramentas** (`Gerenciador de Memory Cards`, `Diagnóstico de Controles`, `Informações do Sistema`, `Atualizador do Sistema (BOOTSEL)` e `Créditos`).
+- **Hub Ferramentas (`pm_mcman.c`, `pm_padtest.c`, `pm_sysinfo.c`):**
+  - **Gerenciador de Memory Cards:** hot-plug automático, cópia multi-bloco realocada, Mover atômico, seleção múltipla com `□`, formatação completa do Bloco 0 (*Broken Sector List* `16..35` + backup `'MC'` `63`), montagem dinâmica por Game ID do SD com opção fixa `Memory Card do PicoStation` (`PICO-00001`), neve e protetor de tela.
+  - **Diagnóstico de Controles:** estabilizado no `SIO0` para controles originais Sony e adaptadores BT, leitura digital/analógica (mín./máx., drift), troca Digital/Analógico, vibração independente em ambos os motores, neve e protetor de tela.
+  - **Informações do Sistema:** lê e exibe em tempo real **Versão/Data/Modelo/CRC32 da BIOS do PS1**, região e modo de vídeo (`NTSC 60Hz`/`PAL 50Hz`), **revisão da GPU (`GPUv0`/`GPUv2`)**, **data/versão do Mechacon HC05**, RAM/VRAM + toda a telemetria do RP2040 (placa, overclock, SCEX, clock MHz, temperatura °C e uso do SD). Retorna com `○`.
+  - **Atualizador do Sistema (BOOTSEL):** entra em modo bootloader USB (`RPI-RP2`).
+  - **Créditos:** créditos e licenças (retorna com `○`).
+- **Auditoria BIOS (`PicoMenu 2.7`):** Fast Boot aguarda `CDROM_CMD_STOP`, limpa IRQs CD-ROM, silencia SPU e zera timers; ISO9660 root dir multi-setor (até 16) e `SYSTEM.CNF` case-insensitive; `_heapLimit = 0x801F4000` (48 KB de proteção de pilha).
 - **Tela de Configurações (`pm_settings.c`, `△` na tela principal, `OVERLAY_SETTINGS`):** layout alinhado `config | valor`; navegação padronizada pelos valores com o direcional `←/→` e setas indicadoras na cor do tema; Tema (`PlayStation`, `PSone` com grade bloqueada cinza e pulso de cursor contrastado, `Midnight/OLED`, `Personalizado`), Tema PicoPlayer (`PlayStation`, `PSone`), **Fazer nevar** (`Sim` padrão / `Não`), Estilo da lista `0/1`, **Wallpaper (só se `SD:/background.raw` existir)**, Protetor de Tela `0/30/60/120/300`, Autoinício `0/3/5/10`, Confirmar/Voltar `X/O`↔`O/X`, padrões globais (`opt_overclock` oculto sem `_OC` / `opt_edc` / `opt_bootsector`), Onde salvar (`SD (config.ini)` padrão boot rápido / `Memory Card (Slot 1)` com fallback automático sem SD).
 - **Tampa aberta + hot-swap de SD com o console ligado (`main.c`, `pm_settings.c`):** permite **abrir a tampa do console e trocar o cartão microSD com o PlayStation 1 ligado**; o modal aguarda o handshake sincronizado da listagem `"LST1"` publicada pelo firmware (com retry de `EXTENDED_SD_REMOUNT` na metade do timeout de 2500 ms e aborto seguro em INT5/timeout), remonta o SD ao fechar, exibe a tela limpa `"Nenhum cartão SD."` sem cartão, oculta e bloqueia o atalho `□ PicoPlayer` sem SD, bloqueia o salvamento em `.ini` (travando `Onde salvar` em `Memory Card (Slot 1)` e exibindo erro real em vez de sucesso) e sincroniza telemetria/wallpaper após a remontagem.
 - **Save no Memory Card (Slot 1, `pm_memcard.c`):** 1 bloco 8 KB PS1 `SC`, ícone Raspberry 16×16 colorido, título completo `Configurações do PicoStation`, Serial/Game ID `BIPICO-00001`, compatível com PSXMemCard / SD2PSX / MemCard PRO / OWMC, retry no cold-boot sem SD; gravação atômica de `config.ini` via `EXTENDED_SAVE_CFG`.
@@ -60,10 +65,11 @@
 
 ---
 
-## 3. PicoPlayer 2.2 (`picomenu/src/picoplayer/`)
+## 3. PicoPlayer 2.4 (`picomenu/src/picoplayer/`)
 
-### Modo Músicas (SD `/PicoPlayer/` & CD-DA)
+### Modo Músicas & SoundScope (`320×240p`/`320×256p`)
 - **Visual PlayStation/PSone (640×480i)** com lista de faixas numerada (cor da bolinha por slot, “>” tocando), grade, capa do álbum, barra de progresso verde, VU horizontal E/D (oculto no vídeo), Repeat (Off/One/All), Shuffle, Program e controles de transporte.
+- **SoundScope 24 padrões (fiel à BIOS, `PicoPlayer 2.4`):** double-buffer estritamente disjunto em `320×240p` NTSC / `320×256p` PAL (`(0,0)` e `(320,0)`), `GP0(02h)` FillRect, `GP0(01h)` flush de cache, reset de `GP0(E2h)`/`GP0(E6h)`, feedback fatiado sem UV wrap, espera de borda fresca VBlank (zero tearing em 12 e 24 mantendo 60 fps), captura SPU alinhada com timeout seguro, LUT `sin`/`cos` exata e retorno limpo a `640×480i`.
 - **Navegador de mídia interno (`TRIÂNGULO` — Mudar Fonte):** permite alternar para os vídeos de um jogo `.cue` do SD diretamente de dentro do PicoPlayer; sem cartão SD, exibe o fallback em PT-BR (`"NENHUM CARTÃO SD."`, `"INSIRA UM CARTÃO SD"`, `"E FECHE A TAMPA"`) com catálogo vazio e nunca lista `"No SD Card"` como pasta clicável.
 - **Interrupção segura pela tampa:** abrir a tampa durante música, vídeo (PiP/Tela Cheia) ou protetor de tela encerra a reprodução, desmonta a imagem/cartão com segurança e retorna ao modal de tampa aberta do PicoMenu.
 
@@ -83,4 +89,12 @@
 
 ## 4. PicoManager (`picomanager/`)
 - Aplicativo desktop multiplataforma (Python) para organizar o cartão SD: jogos `.cue`/`.bin`, extração de Game ID, download/conversão de capas `.cov`, cheats `.cht`, `config.ini`, wallpapers e catálogo de áudio `/PicoPlayer/`.
-- **Release 2.5:** seletor de tema do PicoPlayer (`PlayStation` / `PSone`), persistência sincronizada no `config.ini` e nomenclatura unificada dos temas; utilitário **Formatar SD** (`sd_format.py`) com elevação sob demanda (Windows, Linux, macOS) no padrão **MBR + 4 MiB + exFAT (padrão) ou FAT32 32/64 KB**.
+- **Release 2.6 (inalterado na Release 2.8):** seletor de tema do PicoPlayer (`PlayStation` / `PSone`), persistência sincronizada no `config.ini` e nomenclatura unificada dos temas; utilitário **Formatar SD** (`sd_format.py`) com elevação sob demanda (Windows, Linux, macOS) no padrão **MBR + 4 MiB + exFAT (padrão) ou FAT32 32/64 KB**.
+
+---
+
+## 5. Roadmap — Etapa 4A (Próximo ciclo)
+- Salto alfabético `L2`/`R2` na lista principal do PicoMenu;
+- Mini-suíte de calibração/teste de vídeo `240p` no hub **Ferramentas**;
+- Teste de áudio SPU no hub **Ferramentas**;
+- Benchmark / diagnóstico CD-ROM ↔ PicoStation no hub **Ferramentas**.

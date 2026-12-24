@@ -62,6 +62,7 @@ static bool     s_adcTempInit = false;
 static bool     s_sdUsageCached = false;
 static uint32_t s_cachedSdTotalMB = 0;
 static uint32_t s_cachedSdUsedMB  = 0xFFFFFFFFu;
+static volatile bool s_sdNeedsRemount = false;
 
 static bool matchesListingFilter(const FILINFO &entry)
 {
@@ -167,7 +168,22 @@ void DirectoryListing::unmount()
     }
 }
 
-bool DirectoryListing::remount()
+bool DirectoryListing::isSdPresent()
+{
+    return sd_present;
+}
+
+void DirectoryListing::markSdReadError(bool err)
+{
+    s_sdNeedsRemount = err;
+}
+
+bool DirectoryListing::needsRemount()
+{
+    return s_sdNeedsRemount;
+}
+
+bool DirectoryListing::remount(bool checkQuiesce)
 {
     unmount();
 
@@ -185,7 +201,7 @@ bool DirectoryListing::remount()
             const uint32_t delayMs = kRetryMs[attempt];
             for (uint32_t waited = 0; waited < delayMs; waited += 5u)
             {
-                if (g_ioQuiesce)
+                if (checkQuiesce && g_ioQuiesce)
                 {
                     sd_deinit();
                     return false;
@@ -198,6 +214,7 @@ bool DirectoryListing::remount()
     if (fr == FR_OK)
     {
         sd_present = true;
+        s_sdNeedsRemount = false;
         StatusLed::clear(StatusLedError::SD_MOUNT_FAIL);
     }
     else
@@ -1113,7 +1130,7 @@ void DirectoryListing::openSysInfo(void)
     s_sysInfo.sdTotalMB = s_cachedSdTotalMB;
     s_sysInfo.sdUsedMB  = s_cachedSdUsedMB;
 
-    strncpy(s_sysInfo.fwVersion, "2.7", sizeof(s_sysInfo.fwVersion) - 1u);
+    strncpy(s_sysInfo.fwVersion, "2.8", sizeof(s_sysInfo.fwVersion) - 1u);
 }
 
 uint16_t* __time_critical_func(DirectoryListing::readSysInfo)(void)

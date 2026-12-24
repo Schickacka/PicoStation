@@ -39,6 +39,7 @@
 #include "psxproject/cdrom.h"
 #include "psxproject/delay.h"
 #include "psxproject/irq.h"
+#include "psxproject/system.h"
 
 /* Cleared after blocking CD-ROM transport calls so the next waitForVblank()
  * always aligns to a fresh VBlank instead of firing mid-scanout (no flash!). */
@@ -187,6 +188,40 @@ static struct {
 
 /* 16-bit PCM scratch for the capture buffers (fixed in BSS, never on stack). */
 static uint8_t s_captureBuf[2048] __attribute__((aligned(4)));
+static uint8_t s_captureHalf = 0;
+
+static bool ppScopeCaptureSpuDma(void) {
+    volatile uint16_t *spuRegs = (volatile uint16_t *) 0x1F801C00u;
+    volatile uint32_t *spuDelay = (volatile uint32_t *) 0x1F801014u;
+    uint32_t t;
+    s_captureHalf = (spuRegs[0xD7] & SPU_STAT_CAPTURE_BUF) ? 1u : 0u;
+    *spuDelay = (*spuDelay & 0xF0FFFFFFu) | 0x22000000u;
+    DMA_DPCR = (DMA_DPCR & 0xFFF0FFFFu) | 0x00080000u;
+    spuRegs[0xD3] = 0;
+    t = 100000u;
+    while (spuRegs[0xD3] != 0 && --t) __asm__ volatile("");
+    if (t == 0u) return false;
+    spuRegs[0xD5] = (uint16_t) ((spuRegs[0xD5] & 0xFFCFu) | 0x0030u);
+    t = 100000u;
+    while ((spuRegs[0xD7] & 0x0030u) != 0x0030u && --t) __asm__ volatile("");
+    if (t == 0u) {
+        spuRegs[0xD5] &= 0xFFCFu;
+        return false;
+    }
+    DMA_MADR(DMA_SPU) = (uint32_t) s_captureBuf;
+    DMA_BCR(DMA_SPU)  = 0x00200010u;
+    DMA_CHCR(DMA_SPU) = 0x01000200u;
+    t = 200000u;
+    while ((DMA_CHCR(DMA_SPU) & DMA_CHCR_ENABLE) && --t) __asm__ volatile("");
+    if (t == 0u) {
+        DMA_CHCR(DMA_SPU) = 0;
+    }
+    spuRegs[0xD3] = 0;
+    spuRegs[0xD5] &= 0xFFCFu;
+    t = 100000u;
+    while ((spuRegs[0xD7] & 0x0030u) != 0u && --t) __asm__ volatile("");
+    return (t != 0u);
+}
 static int16_t s_scopeRawL[512];
 static int16_t s_scopeRawR[512];
 static int32_t s_scopeProcL[512];
@@ -1147,11 +1182,21 @@ static void ppScopeCaptureStep(void) {
     }
 
     s_pp.scopeCapCnt++;
-    if ((s_pp.scopeCapCnt % kDiv[s_pp.scopeParamB <= 8u ? s_pp.scopeParamB : 8u]) == 0) {
-        download(0x0000u, s_captureBuf,        0x200, true); /* L half0 */
-        download(0x0200u, s_captureBuf + 0x200, 0x200, true); /* L half1 */
-        download(0x0400u, s_captureBuf + 0x400, 0x200, true); /* R half0 */
-        download(0x0600u, s_captureBuf + 0x600, 0x200, true); /* R half1 */
+    if (s_pp.scope) {
+        uint8_t pb = s_pp.scopeParamB <= 8u ? s_pp.scopeParamB : 8u;
+        if (s_pp.scopeFade != 0xFF00 && pb == 0) pb = 1;
+        if (s_pp.scopeFrame == 0u || (s_pp.scopeCapCnt % kDiv[pb]) == 0) {
+            if (ppScopeCaptureSpuDma()) {
+                int base = s_captureHalf ? 256 : 0;
+                for (i = 0; i < 512; i++) {
+                    int idx = (base + i) & 511;
+                    s_scopeRawL[i] = ppSampleAt(s_captureBuf, idx);
+                    s_scopeRawR[i] = ppSampleAt(s_captureBuf + 0x400, idx);
+                }
+            }
+        }
+    } else if ((s_pp.scopeCapCnt % kDiv[s_pp.scopeParamB <= 8u ? s_pp.scopeParamB : 8u]) == 0) {
+        download(0x0000u, s_captureBuf, 0x800, true); /* L+R 2048 B contiguous */
         for (i = 0; i < 512; i++) {
             s_scopeRawL[i] = ppSampleAt(s_captureBuf, i);
             s_scopeRawR[i] = ppSampleAt(s_captureBuf + 0x400, i);
@@ -1190,7 +1235,7 @@ static void ppSetVideoMode(bool wide, bool unblank) {
     int centerX = 0x760;
     int centerY = pal ? 0xA3 : 0x88;
     int resW = wide ? 640 : 320;
-    int resH = wide ? 480 : 240;
+    int resH = wide ? (pal ? 512 : 480) : (pal ? 256 : 240);
     GP1HorizontalRes hr = wide ? GP1_HRES_640 : GP1_HRES_320;
     GP1VerticalRes   vr = wide ? GP1_VRES_512 : GP1_VRES_256;
     int offX = (resW * (int) gp1_clockMultiplierH(hr)) / 2;
@@ -1212,8 +1257,10 @@ static void ppSetVideoMode(bool wide, bool unblank) {
     GPU_GP1 = gp1_dmaRequestMode(GP1_DREQ_GP0_WRITE);
     GPU_GP1 = gp1_fbOffset(0, 0);
 
-    ppVramClear(0, 0, 640, wide ? 480 : 240, 0, 0, 32);
+    ppVramClear(0, 0, 640, resH, 0, 0, 32);
 
+    GPU_GP0 = gp0_texwindow(0, 0, 0, 0);
+    GPU_GP0 = gp0_fbMask(false, false);
     GPU_GP0 = (0xE3u << 24) | 0u;
     GPU_GP0 = (0xE4u << 24) | (uint32_t) (resW - 1) |
               ((uint32_t) (resH - 1) << 10);
@@ -1225,25 +1272,21 @@ static void ppSetVideoMode(bool wide, bool unblank) {
     }
 }
 
-/* True double-buffered 320x240p (non-interlaced, authentic Sony PU-20 BIOS
- * SoundScope video mode!):
- *   Buffer 0 = (  0, 0, 320, 240)
- *   Buffer 1 = (320, 0, 320, 240)
- * Gives 100% vivid full color on Composite/S-Video/RGB TVs (no 640px NTSC
- * chroma cancellation), 1:1 square pixels, zero top-quarter beam cutoffs,
- * 2x faster phosphor trail blits, and keeps VRAM x>=640 untouched! */
+/* Switch to disjoint double-buffered 320x240p (NTSC) / 320x256p (PAL) for
+ * SoundScope. Buffers occupy (0,0,320,H) and (320,0,320,H); VRAM x>=640
+ * (PicoPlayer textures, fonts, spheres, album art) is untouched. */
 static void ppSetScopeVideoMode(void) {
     bool pal = ((GPU_GP1 & GP1_STAT_FB_MODE_BITMASK) == GP1_STAT_FB_MODE_PAL);
+    int resW = 320;
+    int resH = pal ? 256 : 240;
     int centerX = 0x760;
     int centerY = pal ? 0xA3 : 0x88;
-    int offX = (320 * (int) gp1_clockMultiplierH(GP1_HRES_320)) / 2;
-    int offY = (240 / (int) gp1_clockDividerV(GP1_VRES_256)) / 2;
+    int offX = (resW * (int) gp1_clockMultiplierH(GP1_HRES_320)) / 2;
+    int offY = (resH / (int) gp1_clockDividerV(GP1_VRES_256)) / 2;
 
     waitForDMADone();
     waitForGP0Ready();
 
-    /* No gp1_resetGPU (see ppSetVideoMode): it scribbled one garbage field
-     * on every music<->scope transition. */
     GPU_GP1 = gp1_dispBlank(true);
     GPU_GP1 = gp1_fbRangeH(centerX - offX, centerX + offX);
     GPU_GP1 = gp1_fbRangeV(centerY - offY, centerY + offY);
@@ -1251,14 +1294,19 @@ static void ppSetScopeVideoMode(void) {
                          pal ? GP1_MODE_PAL : GP1_MODE_NTSC, false,
                          GP1_COLOR_16BPP);
     GPU_GP1 = gp1_dmaRequestMode(GP1_DREQ_GP0_WRITE);
-    GPU_GP1 = gp1_fbOffset(0, 0);
+    GPU_GP1 = gp1_fbOffset(320, 0);
 
-    ppVramClear(0, 0, 640, 240, 0, 0, 0);
+    ppVramClear(0, 0, 640, resH, 0, 0, 0);
 
+    GPU_GP0 = gp0_flushCache();
+    GPU_GP0 = gp0_texwindow(0, 0, 0, 0);
+    GPU_GP0 = gp0_fbMask(false, false);
     GPU_GP0 = gp0_fbOffset1(0, 0);
-    GPU_GP0 = gp0_fbOffset2(319, 239);
+    GPU_GP0 = gp0_fbOffset2(319, resH - 1);
     GPU_GP0 = gp0_fbOrigin(0, 0);
-    GPU_GP0 = gp0_texpage(0, false, true);
+    GPU_GP0 = gp0_texpage(0, true, true);
+    waitForGP0Ready();
+
     GPU_GP1 = gp1_dispBlank(false);
 }
 
@@ -2924,68 +2972,14 @@ static Pu20Rgb ppHueRotate(Pu20Rgb c, int shift) {
     return o;
 }
 
-/* Pattern colour pairs from func_80045448 cases (jump table by permuted
- * id D_80075324[pattern]; triples are the .data words at 0x80075438..):
- *   A=(255,0,0) B=(255,255,0) C=(255,128,0) D=(255,192,0)
- *   E=(160,0,0) F=(128,0,0)   G=(255,224,0)
- * func_80041BC0 adds level>>8 (one channel, clamped) after the lerp. */
-static void ppScopeColors(int pattern, Pu20Rgb *c0, Pu20Rgb *c1) {
-    static const uint8_t kPerm[24] = {
-        0, 1, 4, 9, 2, 5, 3, 6, 7, 8, 15, 11,
-        10, 16, 23, 13, 12, 17, 18, 19, 20, 14, 21, 22
-    };
-    /* per permuted-id pair (start,end) from the case bodies */
-    static const Pu20Rgb kA = { 255, 0, 0 },   kB = { 255, 255, 0 };
-    static const Pu20Rgb kC = { 255, 128, 0 }, kD = { 255, 192, 0 };
-    static const Pu20Rgb kE = { 160, 0, 0 },   kF = { 128, 0, 0 };
-    static const Pu20Rgb kG = { 255, 224, 0 };
-    int id = kPerm[pattern % PP_SCOPE_PATTERNS];
-    /* Dispatcher BIOS: AE3C (matiz) += level>>8 a cada frame — o □
-     * (sgfx_key_square, level += 0x400) rotaciona todas as cores. */
-    int shift = (int) ((s_pp.scopeLevel >> 8) & 0xFF);
-
-    *c0 = kB; *c1 = kA;
-    switch (id) {
-    case 0: case 10: case 11: case 13:
-        *c0 = kA; *c1 = kB; break;
-    case 1:
-        *c0 = kA; *c1 = kC; break;
-    case 2: case 3: case 4: case 5: case 9:
-        *c0 = kC; *c1 = kD; break;
-    case 6: case 8:
-        *c0 = kE; *c1 = kG; break;
-    case 7:
-        *c0 = kF; *c1 = kA; break;
-    case 12: case 14:
-        *c0 = kA; *c1 = kG; break;
-    case 15:
-        *c0 = kG; *c1 = kE; break;
-    case 16:
-        *c0 = kC; *c1 = kB; break;
-    case 17:
-        *c0 = kD; *c1 = kB; break;
-    case 18:
-        *c0 = kE; *c1 = kD; break;
-    case 19: case 22:
-        *c0 = kF; *c1 = kG; break;
-    case 20: case 21:
-        *c0 = kA; *c1 = kB; break;
-    default: /* 23 */
-        *c0 = kE; *c1 = kB; break;
-    }
-    if (shift != 0) {
-        *c0 = ppHueRotate(*c0, shift);
-        *c1 = ppHueRotate(*c1, shift);
-    }
-}
-
-static Pu20Rgb ppScopeLerp(Pu20Rgb a, Pu20Rgb b, int t) {
-    Pu20Rgb o;
-    o.r = (uint8_t) (a.r + ((b.r - a.r) * t) / 255);
-    o.g = (uint8_t) (a.g + ((b.g - a.g) * t) / 255);
-    o.b = (uint8_t) (a.b + ((b.b - a.b) * t) / 255);
-    return o;
-}
+/* Paleta exata do dispatcher func_80047D58 / jtbl_80069230 (BIOS v4.x):
+ * slots s_pal[0..6] preenchidos por id permutado, com rotacao de matiz
+ * (AE3C += level>>8) e passos de arco-iris/dessaturacao reais. */
+static Pu20Rgb s_pal[7];
+#define s_pal0 (s_pal[0])
+#define s_pal1 (s_pal[1])
+#define s_pal2 (s_pal[2])
+#define s_pal3 (s_pal[3])
 
 static int ppClamp(int v, int lo, int hi) {
     if (v < lo) return lo;
@@ -2993,21 +2987,203 @@ static int ppClamp(int v, int lo, int hi) {
     return v;
 }
 
-/* rsin/rcos PsyQ: angulo em unidades de 4096/volta, retorno Q12. Interpolacao
- * linear entre graus inteiros de pu20SinQ12 para nao perder resolucao. */
-static int ppSin4096(int a) {
-    int n = a % 4096;
-    int t, deg, frac, s0, s1;
-    if (n < 0) n += 4096;
-    t = n * 360;
-    deg = t >> 12;
-    frac = t & 4095;
-    s0 = pu20SinQ12(deg);
-    s1 = pu20SinQ12(deg + 1);
-    return s0 + (((s1 - s0) * frac) >> 12);
+static Pu20Rgb ppScopeLerp(Pu20Rgb a, Pu20Rgb b, int t) {
+    Pu20Rgb o;
+    o.r = (uint8_t) (a.r + (((b.r - a.r) * t) >> 8));
+    o.g = (uint8_t) (a.g + (((b.g - a.g) * t) >> 8));
+    o.b = (uint8_t) (a.b + (((b.b - a.b) * t) >> 8));
+    return o;
 }
 
-static int ppCos4096(int a) {
+static Pu20Rgb ppRgbAdd(Pu20Rgb c, int d) {
+    Pu20Rgb o;
+    o.r = (uint8_t) ppClamp((int) c.r + d, 0, 255);
+    o.g = (uint8_t) ppClamp((int) c.g + d, 0, 255);
+    o.b = (uint8_t) ppClamp((int) c.b + d, 0, 255);
+    return o;
+}
+
+static Pu20Rgb ppDesat(Pu20Rgb c, int ds) {
+    int mx = c.r > c.g ? (c.r > c.b ? c.r : c.b) : (c.g > c.b ? c.g : c.b);
+    Pu20Rgb o;
+    o.r = (c.r < mx) ? (uint8_t) ppClamp((int) c.r + ds, 0, mx) : c.r;
+    o.g = (c.g < mx) ? (uint8_t) ppClamp((int) c.g + ds, 0, mx) : c.g;
+    o.b = (c.b < mx) ? (uint8_t) ppClamp((int) c.b + ds, 0, mx) : c.b;
+    return o;
+}
+
+static void ppScopeBuildPalette(int pattern) {
+    static const uint8_t kPerm[24] = {
+        0, 1, 4, 9, 2, 5, 3, 6, 7, 8, 15, 11,
+        10, 16, 23, 13, 12, 17, 18, 19, 20, 14, 21, 22
+    };
+    static const Pu20Rgb kA = { 255, 0, 0 },   kB = { 255, 255, 0 };
+    static const Pu20Rgb kC = { 255, 128, 0 }, kD = { 255, 192, 0 };
+    static const Pu20Rgb kE = { 160, 0, 0 },   kF = { 128, 0, 0 };
+    static const Pu20Rgb kG = { 255, 224, 0 };
+    int id = kPerm[pattern % PP_SCOPE_PATTERNS];
+    int shift = (int) ((s_pp.scopeLevel >> 8) & 0xFF);
+    int b;
+
+    for (b = 0; b < 7; b++) {
+        s_pal[b] = ppHueRotate(kA, shift);
+    }
+
+    switch (id) {
+    case 0: case 10: case 11: case 13:
+        s_pal[0] = ppHueRotate(kA, shift);
+        s_pal[1] = ppHueRotate(kB, shift);
+        s_pal[2] = ppScopeLerp(s_pal[0], s_pal[1], 128);
+        s_pal[3] = ppScopeLerp(s_pal[0], s_pal[1], 64);
+        break;
+    case 1:
+        s_pal[0] = ppHueRotate(kA, shift);
+        s_pal[2] = ppHueRotate(kC, shift);
+        s_pal[1] = s_pal[2];
+        s_pal[3] = ppScopeLerp(s_pal[0], s_pal[2], 64);
+        break;
+    case 2: case 3: case 4: case 5: case 6: case 8: case 9:
+        s_pal[0] = ppHueRotate(kA, shift);
+        s_pal[3] = ppHueRotate(kD, shift);
+        s_pal[1] = s_pal[3];
+        s_pal[2] = ppScopeLerp(s_pal[0], s_pal[3], 128);
+        break;
+    case 7:
+        s_pal[4] = ppHueRotate(kE, shift);
+        s_pal[5] = ppHueRotate(kF, shift);
+        s_pal[6] = ppHueRotate(kG, shift);
+        s_pal[0] = s_pal[4];
+        s_pal[1] = s_pal[6];
+        s_pal[2] = ppScopeLerp(s_pal[4], s_pal[6], 128);
+        s_pal[3] = s_pal[5];
+        break;
+    case 12: case 14:
+        s_pal[0] = ppRgbAdd(ppHueRotate(kA, shift), 20);
+        s_pal[1] = ppRgbAdd(ppHueRotate(kB, shift), 20);
+        s_pal[2] = ppScopeLerp(s_pal[0], s_pal[1], 128);
+        s_pal[3] = ppScopeLerp(s_pal[0], s_pal[1], 64);
+        break;
+    case 15:
+        s_pal[0] = ppHueRotate(kA, shift);
+        s_pal[1] = ppRgbAdd(ppHueRotate(kB, shift), 20);
+        s_pal[2] = ppScopeLerp(s_pal[0], s_pal[1], 128);
+        s_pal[3] = ppScopeLerp(s_pal[0], s_pal[1], 64);
+        break;
+    case 16: case 17:
+        for (b = 0; b < 6; b++) {
+            s_pal[b] = ppHueRotate(kA, shift + b * 20);
+        }
+        s_pal[6] = ppHueRotate(kG, shift);
+        break;
+    case 18:
+        for (b = 0; b < 3; b++) {
+            s_pal[b] = ppHueRotate(ppDesat(kA, 20), shift + b * 10);
+        }
+        s_pal[3] = ppScopeLerp(s_pal[0], s_pal[2], 128);
+        break;
+    case 19: case 22:
+        s_pal[0] = ppHueRotate(ppDesat(kA, 30), shift);
+        s_pal[1] = ppHueRotate(kB, shift);
+        s_pal[2] = ppScopeLerp(s_pal[0], s_pal[1], 128);
+        s_pal[3] = ppScopeLerp(s_pal[0], s_pal[1], 64);
+        break;
+    case 23:
+        s_pal[0] = ppHueRotate(ppDesat(kA, 20), shift);
+        s_pal[1] = ppHueRotate(kB, shift);
+        s_pal[2] = ppScopeLerp(s_pal[0], s_pal[1], 128);
+        s_pal[3] = ppScopeLerp(s_pal[0], s_pal[1], 64);
+        break;
+    default: /* 20, 21 */
+        s_pal[0] = ppHueRotate(kA, shift);
+        s_pal[1] = ppHueRotate(kB, shift);
+        s_pal[2] = ppScopeLerp(s_pal[0], s_pal[1], 128);
+        s_pal[3] = ppScopeLerp(s_pal[0], s_pal[1], 64);
+        break;
+    }
+}
+
+static void ppScopeSetBlend(DMAChain *chain, GP0BlendMode mode) {
+    uint32_t *tp = allocatePacket(chain, 1);
+    tp[0] = gp0_texpage(gp0_page(0, 0, mode, GP0_COLOR_4BPP), true, true);
+}
+
+/* LUT de seno Q12 exata (1 quadrante, 1025 entradas) para angulos 0..4095. */
+static const int16_t kSinQ12[1025] = {
+       0,    6,   13,   19,   25,   31,   38,   44,   50,   57,   63,   69,   75,   82,   88,   94,
+     101,  107,  113,  119,  126,  132,  138,  144,  151,  157,  163,  170,  176,  182,  188,  195,
+     201,  207,  214,  220,  226,  232,  239,  245,  251,  257,  264,  270,  276,  283,  289,  295,
+     301,  308,  314,  320,  326,  333,  339,  345,  351,  358,  364,  370,  376,  383,  389,  395,
+     401,  408,  414,  420,  426,  433,  439,  445,  451,  458,  464,  470,  476,  483,  489,  495,
+     501,  508,  514,  520,  526,  533,  539,  545,  551,  557,  564,  570,  576,  582,  589,  595,
+     601,  607,  613,  620,  626,  632,  638,  644,  651,  657,  663,  669,  675,  682,  688,  694,
+     700,  706,  713,  719,  725,  731,  737,  744,  750,  756,  762,  768,  774,  781,  787,  793,
+     799,  805,  811,  818,  824,  830,  836,  842,  848,  854,  861,  867,  873,  879,  885,  891,
+     897,  904,  910,  916,  922,  928,  934,  940,  946,  953,  959,  965,  971,  977,  983,  989,
+     995, 1001, 1007, 1014, 1020, 1026, 1032, 1038, 1044, 1050, 1056, 1062, 1068, 1074, 1080, 1086,
+    1092, 1099, 1105, 1111, 1117, 1123, 1129, 1135, 1141, 1147, 1153, 1159, 1165, 1171, 1177, 1183,
+    1189, 1195, 1201, 1207, 1213, 1219, 1225, 1231, 1237, 1243, 1249, 1255, 1261, 1267, 1273, 1279,
+    1285, 1291, 1297, 1303, 1309, 1315, 1321, 1327, 1332, 1338, 1344, 1350, 1356, 1362, 1368, 1374,
+    1380, 1386, 1392, 1398, 1404, 1409, 1415, 1421, 1427, 1433, 1439, 1445, 1451, 1457, 1462, 1468,
+    1474, 1480, 1486, 1492, 1498, 1503, 1509, 1515, 1521, 1527, 1533, 1538, 1544, 1550, 1556, 1562,
+    1567, 1573, 1579, 1585, 1591, 1596, 1602, 1608, 1614, 1620, 1625, 1631, 1637, 1643, 1648, 1654,
+    1660, 1666, 1671, 1677, 1683, 1689, 1694, 1700, 1706, 1711, 1717, 1723, 1729, 1734, 1740, 1746,
+    1751, 1757, 1763, 1768, 1774, 1780, 1785, 1791, 1797, 1802, 1808, 1813, 1819, 1825, 1830, 1836,
+    1842, 1847, 1853, 1858, 1864, 1870, 1875, 1881, 1886, 1892, 1898, 1903, 1909, 1914, 1920, 1925,
+    1931, 1936, 1942, 1947, 1953, 1958, 1964, 1970, 1975, 1981, 1986, 1992, 1997, 2002, 2008, 2013,
+    2019, 2024, 2030, 2035, 2041, 2046, 2052, 2057, 2062, 2068, 2073, 2079, 2084, 2090, 2095, 2100,
+    2106, 2111, 2117, 2122, 2127, 2133, 2138, 2143, 2149, 2154, 2159, 2165, 2170, 2175, 2181, 2186,
+    2191, 2197, 2202, 2207, 2213, 2218, 2223, 2228, 2234, 2239, 2244, 2249, 2255, 2260, 2265, 2270,
+    2276, 2281, 2286, 2291, 2296, 2302, 2307, 2312, 2317, 2322, 2328, 2333, 2338, 2343, 2348, 2353,
+    2359, 2364, 2369, 2374, 2379, 2384, 2389, 2394, 2399, 2405, 2410, 2415, 2420, 2425, 2430, 2435,
+    2440, 2445, 2450, 2455, 2460, 2465, 2470, 2475, 2480, 2485, 2490, 2495, 2500, 2505, 2510, 2515,
+    2520, 2525, 2530, 2535, 2540, 2545, 2550, 2555, 2559, 2564, 2569, 2574, 2579, 2584, 2589, 2594,
+    2598, 2603, 2608, 2613, 2618, 2623, 2628, 2632, 2637, 2642, 2647, 2652, 2656, 2661, 2666, 2671,
+    2675, 2680, 2685, 2690, 2694, 2699, 2704, 2709, 2713, 2718, 2723, 2727, 2732, 2737, 2741, 2746,
+    2751, 2755, 2760, 2765, 2769, 2774, 2779, 2783, 2788, 2792, 2797, 2802, 2806, 2811, 2815, 2820,
+    2824, 2829, 2833, 2838, 2843, 2847, 2852, 2856, 2861, 2865, 2870, 2874, 2878, 2883, 2887, 2892,
+    2896, 2901, 2905, 2910, 2914, 2918, 2923, 2927, 2932, 2936, 2940, 2945, 2949, 2953, 2958, 2962,
+    2967, 2971, 2975, 2979, 2984, 2988, 2992, 2997, 3001, 3005, 3009, 3014, 3018, 3022, 3026, 3031,
+    3035, 3039, 3043, 3048, 3052, 3056, 3060, 3064, 3068, 3073, 3077, 3081, 3085, 3089, 3093, 3097,
+    3102, 3106, 3110, 3114, 3118, 3122, 3126, 3130, 3134, 3138, 3142, 3146, 3150, 3154, 3158, 3162,
+    3166, 3170, 3174, 3178, 3182, 3186, 3190, 3194, 3198, 3202, 3206, 3210, 3214, 3217, 3221, 3225,
+    3229, 3233, 3237, 3241, 3244, 3248, 3252, 3256, 3260, 3264, 3267, 3271, 3275, 3279, 3282, 3286,
+    3290, 3294, 3297, 3301, 3305, 3309, 3312, 3316, 3320, 3323, 3327, 3331, 3334, 3338, 3342, 3345,
+    3349, 3352, 3356, 3360, 3363, 3367, 3370, 3374, 3378, 3381, 3385, 3388, 3392, 3395, 3399, 3402,
+    3406, 3409, 3413, 3416, 3420, 3423, 3426, 3430, 3433, 3437, 3440, 3444, 3447, 3450, 3454, 3457,
+    3461, 3464, 3467, 3471, 3474, 3477, 3481, 3484, 3487, 3490, 3494, 3497, 3500, 3504, 3507, 3510,
+    3513, 3516, 3520, 3523, 3526, 3529, 3532, 3536, 3539, 3542, 3545, 3548, 3551, 3555, 3558, 3561,
+    3564, 3567, 3570, 3573, 3576, 3579, 3582, 3585, 3588, 3591, 3594, 3597, 3600, 3603, 3606, 3609,
+    3612, 3615, 3618, 3621, 3624, 3627, 3630, 3633, 3636, 3639, 3642, 3644, 3647, 3650, 3653, 3656,
+    3659, 3661, 3664, 3667, 3670, 3673, 3675, 3678, 3681, 3684, 3686, 3689, 3692, 3695, 3697, 3700,
+    3703, 3705, 3708, 3711, 3713, 3716, 3719, 3721, 3724, 3727, 3729, 3732, 3734, 3737, 3739, 3742,
+    3745, 3747, 3750, 3752, 3755, 3757, 3760, 3762, 3765, 3767, 3770, 3772, 3775, 3777, 3779, 3782,
+    3784, 3787, 3789, 3791, 3794, 3796, 3798, 3801, 3803, 3805, 3808, 3810, 3812, 3815, 3817, 3819,
+    3822, 3824, 3826, 3828, 3831, 3833, 3835, 3837, 3839, 3842, 3844, 3846, 3848, 3850, 3852, 3854,
+    3857, 3859, 3861, 3863, 3865, 3867, 3869, 3871, 3873, 3875, 3877, 3879, 3881, 3883, 3885, 3887,
+    3889, 3891, 3893, 3895, 3897, 3899, 3901, 3903, 3905, 3907, 3909, 3910, 3912, 3914, 3916, 3918,
+    3920, 3921, 3923, 3925, 3927, 3929, 3930, 3932, 3934, 3936, 3937, 3939, 3941, 3943, 3944, 3946,
+    3948, 3949, 3951, 3953, 3954, 3956, 3958, 3959, 3961, 3962, 3964, 3965, 3967, 3969, 3970, 3972,
+    3973, 3975, 3976, 3978, 3979, 3981, 3982, 3984, 3985, 3987, 3988, 3989, 3991, 3992, 3994, 3995,
+    3996, 3998, 3999, 4001, 4002, 4003, 4005, 4006, 4007, 4008, 4010, 4011, 4012, 4014, 4015, 4016,
+    4017, 4019, 4020, 4021, 4022, 4023, 4024, 4026, 4027, 4028, 4029, 4030, 4031, 4032, 4034, 4035,
+    4036, 4037, 4038, 4039, 4040, 4041, 4042, 4043, 4044, 4045, 4046, 4047, 4048, 4049, 4050, 4051,
+    4052, 4053, 4053, 4054, 4055, 4056, 4057, 4058, 4059, 4060, 4060, 4061, 4062, 4063, 4064, 4064,
+    4065, 4066, 4067, 4067, 4068, 4069, 4070, 4070, 4071, 4072, 4072, 4073, 4074, 4074, 4075, 4076,
+    4076, 4077, 4077, 4078, 4079, 4079, 4080, 4080, 4081, 4081, 4082, 4082, 4083, 4083, 4084, 4084,
+    4085, 4085, 4086, 4086, 4087, 4087, 4088, 4088, 4088, 4089, 4089, 4089, 4090, 4090, 4090, 4091,
+    4091, 4091, 4092, 4092, 4092, 4092, 4093, 4093, 4093, 4093, 4094, 4094, 4094, 4094, 4094, 4095,
+    4095, 4095, 4095, 4095, 4095, 4095, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096,
+    4096,
+};
+
+static inline int ppSin4096(int a) {
+    int n = a & 4095;
+    int q = n & 1023;
+    int v = (n & 1024) ? kSinQ12[1024 - q] : kSinQ12[q];
+    return (n & 2048) ? -v : v;
+}
+
+static inline int ppCos4096(int a) {
     return ppSin4096(a + 1024);
 }
 
@@ -3019,22 +3195,12 @@ static bool ppScopeIsPal(void) {
 static int ppScopeN(void)  { return ppScopeIsPal() ? 512 : 480; }
 static int ppScopeCY(void) { return ppScopeIsPal() ? 256 : 240; }
 
-/* Paleta do frame (trios do dispatcher). pal2/pal3 aproximam os trios
- * seguintes (0x800B78BC / 0x800B78CC) por interpolacao. */
-static Pu20Rgb s_pal0, s_pal1, s_pal2, s_pal3;
-
 static Pu20Rgb ppPal(int k) {
-    switch (k) {
-    case 0:  return s_pal0;
-    case 1:  return s_pal1;
-    case 2:  return s_pal2;
-    case 3:  return s_pal3;
-    default: return ppScopeLerp(s_pal0, s_pal1, ppClamp((k * 255) / 6, 0, 255));
-    }
+    return s_pal[ppClamp(k, 0, 6)];
 }
 
 static Pu20Rgb ppPalBand(int b) {
-    return ppScopeLerp(s_pal0, s_pal1, (b * 255) / 5);
+    return s_pal[ppClamp(b, 0, 5)];
 }
 
 static Pu20Rgb ppScaleColor(Pu20Rgb c, int num, int den) {
@@ -3046,9 +3212,9 @@ static Pu20Rgb ppScaleColor(Pu20Rgb c, int num, int den) {
     return o;
 }
 
-/* Envio em coordenadas BIOS 640x480 -> buffer 320x240 (x>>1, y>>1). */
-static int ppBX(int x) { return ppClamp(x >> 1, -64, 383); }
-static int ppBY(int y) { return ppClamp(y >> 1, -64, 303); }
+/* Coordenadas BIOS 640x480i/512i escaladas para buffer disjunto 320x240p/256p. */
+static int ppBX(int x) { return ppClamp(x >> 1, -32, 351); }
+static int ppBY(int y) { return ppClamp(y >> 1, -32, 287); }
 
 static void ppLineB(DMAChain *chain, int x0, int y0, Pu20Rgb c0,
                     int x1, int y1, Pu20Rgb c1, bool blend) {
@@ -3325,53 +3491,91 @@ static void ppSegGenerate(void) {
 }
 
 static void ppDrawScope(DMAChain *chain) {
-    /* double-buffered 320x240 (BIOS scope is double-buffered 640x480) */
-    int dispX = s_pp.scopeBuf ? 320 : 0;
-    int drawX = s_pp.scopeBuf ? 0 : 320;
-    Pu20Rgb c0, c1;
+    /* Disjoint double-buffer 320x240p (NTSC) / 320x256p (PAL):
+     *   Buffer 0: (0, 0, 320, scopeH)   — tpage X base 0..4
+     *   Buffer 1: (320, 0, 320, scopeH) — tpage X base 5..9
+     * Every frame clears the backbuffer with GP0(02h) FillRect, flushes the
+     * texture cache GP0(01h), resets GP0(E2h)=0 and GP0(E6h)=0, and only
+     * samples the opposite frontbuffer (sliced into 192+128 px <= 256 px
+     * horizontal strips and 2 vertical halves to avoid any 8-bit UV wrap). */
     Pu20Rgb blk = { 0, 0, 0 };
     int pat, j;
     int CY = ppScopeCY();
     int NN = ppScopeN();
-
-    s_pp.scopeBuf ^= 1u;
-    s_pp.pendingDispX   = (int16_t) dispX;
-    s_pp.hasPendingDisp = true;
-
-    if (s_pp.scopeFrame > 0) {
-        ppVramBlit(chain, dispX, 0, drawX, 0, 320, 240);
-    }
+    int scopeH = ppScopeIsPal() ? 256 : 240;
+    int drawX = s_pp.scopeBuf ? 320 : 0;
+    int srcX  = s_pp.scopeBuf ? 0 : 320;
+    unsigned int srcPageBase = (unsigned int) (srcX / 64);
 
     {
-        uint32_t *setup = allocatePacket(chain, 4);
-        setup[0] = gp0_texpage(0, false, true);
-        setup[1] = gp0_fbOffset1(drawX, 0);
-        setup[2] = gp0_fbOffset2(drawX + 319, 239);
-        setup[3] = gp0_fbOrigin(drawX, 0);
+        uint32_t *clr = allocatePacket(chain, 3);
+        clr[0] = gp0_vramFill() | gp0_rgb(0, 0, 0);
+        clr[1] = gp0_xy(drawX, 0);
+        clr[2] = gp0_xy(320, scopeH);
+    }
+    {
+        uint32_t *setup = allocatePacket(chain, 7);
+        setup[0] = gp0_flushCache();
+        setup[1] = gp0_texwindow(0, 0, 0, 0);
+        setup[2] = gp0_fbMask(false, false);
+        setup[3] = gp0_fbOffset1(drawX, 0);
+        setup[4] = gp0_fbOffset2(drawX + 319, scopeH - 1);
+        setup[5] = gp0_fbOrigin(drawX, 0);
+        setup[6] = gp0_texpage(
+            gp0_page(0, 0, GP0_BLEND_SEMITRANS, GP0_COLOR_4BPP), true, true
+        );
     }
 
     /* fade/trail var (sgfx set_hold): TRIANGLE held -> 0x0800 (freeze),
-     * released -> +0x64/frame until 0xFF00 (cleared). The fade tile
-     * subtracts fade>>8 per frame over the copied previous frame.
-     * Burst do CIRCLE (sgfx_draw): timer ativo forca fade = 0xFF00
-     * (limpa o quadro a cada frame durante o sorteio). */
+     * released -> +0x64/frame until 0xFF00 (cleared).
+     * Burst do CIRCLE (sgfx_draw): timer ativo forca fade = 0xFF00. */
     if (s_pp.scopeFadeTimer > 0) {
         s_pp.scopeFade = 0xFF00;
     } else if (s_pp.scopeHold) {
         s_pp.scopeFade = 0x0800;
-    } else if (s_pp.scopeFade < 0x7FFF) {
+    } else if (s_pp.scopeFade <= 0x7FFF) {
         s_pp.scopeFade = (uint16_t) (s_pp.scopeFade + 0x64);
     } else {
         s_pp.scopeFade = 0xFF00;
     }
-    if (s_pp.scopeFrame > 0) {
-        uint8_t fb = (uint8_t) (s_pp.scopeFade >> 8);
-        pu20DrawSubtractRect(chain, 0, 0, 320, 240, (Pu20Rgb){ fb, fb, fb });
-    } else {
-        ppSolid(chain, 0, 0, 320, 240, (Pu20Rgb){ 0, 0, 0 });
-    }
-    pu20SetChainBlend(chain, GP0_BLEND_SEMITRANS);
 
+    /* Textured feedback pass strictly from the disjoint frontbuffer (srcX -> drawX).
+     * Modulated opaque GP0(64h) with RGB <= 0x74 (< 0x80) guarantees monotonic decay
+     * to pure black; transparent 0x0000 texels preserve the FillRect black background. */
+    if (s_pp.scopeFrame > 0 && s_pp.scopeFade < 0xFF00) {
+        int fb = (int) (s_pp.scopeFade >> 8);
+        int mod = (fb <= 8) ? 0x74 : (0x74 - ((fb - 8) * 0x74) / 120);
+        if (mod < 0) mod = 0;
+        if (mod > 0x74) mod = 0x74;
+        if (mod > 0) {
+            int halfH = scopeH >> 1;
+            int s;
+            static const int kDstX[2] = { 0, 192 };
+            static const int kTileW[2] = { 192, 128 };
+            static const unsigned int kPgOff[2] = { 0, 3 };
+            uint32_t cmd = gp0_rectangle(true, false, false) |
+                           gp0_rgb((uint8_t) mod, (uint8_t) mod, (uint8_t) mod);
+            for (s = 0; s < 2; s++) {
+                uint32_t *tp = allocatePacket(chain, 1);
+                tp[0] = gp0_texpage(
+                    gp0_page(srcPageBase + kPgOff[s], 0,
+                             GP0_BLEND_SEMITRANS, GP0_COLOR_16BPP),
+                    true, true
+                );
+                uint32_t *q0 = allocatePacket(chain, 4);
+                q0[0] = cmd;
+                q0[1] = gp0_xy(kDstX[s], 0);
+                q0[2] = gp0_uv(0, 0, 0);
+                q0[3] = gp0_xy(kTileW[s], halfH);
+
+                uint32_t *q1 = allocatePacket(chain, 4);
+                q1[0] = cmd;
+                q1[1] = gp0_xy(kDstX[s], halfH);
+                q1[2] = gp0_uv(0, (unsigned int) halfH, 0);
+                q1[3] = gp0_xy(kTileW[s], scopeH - halfH);
+            }
+        }
+    }
     /* fade-timer random pattern burst (key_circle, func_8004A620) */
     if (s_pp.scopeFadeTimer > 0) {
         s_pp.scopeFadeTimer--;
@@ -3391,11 +3595,23 @@ static void ppDrawScope(DMAChain *chain) {
     }
 
     pat = s_pp.scopeMode % PP_SCOPE_PATTERNS;
-    ppScopeColors(pat, &c0, &c1);
-    s_pal0 = c0;
-    s_pal1 = c1;
-    s_pal2 = ppScopeLerp(c0, c1, 128);
-    s_pal3 = ppScopeLerp(c0, c1, 64);
+    switch (pat) {
+    case 10: case 11: case 16: case 17:
+    case 18: case 19: case 20: case 21:
+        ppScopeSetBlend(chain, GP0_BLEND_ADD);
+        break;
+    case 14:
+        ppScopeSetBlend(chain, GP0_BLEND_DIV4_ADD);
+        break;
+    case 22: case 23:
+        ppScopeSetBlend(chain, (s_pp.scopeFade < 0x2000)
+                                   ? GP0_BLEND_DIV4_ADD : GP0_BLEND_ADD);
+        break;
+    default:
+        ppScopeSetBlend(chain, GP0_BLEND_SEMITRANS);
+        break;
+    }
+    ppScopeBuildPalette(pat);
 
     if (pat == 3 || pat == 8)       ppSpecCompute(1);
     else if (pat == 13 || pat == 17 || pat == 22) ppSpecCompute(0);
@@ -3436,7 +3652,7 @@ static void ppDrawScope(DMAChain *chain) {
                      68 + 8 * (i + 1), baseY, s_pal0,
                      68 + 8 * (i + 1), baseY - h1, s_pal3, false);
         }
-        pu20DrawGradientQuad(chain, 32, ppBY(baseY), 288, ppBY(baseY) + 1,
+        pu20DrawGradientQuad(chain, ppBX(64), ppBY(baseY), ppBX(576), ppBY(baseY) + 1,
                              s_pal0, s_pal0, s_pal0, s_pal0, false);
         break;
     }
@@ -3546,7 +3762,7 @@ static void ppDrawScope(DMAChain *chain) {
     }
     case 11: { /* func_800466CC: barras horizontais por linha (fade preto) */
         int i;
-        for (i = 0; i < NN; i++) {
+        for (i = 0; i < NN; i += 2) {
             int s = s_scopeProcL[i] + s_scopeProcR[i];
             int dx = s >> 7;
             ppLineB(chain, dx + 220, i, blk, dx + 320, i, s_pal1, true);
@@ -3622,9 +3838,6 @@ static void ppDrawScope(DMAChain *chain) {
             sum += (a < 0 ? -a : a) + (b < 0 ? -b : b);
         }
         m = (int) (sum >> 14);
-        /* Linhas pares: num buffer 240p, i e i+1 cairiam na mesma linha
-         * (opacas, a segunda cobre a primeira) — desenhar 1 a cada 2
-         * amostras tem o mesmo resultado visual com metade dos pacotes. */
         for (i = 0; i < NN; i += 2) {
             int la = s_scopeProcL[i] >> 6;
             int rb = s_scopeProcR[i] >> 6;
@@ -3673,9 +3886,9 @@ static void ppDrawScope(DMAChain *chain) {
             Pu20Rgb pc = ppPalBand(b);
             for (jj = 0; jj < cnt; jj++) {
                 ppTriB(chain, x0, CY, blk, x0 + kPasso[k], CY, blk,
-                       x0 + kPasso[k] / 2, CY - h, pc, false);
+                       x0 + kPasso[k] / 2, CY - h, pc, true);
                 ppTriB(chain, 640 - x0, CY, blk, 640 - (x0 + kPasso[k]), CY, blk,
-                       640 - (x0 + kPasso[k] / 2), CY + h, pc, false);
+                       640 - (x0 + kPasso[k] / 2), CY + h, pc, true);
                 x0 += kDivs[k];
             }
         }
@@ -3699,7 +3912,7 @@ static void ppDrawScope(DMAChain *chain) {
                 int cx = 320 + ((r * ppCos4096(th)) >> 11);
                 int cy = CY + ((r * ppSin4096(th)) >> 11);
                 int h = kH[pass];
-                ppRectB(chain, cx - h, cy - h, cx + h, cy + h, ppPal(pass), false);
+                ppRectB(chain, cx - h, cy - h, cx + h, cy + h, ppPal(pass), true);
             }
         }
         s_scopeSt.phaseA0 += 8;
@@ -3760,17 +3973,18 @@ static void ppDrawScope(DMAChain *chain) {
         s_scopeSt.prevCross = crossings;
         break;
     }
-    case 20: { /* func_80047CE0: linha central + laterais com fade (mag a cada 16) */
+    case 20: { /* func_8004A5F0: linha central + laterais com fade (mag a cada 16) */
         int32_t soma = 0;
         int32_t sel;
         int Rr, x;
         int t1, s6, t2 = 1;
+        int hue = 0;
         int i;
         for (i = 0; i < NN / 2; i++) {
             int v = (int) s_scopeRawL[i] + (int) s_scopeRawR[i];
             soma += (v < 0) ? -v : v;
         }
-        if (soma < s_scopeSt.smoothEC) sel = (s_scopeSt.smoothEC * 248) >> 8;
+        if (soma < s_scopeSt.smoothEC) sel = (s_scopeSt.smoothEC * 250) >> 8;
         else                            sel = soma;
         s_scopeSt.smoothEC = sel;
         Rr = sel >> 14;
@@ -3778,27 +3992,30 @@ static void ppDrawScope(DMAChain *chain) {
         t1 = (s_scopeProcL[0] + s_scopeProcR[0]) >> 8;
         if (t1 < 0) t1 = -t1;
         s6 = t1;
-        for (x = 0; x < NN + 8; x += 2) { /* ver nota do p15 (linhas pares) */
+        for (x = 0; x < NN + 8; x += 2) {
             int y = x - 8;
-            int diff, frac, interp, hp, tt;
+            int diff, frac, interp;
             Pu20Rgb cc;
+            uint32_t *dotL, *dotR;
             if ((x & 15) == 0) {
                 s6 = t1;
                 t1 = (s_scopeProcL[t2] + s_scopeProcR[t2]) >> 8;
                 if (t1 < 0) t1 = -t1;
                 t2++;
             }
-            if ((x & 7) == 0) s_scopeSt.huePos--;
-            /* BIOS interpola a magnitude entre leituras (frac reverso) so
-             * para os pontos degenerados (0x40) de comprimento zero, que
-             * nao renderizam; as linhas visiveis usam s6 (mag anterior). */
+            if ((x & 7) == 0) hue--;
             diff = t1 - s6;
             frac = x - (((x + 15) >> 4) << 4);
             interp = s6 + (diff * frac) / 16;
-            (void) interp;
-            hp = (int) (s_scopeSt.huePos & 255);
-            tt = (hp < 128) ? (hp * 255) / 127 : ((255 - hp) * 255) / 127;
-            cc = ppScopeLerp(s_pal0, s_pal1, tt);
+            dotL = allocatePacket(chain, 3);
+            dotL[0] = gp0_line(false, false) | gp0_rgb(255, 255, 255);
+            dotL[1] = gp0_xy(ppBX(320 - interp), ppBY(x));
+            dotL[2] = gp0_xy(ppBX(320 - interp), ppBY(x));
+            dotR = allocatePacket(chain, 3);
+            dotR[0] = gp0_line(false, false) | gp0_rgb(255, 255, 255);
+            dotR[1] = gp0_xy(ppBX(320 + interp), ppBY(x));
+            dotR[2] = gp0_xy(ppBX(320 + interp), ppBY(x));
+            cc = ppHueRotate(s_pal0, hue);
             ppLineB(chain, 321 - s6, y, cc, 319 + s6, y, cc, true);
             ppLineB(chain, 320 - Rr - s6, y, blk, 320 - s6, y, cc, true);
             ppLineB(chain, 320 + s6, y, cc, 320 + s6 + Rr, y, blk, true);
@@ -3816,9 +4033,12 @@ static void ppDrawScope(DMAChain *chain) {
             if (h < 1) h = 1;
             cx = 320 + sL;
             cy = CY + sR;
-            pu20DrawGradientQuad(chain, ppBX(cx - h), ppBY(cy - h),
-                                 ppBX(cx + h), ppBY(cy + h),
-                                 s_pal0, s_pal1, s_pal0, s_pal1, false);
+            int x0 = ppBX(cx - h), y0 = ppBY(cy - h);
+            int x1 = ppBX(cx + h), y1 = ppBY(cy + h);
+            if (x1 <= x0) x1 = x0 + 1;
+            if (y1 <= y0) y1 = y0 + 1;
+            pu20DrawGradientQuad(chain, x0, y0, x1, y1,
+                                 s_pal0, s_pal1, s_pal0, s_pal1, true);
         }
         break;
     }
@@ -3861,7 +4081,7 @@ static void ppDrawScope(DMAChain *chain) {
                 cnew = ppScaleColor(bandCol, a16, 16);
                 ppTriB(chain, cx, cy, cnew,
                        cx + dxp, cy + dyp, cold,
-                       cx + dx, cy + dy, cnew, false);
+                       cx + dx, cy + dy, cnew, true);
                 cold = cnew;
                 dxp = dx; dyp = dy;
             }
@@ -3887,19 +4107,23 @@ static void ppDrawScope(DMAChain *chain) {
         s_scopeSt.smoothD0 = cand;
         Rr = cand + 4;
         if (Rr > 200) Rr = 200;
-        for (i = 0; i < 512; i++) {
-            int mi = (s_scopeProcL[i] + s_scopeProcR[i]) >> 9;
-            int r = mi + off;
-            int th = 8 * i;
-            int cx = 320 + ((r * ppCos4096(th)) >> 11);
-            int cy = CY + ((r * ppSin4096(th)) >> 11);
-            int64_t tn = 200 + (200 * i) / 512 -
-                         (200 * (phase & 4095)) / 4096;
-            int tt = (int) (tn % 200);
-            Pu20Rgb cc;
-            if (tt < 0) tt += 200;
-            cc = ppScopeLerp(s_pal0, s_pal1, (tt * 255) / 200);
-            ppRectB(chain, cx - 4, cy - 4, cx + 4, cy + 4, cc, false);
+        {
+            int baseShift = (200 * (phase & 4095)) >> 12;
+            for (i = 0; i < 512; i++) {
+                int mi = (s_scopeProcL[i] + s_scopeProcR[i]) >> 9;
+                int r = mi + off;
+                int th = 8 * i;
+                int cx = 320 + ((r * ppCos4096(th)) >> 11);
+                int cy = CY + ((r * ppSin4096(th)) >> 11);
+                int tt = ((200 * i) >> 9) - baseShift;
+                int t256;
+                Pu20Rgb cc;
+                if (tt < 0) tt += 200;
+                t256 = (tt * 328) >> 8;
+                if (t256 > 256) t256 = 256;
+                cc = ppScopeLerp(s_pal0, s_pal1, t256);
+                ppRectB(chain, cx - 4, cy - 4, cx + 4, cy + 4, cc, true);
+            }
         }
         {
             int passo = (s_pp.scopeFade >= 0x2000) ? 128 : 64;
@@ -3915,11 +4139,16 @@ static void ppDrawScope(DMAChain *chain) {
                 int inCy = CY + ((16 * ppSin4096(th)) >> 11);
                 int outCx = 320 + ((Rr * ppCos4096(th)) >> 11);
                 int outCy = CY + ((Rr * ppSin4096(th)) >> 11);
-                int ae = (passo * jj) / 32;
+                int ae = (passo * jj) >> 5;
+                if (ae > 256) ae = 256;
                 {
-                    Pu20Rgb cnew = ppScaleColor(s_pal0, ae < 255 ? ae : 255, 255);
+                    Pu20Rgb cnew = {
+                        (uint8_t) ((s_pal0.r * ae) >> 8),
+                        (uint8_t) ((s_pal0.g * ae) >> 8),
+                        (uint8_t) ((s_pal0.b * ae) >> 8)
+                    };
                     ppQuad4B(chain, inPx, inPy, cold, outPx, outPy, cold,
-                             inCx, inCy, cnew, outCx, outCy, cnew, false);
+                             inCx, inCy, cnew, outCx, outCy, cnew, true);
                     cold = cnew;
                 }
                 inPx = inCx; inPy = inCy; outPx = outCx; outPy = outCy;
@@ -3932,6 +4161,9 @@ static void ppDrawScope(DMAChain *chain) {
         break;
     }
 
+    s_pp.pendingDispX   = (int16_t) drawX;
+    s_pp.hasPendingDisp = true;
+    s_pp.scopeBuf      ^= 1u;
     s_pp.scopeFrame++;
 }
 
@@ -4193,9 +4425,14 @@ static void ppHandlePlayerInput(uint16_t pressed, uint16_t buttons) {
             }
             return;
         }
-        s_pp.scope      = true;
-        s_pp.scopeFrame = 0;
-        s_pp.scopeBuf   = 0;
+        s_pp.scope          = true;
+        s_pp.scopeFrame     = 0;
+        s_pp.scopeBuf       = 0;
+        s_pp.scopeFade      = 0xFF00;
+        s_pp.scopeFadeTimer = 0;
+        s_pp.hasPendingDisp = false;
+        memset(&s_scopeSt, 0, sizeof(s_scopeSt));
+        s_scopeSt.segGen = true;
         if (!s_scopeStarted) {
             /* BIOS scope_enable(): first start picks a random pattern */
             s_scopeStarted = true;
@@ -4501,8 +4738,10 @@ static void ppHandleScopeInput(uint16_t pressed, uint16_t buttons) {
         s_scopeHoldL2 = 0;
         s_scopeHoldR2 = 0;
         s_pp.scope = false;
+        s_pp.hasPendingDisp = false;
         ppSetVideoMode(true, true);
         s_vis.bgDirty = true;
+        s_vis.cursorSaved = false;
         return;
     }
 
@@ -4512,9 +4751,9 @@ static void ppHandleScopeInput(uint16_t pressed, uint16_t buttons) {
         s_pp.scopeMode = (uint8_t) ((s_pp.scopeMode + PP_SCOPE_PATTERNS - 1) % PP_SCOPE_PATTERNS);
     } else if (pressed & BUTTON_MASK_RIGHT) {
         s_pp.scopeMode = (uint8_t) ((s_pp.scopeMode + 1) % PP_SCOPE_PATTERNS);
-    } else if (pressed & BUTTON_MASK_UP) {
+    } else if ((pressed & BUTTON_MASK_UP) && !(buttons & BUTTON_MASK_X)) {
         if (s_pp.scopeParamB > 0) s_pp.scopeParamB--;
-    } else if (pressed & BUTTON_MASK_DOWN) {
+    } else if ((pressed & BUTTON_MASK_DOWN) && !(buttons & BUTTON_MASK_X)) {
         if (s_pp.scopeParamB < 8) s_pp.scopeParamB++;
     } else if (pressed & BUTTON_MASK_CIRCLE) {
         s_pp.scopeFadeTimer = 0x23;
@@ -5137,8 +5376,13 @@ static void ppMountGameAndScan(uint16_t rawFileIdx, const char *displayName,
      * o jogo com o card dele; SAIR/unmount devolve "PICO-00001". */
     {
         char bootId[32];
+        char canonId[64];
         if (ppIsoReadBootId(bootId, sizeof(bootId))) {
-            sendGameID(bootId, 0x03u);
+            if (pmFormatCanonicalGameId(bootId, canonId, sizeof(canonId))) {
+                sendGameID(canonId, 0x03u);
+            } else {
+                sendGameID(bootId, 0x03u);
+            }
         }
     }
 
@@ -5580,6 +5824,10 @@ bool picoplayer_is_video_fullscreen(void) {
     return s_pp.active && s_pp.videoMode && ppMdecIsFullscreen();
 }
 
+bool picoplayer_is_scope(void) {
+    return s_pp.active && s_pp.scope;
+}
+
 bool picoplayer_is_playing(void) {
     return s_pp.active && s_pp.playing && !s_pp.paused;
 }
@@ -5597,6 +5845,7 @@ void picoplayer_restore_display(void) {
 void picoplayer_prepare_screensaver(void) {
     if (s_pp.scope) {
         s_pp.scope = false;
+        s_pp.hasPendingDisp = false;
         s_vis.bgDirty = true;
     }
     if (s_pp.videoMode && ppMdecIsFullscreen()) {
@@ -5651,6 +5900,8 @@ void picoplayer_abort_for_lid(void) {
     ppAudioEnable(false);
     ppArtFree();
     ppRestorePicoCardId();
+    s_pp.scope = false;
+    s_pp.hasPendingDisp = false;
     ppSetVideoMode(false, true);
     s_ppSdMounted = false;
     s_ppGameMounted = false;

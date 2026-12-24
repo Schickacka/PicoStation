@@ -35,7 +35,7 @@ extern const Function _finiArrayStart[], _finiArrayEnd[];
 #define ALIGN(x, n) (((x) + ((n) - 1)) & ~((n) - 1))
 
 static uintptr_t _heapEnd   = (uintptr_t) _bssEnd;
-static uintptr_t _heapLimit = 0x80200000; // TODO: add a way to change this
+static uintptr_t _heapLimit = 0x801F4000; // Reserve 48 KB top stack guard ($sp=0x801FFF00)
 
 void *sbrk(ptrdiff_t incr) {
 	uintptr_t currentEnd = _heapEnd;

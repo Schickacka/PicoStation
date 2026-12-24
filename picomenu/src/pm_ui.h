@@ -14,3 +14,4 @@ int  pmMeasureString(const char *str);
 void pmPrintString(DMAChain *chain, const TextureInfo *font, int x, int y,
                     const char *str, int maxX);
 void pmPatchFontArrowGlyphs(const uint8_t *fontTex);
+void pmDrawMenuSnow(DMAChain *chain, uint32_t frame);

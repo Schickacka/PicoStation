@@ -10,7 +10,7 @@
 #include "diskio.h"		/* Declarations of disk functions */
 #include "picostation_pinout.h"
 
-#define MAX_RETRIES     500000
+#define MAX_RETRIES     100000
 #define READ_RETRIES    50000
 #define WRITE_RETRIES   150000
 
@@ -21,7 +21,7 @@
 
 #define SPI_FILL_CHAR (0xFF)
 
-#define SD_BAUD_RATE (30 * 1000 * 1000)
+#define SD_BAUD_RATE (24 * 1000 * 1000)
 
 static inline void spi_set_cs(bool val) {
     gpio_put(GPIO_SD_CS, val);
@@ -109,6 +109,9 @@ static int __not_in_flash_func(sd_send_cmd)(uint8_t cmd, uint32_t arg) {
             rv = spi_read_byte();
             ++i;
         } while(rv != 0xFF && i < 64);
+    } else if(cmd == CMD(12)) {
+        /* CMD12 (STOP_TRANSMISSION) must be sent immediately to abort an
+           active/stalled multi-block read; do not block waiting for 0xFF. */
     } else {
         do {
             rv = spi_read_byte();
@@ -148,6 +151,16 @@ static int __not_in_flash_func(sd_send_cmd)(uint8_t cmd, uint32_t arg) {
     if(rv & 0x80) {
         return -1;
 	}
+
+    if(cmd == CMD(12)) {
+        /* Wait for the card to release busy (DAT0 low -> 0x00) after STOP. */
+        int j = 0;
+        uint8_t b;
+        do {
+            b = spi_read_byte();
+            ++j;
+        } while(b == 0 && j < READ_RETRIES);
+    }
 
     return (int)rv;
 }
@@ -330,9 +343,14 @@ int __not_in_flash_func(sd_init)() {
     spi_set_cs(CS_OFF);
     spi_write_byte(SPI_FILL_CHAR);
 
-    /* Switch to maximum speed after successful initialization */
+    /* Switch to high speed after successful initialization (match slew/drive
+       across SCK, MOSI and CS so SPI Mode 0 signal edges stay clean). */
     gpio_set_slew_rate(GPIO_SD_SCK, GPIO_SLEW_RATE_FAST);
     gpio_set_drive_strength(GPIO_SD_SCK, GPIO_DRIVE_STRENGTH_12MA);
+    gpio_set_slew_rate(GPIO_SD_MOSI, GPIO_SLEW_RATE_FAST);
+    gpio_set_drive_strength(GPIO_SD_MOSI, GPIO_DRIVE_STRENGTH_12MA);
+    gpio_set_slew_rate(GPIO_SD_CS, GPIO_SLEW_RATE_FAST);
+    gpio_set_drive_strength(GPIO_SD_CS, GPIO_DRIVE_STRENGTH_12MA);
 	spi_set_baudrate(spi1, SD_BAUD_RATE);
 
     initted = true;
@@ -481,6 +499,7 @@ int __not_in_flash_func(sd_read_blocks)(uint32_t block, size_t count, uint8_t *b
         
         while(count--) {
 			if(wait_nbsy()) {
+				sd_send_cmd(CMD(12), 0);
 				rv = -1;
 				goto out;
 			}
@@ -502,7 +521,13 @@ int __not_in_flash_func(sd_read_blocks)(uint32_t block, size_t count, uint8_t *b
 
 out:
     spi_set_cs(CS_OFF);
-    spi_write_byte(SPI_FILL_CHAR);
+    if (rv != 0) {
+        for (int k = 0; k < 8; ++k) {
+            spi_write_byte(SPI_FILL_CHAR);
+        }
+    } else {
+        spi_write_byte(SPI_FILL_CHAR);
+    }
 
     return rv;
 }
@@ -652,8 +677,14 @@ DRESULT __not_in_flash_func(disk_read)( BYTE *buff,     /* Data buffer to store 
 )
 {
     if(sd_read_blocks(sector, count, buff, sc, dt)) {
-		return RES_ERROR;
-	}
+        /* One physical SPI recovery attempt without disturbing FatFS state */
+        sd_deinit();
+        if(sd_init() == 0 && sd_read_blocks(sector, count, buff, sc, dt) == 0) {
+            return RES_OK;
+        }
+        initted = false;
+        return RES_ERROR;
+    }
     
     return RES_OK;
 }

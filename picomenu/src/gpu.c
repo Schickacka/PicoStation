@@ -37,6 +37,9 @@
 	 GPU_GP1 = gp1_fbMode(
 		 horizontalRes, verticalRes, mode, false, GP1_COLOR_16BPP
 	 );
+	 waitForGP0Ready();
+	 GPU_GP0 = gp0_texwindow(0, 0, 0, 0);
+	 GPU_GP0 = gp0_fbMask(false, false);
  }
  
  void waitForGP0Ready(void) {

@@ -11,6 +11,7 @@
 #include "ps1/registers.h"
 #include "psxproject/cdrom.h"
 #include "psxproject/filesystem.h"
+#include "psxproject/spu.h"
 #include "psxproject/system.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +59,29 @@ static void appendLog(const char *txt) {
     strncat(s_logText, txt, sizeof(s_logText) - cur - 1);
 }
 
+static char asciiTolower(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+}
+
+static int asciiNicmp(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)asciiTolower(a[i]);
+        unsigned char cb = (unsigned char)asciiTolower(b[i]);
+        if (ca != cb) return (int)ca - (int)cb;
+        if (ca == 0) return 0;
+    }
+    return 0;
+}
+
+static int asciiIcmp(const char *a, const char *b) {
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)asciiTolower(*a++);
+        unsigned char cb = (unsigned char)asciiTolower(*b++);
+        if (ca != cb) return (int)ca - (int)cb;
+    }
+    return (int)(unsigned char)asciiTolower(*a) - (int)(unsigned char)asciiTolower(*b);
+}
+
 static bool parseCnfString(const char *cnf, const char *key, char *out, size_t outSz) {
     size_t klen = strlen(key);
     const char *p = cnf;
@@ -66,7 +90,7 @@ static bool parseCnfString(const char *cnf, const char *key, char *out, size_t o
         if (!*p) break;
         const char *eol = p;
         while (*eol && *eol != '\n' && *eol != '\r') eol++;
-        if (strncmp(p, key, klen) == 0) {
+        if (asciiNicmp(p, key, klen) == 0) {
             char next = p[klen];
             if (next == ' ' || next == '\t' || next == '=' || next == '\r' || next == '\n' || next == '\0') {
                 const char *v = p + klen;
@@ -111,7 +135,7 @@ static bool parseCnfHex(const char *cnf, const char *key, uint32_t *outVal) {
 static void checkNoOverclockList(const char *gameId) {
     if (!s_bootOverclock) return;
     for (size_t i = 0; i < sizeof(s_noOverclockGames) / sizeof(s_noOverclockGames[0]); i++) {
-        if (strcmp(gameId, s_noOverclockGames[i]) == 0) {
+        if (asciiIcmp(gameId, s_noOverclockGames[i]) == 0) {
             s_bootOverclock = false;
             return;
         }
@@ -202,6 +226,16 @@ static void biosCallKernelTable(int idx) {
 // Official PM leaves DMA_DPCR = 0x0bbbbbbb and COP0_STATUS_CU2 = 1, and lets BIOS C(07h)
 // (InstallExceptionHandlers) reinstall the fresh BIOS exception vectors.
 static void pmFastExecViaTrampoline(bool installCheats) {
+    // Silence SPU and stop hardware timers before handing off to the game
+    stopChannels(ALL_CHANNELS);
+    SPU_MASTER_VOL_L = 0;
+    SPU_MASTER_VOL_R = 0;
+    SPU_CTRL &= (uint16_t)~(SPU_CTRL_IRQ_ENABLE | SPU_CTRL_UNMUTE | SPU_CTRL_XFER_BITMASK |
+                            SPU_CTRL_CDDA | SPU_CTRL_EXT | SPU_CTRL_REVERB);
+    TIMER_CTRL(0) = 0;
+    TIMER_CTRL(1) = 0;
+    TIMER_CTRL(2) = 0;
+
     // Ensure SIO0 /DTR is released and no stale DSR IRQ remains before BIOS kernel reset
     SIO_CTRL(0) &= ~SIO_CTRL_DTR;
     SIO_CTRL(0) |= SIO_CTRL_ACKNOWLEDGE;
@@ -431,17 +465,9 @@ void pmBootStepAndDraw(DMAChain *chain, const TextureInfo *font) {
         }
 
         case 7: {
-            // Format game ID string for MemCard PRO & Overclock exclusion check
-            size_t len = strlen(s_bootPath);
-            if (len < 20) {
-                if (strstr(s_bootPath, ";1") == NULL) {
-                    snprintf(s_sendIdStr, sizeof(s_sendIdStr), "%s;1", s_bootPath);
-                } else {
-                    strncpy(s_sendIdStr, s_bootPath, sizeof(s_sendIdStr) - 1);
-                    s_sendIdStr[sizeof(s_sendIdStr) - 1] = '\0';
-                }
-            } else {
-                snprintf(s_sendIdStr, sizeof(s_sendIdStr), "cdrom:\\%s", s_bootPath + (len - 13));
+            // Canonical Game ID format shared with PicoPlayer & Memory Card Manager
+            if (!pmFormatCanonicalGameId(s_bootPath, s_sendIdStr, sizeof(s_sendIdStr))) {
+                s_sendIdStr[0] = '\0';
             }
             appendLog(g_lang->sendId);
             appendLog(s_sendIdStr);
@@ -493,8 +519,19 @@ void pmBootStepAndDraw(DMAChain *chain, const TextureInfo *font) {
         }
 
         case 10: {
-            // Stop CD motor cleanly before handing off to BIOS LoadExec
+            // Stop CD motor cleanly and clear CD-ROM IRQs before handing off to BIOS LoadExec
             issueCDROMCommand(CDROM_CMD_STOP, NULL, 0);
+            for (int i = 0; i < 400 && waitingForInt3; i++) {
+                delayMicroseconds(1000);
+            }
+            if (waitingForInt5 && !waitingForInt3) {
+                for (int i = 0; i < 1000 && waitingForInt2; i++) {
+                    delayMicroseconds(1000);
+                }
+            }
+            CDROM_ADDRESS = 1;
+            CDROM_HINTMSK_W = 0;
+            CDROM_HCLRCTL = 0x1F;
             s_step = 11;
             break;
         }

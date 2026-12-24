@@ -476,6 +476,12 @@ struct Context
 {
     static constexpr size_t c_maxDirEntries = 128;
     TCHAR parentPath[c_maxFilePathLength + 1];
+    TCHAR fullpath[(c_maxFilePathLength * 2) + 2];
+    DIR dir;
+    FILINFO fno;
+    struct CueScheduler scheduler;
+    struct CueParser parser;
+    struct CueFile cue;
     DirSizeEntry dirCache[c_maxDirEntries];
     size_t dirCount = 0;
     size_t openedCount = 0;
@@ -499,41 +505,39 @@ static bool equalsIgnoreCaseAscii(const char *a, const char *b)
 static void buildDirSizeCache(Context &ctx)
 {
     ctx.dirCount = 0;
-    DIR dir;
     const TCHAR *dirPath = ctx.parentPath[0] ? ctx.parentPath : "/";
-    if (f_opendir(&dir, dirPath) != FR_OK)
+    if (f_opendir(&ctx.dir, dirPath) != FR_OK)
     {
         return;
     }
 
-    FILINFO fno;
     while (ctx.dirCount < Context::c_maxDirEntries)
     {
         if (picostation::g_ioQuiesce)
         {
             break; // reset requested: bail cooperatively so Core 0 ack-wait ends
         }
-        if (f_readdir(&dir, &fno) != FR_OK || fno.fname[0] == 0)
+        if (f_readdir(&ctx.dir, &ctx.fno) != FR_OK || ctx.fno.fname[0] == 0)
         {
             break;
         }
-        if (fno.fattrib & AM_DIR)
+        if (ctx.fno.fattrib & AM_DIR)
         {
             continue;
         }
-        const size_t len = strlen(fno.fname) + 1u;
+        const size_t len = strlen(ctx.fno.fname) + 1u;
         char *copy = static_cast<char *>(malloc(len));
         if (!copy)
         {
             break;
         }
-        memcpy(copy, fno.fname, len);
+        memcpy(copy, ctx.fno.fname, len);
         ctx.dirCache[ctx.dirCount].name = copy;
-        ctx.dirCache[ctx.dirCount].size = static_cast<uint64_t>(fno.fsize);
+        ctx.dirCache[ctx.dirCount].size = static_cast<uint64_t>(ctx.fno.fsize);
         ctx.dirCount++;
     }
 
-    f_closedir(&dir);
+    f_closedir(&ctx.dir);
 }
 
 static void freeDirSizeCache(Context &ctx)
@@ -576,17 +580,14 @@ static struct CueFile *fileopen(struct CueFile *file, struct CueScheduler *sched
 {
     Context *context = reinterpret_cast<Context *>(scheduler->opaque);
 
-    // A cue sheet can reference files in the same directory. Reserve enough
-    // room for the longest possible parent path and file name; the previous
-    // 256-byte buffer could overflow on long paths.
-    TCHAR fullpath[(c_maxFilePathLength * 2) + 2];
-
-    const int written = snprintf(fullpath, sizeof(fullpath), "%s%s%s",
+    // Reuse heap-allocated scratch buffer inside Context so Core 1's 2 KB
+    // stack never holds a 514-byte path array across FatFS calls.
+    const int written = snprintf(context->fullpath, sizeof(context->fullpath), "%s%s%s",
                                  context->parentPath,
                                  context->parentPath[0] ? "/" : "",
                                  filename);
 
-    if (written < 0 || static_cast<size_t>(written) >= sizeof(fullpath))
+    if (written < 0 || static_cast<size_t>(written) >= sizeof(context->fullpath))
     {
         DEBUG_PRINT("cue file path too long: %s\n", filename);
 
@@ -597,18 +598,17 @@ static struct CueFile *fileopen(struct CueFile *file, struct CueScheduler *sched
     }
 
     // Track 1 (first FILE in .cue) is pinned open immediately for zero-latency
-    // boot/data reads. All subsequent track files (Tracks 2..99, e.g. 57-track
-    // Tomb Raider CDDA) use their single-pass directory fsize and open lazily on
-    // first sector read — slashing MOUNT_FILE from seconds to ~15 ms!
+    // boot/data reads. All subsequent track files (Tracks 2..99) use their
+    // single-pass directory fsize and open lazily on first sector read.
     struct CueFile *res = NULL;
     uint64_t cachedSize = 0;
     if (context->openedCount > 0 && lookupDirSizeCache(*context, filename, cachedSize))
     {
-        res = create_posix_file_lazy(file, fullpath, cachedSize);
+        res = create_posix_file_lazy(file, context->fullpath, cachedSize);
     }
     else
     {
-        res = create_posix_file(file, fullpath, FA_READ);
+        res = create_posix_file(file, context->fullpath, FA_READ);
     }
 
     if (res)
@@ -633,41 +633,56 @@ FRESULT picostation::DiscImage::load(const TCHAR *targetCue)
     unload();
 
     memset(&m_cueDisc, 0, sizeof(m_cueDisc));
+    m_lastTrackIdx = 1;
 
-    struct CueScheduler scheduler;
-    Scheduler_construct(&scheduler);
-    Context context;
-    getParentPath(targetCue, context.parentPath, sizeof(context.parentPath));
-    buildDirSizeCache(context);
-    scheduler.opaque = &context;
+    struct ContextGuard {
+        Context *p;
+        ~ContextGuard() {
+            if (p) {
+                freeDirSizeCache(*p);
+                free(p);
+            }
+        }
+    };
 
-    struct CueFile cue;
-    if (!create_posix_file(&cue, targetCue, FA_READ))
+    Context *context = static_cast<Context *>(calloc(1, sizeof(Context)));
+    if (!context)
+    {
+        m_discLoading = false;
+        __dmb();
+        return FR_NOT_ENOUGH_CORE;
+    }
+    ContextGuard guard{context};
+
+    Scheduler_construct(&context->scheduler);
+    getParentPath(targetCue, context->parentPath, sizeof(context->parentPath));
+    buildDirSizeCache(*context);
+    context->scheduler.opaque = context;
+
+    if (!create_posix_file(&context->cue, targetCue, FA_READ))
     {
         DEBUG_PRINT("create_posix_file failed for: %s.\n", targetCue);
-        freeDirSizeCache(context);
         m_discLoading = false;
         __dmb();
         return FR_NO_FILE;
     }
     
-    cue.cfilename = targetCue;
+    context->cue.cfilename = targetCue;
 
-    struct CueParser parser;
-    CueParser_construct(&parser, &m_cueDisc);
-    CueParser_parse(&parser, &cue, &scheduler, fileopen, parser_cb);
-    Scheduler_run(&scheduler);
-    freeDirSizeCache(context);
+    CueParser_construct(&context->parser, &m_cueDisc);
+    CueParser_parse(&context->parser, &context->cue, &context->scheduler, fileopen, parser_cb);
+    Scheduler_run(&context->scheduler);
+    freeDirSizeCache(*context);
 
     // Ownership of the track files now belongs to unload(). Do not call
     // CueParser_close() here: on a parser error it can close a file that is
     // still referenced by a track, leading to a double close later.
-    if (context.parseError && parser.currentFile)
+    if (context->parseError && context->parser.currentFile)
     {
         bool referenced = false;
         for (int i = 0; i <= m_cueDisc.trackCount && i < MAXTRACK; i++)
         {
-            if (m_cueDisc.tracks[i].file == parser.currentFile)
+            if (m_cueDisc.tracks[i].file == context->parser.currentFile)
             {
                 referenced = true;
                 break;
@@ -676,28 +691,28 @@ FRESULT picostation::DiscImage::load(const TCHAR *targetCue)
 
         if (!referenced)
         {
-            if (parser.currentFile->opaque)
+            if (context->parser.currentFile->opaque)
             {
-                parser.currentFile->close(parser.currentFile, NULL, NULL);
+                context->parser.currentFile->close(context->parser.currentFile, NULL, NULL);
             }
-            free(parser.currentFile);
+            free(context->parser.currentFile);
         }
 
-        parser.currentFile = NULL;
+        context->parser.currentFile = NULL;
     }
 
-    cue.close(&cue, NULL, NULL);
+    context->cue.close(&context->cue, NULL, NULL);
 
     DEBUG_PRINT("Disc track count: %d\n", m_cueDisc.trackCount);
 
-    const bool invalidCue = context.parseError ||
+    const bool invalidCue = context->parseError ||
                             m_cueDisc.trackCount < 1 ||
                             m_cueDisc.trackCount > 99 ||
                             m_cueDisc.trackCount >= (MAXTRACK - 1);
 
     if (invalidCue)
     {
-        DEBUG_PRINT("invalid cue (tracks=%d, error=%d)\n", m_cueDisc.trackCount, context.parseError);
+        DEBUG_PRINT("invalid cue (tracks=%d, error=%d)\n", m_cueDisc.trackCount, context->parseError);
         unload();
         m_discLoading = false;
         __dmb();
@@ -1018,6 +1033,7 @@ void picostation::DiscImage::unload()
     }
 
     m_cueDisc.trackCount = 0;
+    m_lastTrackIdx = 1;
     m_sbiCount = 0;
     resetAudioPeak();
     __dmb();
@@ -1036,6 +1052,7 @@ void picostation::DiscImage::makeDummyCue()
     memset(&m_cueDisc, 0, sizeof(m_cueDisc));
 
     m_cueDisc.trackCount = 1;
+    m_lastTrackIdx = 1;
 
     // Lead-in track
     m_cueDisc.tracks[0].trackType = CueTrackType::TRACK_TYPE_UNKNOWN;
@@ -1145,102 +1162,116 @@ bool __time_critical_func(picostation::DiscImage::readSectorSD)(void *buffer, co
 
     bool sectorRead = false;
     CueTrackType locatedType = CueTrackType::TRACK_TYPE_UNKNOWN;
+    const size_t trackCount = (m_cueDisc.trackCount > 0) ? static_cast<size_t>(m_cueDisc.trackCount) : 0u;
+    size_t trackIdx = 0u;
 
-    for (size_t i = 1; i <= static_cast<size_t>(m_cueDisc.trackCount); i++)
+    // Fast path: check cached last track first before linear scan (reset on load/unload)
+    if (m_lastTrackIdx >= 1u && m_lastTrackIdx <= trackCount &&
+        adjustedSector >= static_cast<int>(m_cueDisc.tracks[m_lastTrackIdx].indices[0]) &&
+        adjustedSector < static_cast<int>(m_cueDisc.tracks[m_lastTrackIdx + 1].indices[0]))
     {
-        if (adjustedSector >= static_cast<int>(m_cueDisc.tracks[i + 1].indices[0]))
+        trackIdx = m_lastTrackIdx;
+    }
+    else
+    {
+        for (size_t i = 1; i <= trackCount; i++)
         {
-            continue;
+            if (adjustedSector >= static_cast<int>(m_cueDisc.tracks[i + 1].indices[0]))
+            {
+                continue;
+            }
+            trackIdx = i;
+            break;
         }
+    }
 
+    if (trackIdx >= 1u && trackIdx <= trackCount)
+    {
+        const size_t i = trackIdx;
+        m_lastTrackIdx = trackIdx;
         locatedType = m_cueDisc.tracks[i].trackType;
         struct CueFile *file = m_cueDisc.tracks[i].file;
 
-        if (!file || !file->opaque)
+        if (file && file->opaque)
         {
-            break;
-        }
+            const int64_t seekBytes =
+                (static_cast<int64_t>(adjustedSector) - static_cast<int64_t>(m_cueDisc.tracks[i].fileOffset)) *
+                static_cast<int64_t>(c_cdSamplesBytes);
 
-        const int64_t seekBytes =
-            (static_cast<int64_t>(adjustedSector) - static_cast<int64_t>(m_cueDisc.tracks[i].fileOffset)) *
-            static_cast<int64_t>(c_cdSamplesBytes);
-
-        // A negative offset means the requested sector is before this track's
-        // file data (a gap). An offset past EOF means the cue's implied track
-        // length is longer than the file (a gap too). In both cases, let the
-        // caller synthesise a pregap sector instead of reading stale data or
-        // letting FatFs walk past the end of the cluster chain.
-        if (seekBytes < 0 ||
-            static_cast<uint64_t>(seekBytes) + c_cdSamplesBytes > posix_file_get_size(file))
-        {
-            break;
-        }
-
-        if (!posix_file_ensure_open(file))
-        {
-            DEBUG_PRINT("lazy open failed for track %u\n", static_cast<unsigned>(i));
-            break;
-        }
-
-        FIL *trackFp = posix_file_get_fil(file);
-        if (!trackFp)
-        {
-            break;
-        }
-        if (!trackFp->cltbl &&
-            (static_cast<FSIZE_t>(seekBytes) < trackFp->fptr ||
-             static_cast<FSIZE_t>(seekBytes) > trackFp->fptr + 262144u))
-        {
-            posix_file_ensure_fastseek(file);
-        }
-
-        fr = f_lseek(trackFp, static_cast<FSIZE_t>(seekBytes));
-        if (FR_OK != fr)
-        {
-            DEBUG_PRINT("f_lseek error: (%d)\n", fr);
-            break;
-        }
-
-        if (skip_edc || locatedType != CueTrackType::TRACK_TYPE_DATA)
-        {
-            fr = f_read_scramble(trackFp, buffer, c_cdSamplesBytes, &br,
-                                 scramling, locatedType == CueTrackType::TRACK_TYPE_DATA);
-        }
-        else
-        {
-            fr = f_read(trackFp, s_userData, c_cdSamplesBytes, &br);
-
-            if (FR_OK == fr && br == c_cdSamplesBytes)
+            // A negative offset means the requested sector is before this track's
+            // file data (a gap). An offset past EOF means the cue's implied track
+            // length is longer than the file (a gap too). In both cases, let the
+            // caller synthesise a pregap sector instead of reading stale data or
+            // letting FatFs walk past the end of the cluster chain.
+            if (seekBytes >= 0 &&
+                static_cast<uint64_t>(seekBytes) + c_cdSamplesBytes <= posix_file_get_size(file))
             {
-                eccedc_generate((uint8_t *) s_userData);
-                scramble_data((uint32_t *) buffer, s_userData, scramling, c_cdSamplesBytes / 2);
-            }
-        }
-
-        if (FR_OK == fr && br == c_cdSamplesBytes)
-        {
-            sectorRead = true;
-            if (locatedType != CueTrackType::TRACK_TYPE_DATA)
-            {
-                const unsigned int audioMode = g_audioCtrlMode;
-                if (audioMode == audioControlModes::LEVELMETER || audioMode == audioControlModes::PEAKMETER)
+                if (!posix_file_ensure_open(file))
                 {
-                    updateAudioPeak(static_cast<const uint32_t *>(buffer));
+                    DEBUG_PRINT("lazy open failed for track %u\n", static_cast<unsigned>(i));
+                }
+                else
+                {
+                    FIL *trackFp = posix_file_get_fil(file);
+                    if (trackFp)
+                    {
+                        if (!trackFp->cltbl &&
+                            (static_cast<FSIZE_t>(seekBytes) < trackFp->fptr ||
+                             static_cast<FSIZE_t>(seekBytes) > trackFp->fptr + 262144u))
+                        {
+                            posix_file_ensure_fastseek(file);
+                        }
+
+                        fr = f_lseek(trackFp, static_cast<FSIZE_t>(seekBytes));
+                        if (FR_OK != fr)
+                        {
+                            DEBUG_PRINT("f_lseek error: (%d)\n", fr);
+                        }
+                        else
+                        {
+                            if (skip_edc || locatedType != CueTrackType::TRACK_TYPE_DATA)
+                            {
+                                fr = f_read_scramble(trackFp, buffer, c_cdSamplesBytes, &br,
+                                                     scramling, locatedType == CueTrackType::TRACK_TYPE_DATA);
+                            }
+                            else
+                            {
+                                fr = f_read(trackFp, s_userData, c_cdSamplesBytes, &br);
+
+                                if (FR_OK == fr && br == c_cdSamplesBytes)
+                                {
+                                    eccedc_generate((uint8_t *) s_userData);
+                                    scramble_data((uint32_t *) buffer, s_userData, scramling, c_cdSamplesBytes / 2);
+                                }
+                            }
+
+                            if (FR_OK == fr && br == c_cdSamplesBytes)
+                            {
+                                sectorRead = true;
+                                if (locatedType != CueTrackType::TRACK_TYPE_DATA)
+                                {
+                                    const unsigned int audioMode = g_audioCtrlMode;
+                                    if (audioMode == audioControlModes::LEVELMETER || audioMode == audioControlModes::PEAKMETER)
+                                    {
+                                        updateAudioPeak(static_cast<const uint32_t *>(buffer));
+                                    }
+                                }
+                                else
+                                {
+                                    m_audioPeakLR = 0;
+                                    m_audioPeakMax = 0;
+                                    __dmb();
+                                }
+                            }
+                            else
+                            {
+                                DEBUG_PRINT("read error: fr=%d br=%u\n", fr, br);
+                            }
+                        }
+                    }
                 }
             }
-            else
-            {
-                m_audioPeakLR = 0;
-                m_audioPeakMax = 0;
-                __dmb();
-            }
         }
-        else
-        {
-            DEBUG_PRINT("read error: fr=%d br=%u\n", fr, br);
-        }
-
-        break;
     }
 
     if (!sectorRead)

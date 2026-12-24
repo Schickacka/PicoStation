@@ -628,6 +628,11 @@ void picostation::reset(const uint8_t resetMode)
         }
         g_picoAudio.deactivate();
         g_discImage.unload();
+        if (!picostation::DirectoryListing::isSdPresent() || picostation::DirectoryListing::needsRemount())
+        {
+            picostation::DirectoryListing::remount(false);
+            picostation::DirectoryListing::markSdReadError(false);
+        }
         g_discImage.makeDummyCue();
         g_discImage.set_skip_bootsector(false);
         g_discImage.set_skip_edc(false);

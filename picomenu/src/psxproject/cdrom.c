@@ -371,11 +371,9 @@ void cdromINT1(void){
     }
     if (cdromReadDataNumSectors <= 0 || cdromReadDataPtr == NULL) {
         // Guard against stray INT1 firing before PAUSE takes effect on 2x CD-ROM:
-        // discard unread sector buffer & re-issue PAUSE without DMA-overflowing RAM!
+        // discard unread sector buffer without issuing blocking commands inside ISR.
         CDROM_ADDRESS = 0;
         CDROM_HCHPCTL = 0;
-        s_waitingPauseInt2 = true;
-        issueCDROMCommand(CDROM_CMD_PAUSE, NULL, 0);
         waitingForInt1 = false;
         return;
     }

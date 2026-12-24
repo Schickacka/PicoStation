@@ -7,8 +7,8 @@ set(PROJECT_NAME "picostation-menu")
 project(
     ${PROJECT_NAME}
     LANGUAGES    C CXX ASM
-    VERSION      2.5.2
-    DESCRIPTION  "PicoMenu 2.6 (PU-20 Skin + PicoPlayer 2.2 Audio/STR Video + SoundScope + PT-BR + OWMC GameID)"
+    VERSION      2.7.0
+    DESCRIPTION  "PicoMenu 2.7 (PU-20 Skin + PicoPlayer 2.4 Audio/STR Video + SoundScope + Pad Tester + Memory Card Manager + PT-BR + OWMC GameID)"
 )
 
 include(ps1-bare-metal/cmake/setup.cmake)
@@ -46,6 +46,8 @@ add_executable(
     src/pm_boot.c
     src/pm_sysinfo.c
     src/pm_settings.c
+    src/pm_padtest.c
+    src/pm_mcman.c
     src/pm_memcard.c
     src/pm_memcard_core.c
     src/pm_crc32.c

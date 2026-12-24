@@ -2,7 +2,7 @@
 
 [← Voltar ao Índice da Wiki](README.md) | [PicoMenu](PicoMenu.md) | [PicoManager →](PicoManager.md)
 
-O **PicoPlayer** é um reprodutor multimídia nativo integrado ao PicoStation e ao PicoMenu, com interface inspirada no clássico CD Player do BIOS Sony **PU-20** em **`640×480i`** e duas skins (**PlayStation** escura estilo BIOS e **PSone** clara bloqueada estilo PM-41). Ele oferece reprodução de **músicas do cartão microSD** (`.mp3`/`.wav`), o visualizador reativo **SoundScope** com **24 padrões gráficos** (`320×240p`) e reprodução de **vídeos FMV/MDEC em hardware** diretamente a partir de imagens `.cue`/`.bin` em **PiP** ou **Tela Cheia**.
+O **PicoPlayer** é um reprodutor multimídia nativo integrado ao PicoStation e ao PicoMenu, com interface inspirada no clássico CD Player do BIOS Sony **PU-20** em **`640×480i`** e duas skins (**PlayStation** escura estilo BIOS e **PSone** clara bloqueada estilo PM-41). Ele oferece reprodução de **músicas do cartão microSD** (`.mp3`/`.wav`), o visualizador reativo **SoundScope** com **24 padrões gráficos** (`320×240p` NTSC / `320×256p` PAL em double-buffer disjunto, fiéis à BIOS e sem tearing) e reprodução de **vídeos FMV/MDEC em hardware** diretamente a partir de imagens `.cue`/`.bin` em **PiP** ou **Tela Cheia**.
 
 ---
 
@@ -53,7 +53,7 @@ Ao pressionar **`□` (Quadrado)** na tela raiz do **PicoMenu**, o RP2040 lê a 
 
 ## Modo Vídeos (FMV / MDEC em Hardware)
 
-O **PicoPlayer 2.2** decodifica e reproduz vídeos diretamente no hardware **MDEC**, **GPU** e **SPU** do PlayStation 1, sem necessidade de conversão prévia no computador.
+O **PicoPlayer 2.4** decodifica e reproduz vídeos diretamente no hardware **MDEC**, **GPU** e **SPU** do PlayStation 1, sem necessidade de conversão prévia no computador. Na `2.4`, a condição de corrida ao pausar/trocar streams foi eliminada em conjunto com as correções de SD/SPI do **Firmware 2.8**.
 
 ### Como acessar
 - **Pelo PicoMenu:** selecione qualquer imagem `.cue` e escolha **Abrir no PicoPlayer** no menu de opções (a imagem é montada sem reiniciar o console e o PicoPlayer já abre na lista de vídeos).
@@ -88,9 +88,9 @@ O **PicoPlayer 2.2** decodifica e reproduz vídeos diretamente no hardware **MDE
 
 ---
 
-## SoundScope — 24 Visualizadores em Tempo Real (`320×240p`)
+## SoundScope — 24 Visualizadores em Tempo Real (`320×240p` / `320×256p`)
 
-Pressione **`SELECT`** durante a reprodução para abrir o **SoundScope**, que captura o áudio real em tempo real diretamente dos buffers de captura CD-Left/CD-Right da SPU do PlayStation 1 e calcula o espectro de 24 bandas (filtro de Goertzel) a **60 FPS** em **`320×240p` double-buffered** (cores vivas em vídeo composto, S-Video e RGB, com flip sincronizado no VBlank).
+Pressione **`SELECT`** durante a reprodução para abrir o **SoundScope**, que captura o áudio real em tempo real diretamente dos buffers de captura CD-Left/CD-Right da SPU do PlayStation 1 (alinhado à metade ativa com timeouts seguros) e calcula o espectro de 24 bandas a **60 FPS** em **`320×240p` NTSC / `320×256p` PAL** com **dois buffers estritamente disjuntos** (`(0,0)` e `(320,0)`). Na versão `2.4`, o feedback segue o comportamento real da GPU do PS1 (`GP0(02h)` FillRect, `GP0(01h)` flush de cache, reset de `GP0(E2h)`/`GP0(E6h)` e fatiamento sem UV wrap), com espera de borda fresca de VBlank eliminando tearing horizontal (inclusive nos padrões `12` e `24`), tabelas trigonométricas exatas e retorno limpo a `640×480i` ao pressionar `SELECT`.
 
 ### Controles no SoundScope
 

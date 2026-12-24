@@ -1,5 +1,6 @@
 #include "pm_ui.h"
 #include "pm_font_sprites.h"
+#include "pm_settings.h"
 #include "ps1/gpucmd.h"
 #include "ps1/registers.h"
 
@@ -151,5 +152,77 @@ void pmPrintString(DMAChain *chain, const TextureInfo *font, int x, int y,
             }
         }
         curX += sp->width;
+    }
+}
+
+#define PM_SNOW_WIDTH  320
+#define PM_SNOW_HEIGHT 240
+#define PM_SNOW_COUNT  36
+
+typedef struct {
+    int32_t x;
+    int32_t y;
+    int32_t vy;
+    uint8_t phase;
+} PmSnowFlake;
+
+static PmSnowFlake s_snow[PM_SNOW_COUNT];
+static bool        s_snowInited = false;
+static uint32_t    s_snowLastFrame = 0xFFFFFFFFu;
+static uint32_t    s_snowRng = 0x19941203u;
+
+static uint32_t snowRand(void) {
+    uint32_t x = s_snowRng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    s_snowRng = x;
+    return x;
+}
+
+void pmDrawMenuSnow(DMAChain *chain, uint32_t frame) {
+    static const int8_t kSway[16] = { -2, -2, -1, 0, 1, 2, 2, 2, 2, 2, 1, 0, -1, -2, -2, -2 };
+    if (!s_snowInited) {
+        for (int i = 0; i < PM_SNOW_COUNT; i++) {
+            s_snow[i].x     = (int32_t)(snowRand() % (uint32_t)PM_SNOW_WIDTH) << 8;
+            s_snow[i].y     = (int32_t)(snowRand() % (uint32_t)PM_SNOW_HEIGHT) << 8;
+            s_snow[i].vy    = (i < 22)
+                            ? (90 + (int32_t)(snowRand() % 70u))
+                            : (185 + (int32_t)(snowRand() % 105u));
+            s_snow[i].phase = (uint8_t)(snowRand() & 63u);
+        }
+        s_snowInited = true;
+    }
+
+    if (s_snowLastFrame != frame) {
+        s_snowLastFrame = frame;
+        for (int i = 0; i < PM_SNOW_COUNT; i++) {
+            s_snow[i].y += s_snow[i].vy;
+            if (s_snow[i].y >= (PM_SNOW_HEIGHT << 8)) {
+                s_snow[i].y -= (PM_SNOW_HEIGHT << 8);
+                s_snow[i].x  = (int32_t)(snowRand() % (uint32_t)PM_SNOW_WIDTH) << 8;
+            }
+            if ((frame & 7u) == ((uint32_t)i & 7u)) {
+                s_snow[i].phase++;
+                int32_t dx = (int32_t)kSway[(s_snow[i].phase >> 2) & 15u] << 6;
+                s_snow[i].x += dx;
+                if (s_snow[i].x < 0) s_snow[i].x += (PM_SNOW_WIDTH << 8);
+                else if (s_snow[i].x >= (PM_SNOW_WIDTH << 8)) s_snow[i].x -= (PM_SNOW_WIDTH << 8);
+            }
+        }
+    }
+
+    const RgbColor colFar  = (g_cfg.theme == PM_THEME_PSONE_SLIM)
+                           ? (RgbColor){0xEC, 0xF0, 0xFA}
+                           : (RgbColor){0xC4, 0xD2, 0xEC};
+    const RgbColor colNear = {0xFF, 0xFF, 0xFF};
+    for (int i = 0; i < PM_SNOW_COUNT; i++) {
+        int px = (int)(s_snow[i].x >> 8);
+        int py = (int)(s_snow[i].y >> 8);
+        if (i < 22) {
+            pmDrawSolidRect(chain, px, py, 1, 1, colFar);
+        } else {
+            pmDrawSolidRect(chain, px, py, 2, 2, colNear);
+        }
     }
 }

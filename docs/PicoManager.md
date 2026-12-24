@@ -39,7 +39,7 @@ Baixe o executável pronto para o seu sistema na aba [**Releases**](https://gith
   - Reconstrói `SD:/PicoPlayer/index.pp` em menos de 1 segundo com hash da pasta, durações exatas (Xing/Info/VBRI), metadados ID3 e **deduplicação automática de capas por SHA-256** (acelerando drasticamente a abertura de álbuns no PS1).
 
 ### 3. Aba **Configurações (`config.ini`) & Wallpaper**
-- Edita visualmente as cores do tema do **PicoMenu** (`background`, `frame`, `filelist`, `cursor`, `text`), além de sincronizar as chaves `theme`, `opt_overclock`, `opt_edc`, `opt_bootsector`, `save_target`, `rev` e `crc32` bit-a-bit com o **PicoMenu 2.5** (mantendo compatibilidade total com `config.ini` antigos).
+- Edita visualmente as cores do tema do **PicoMenu** (`background`, `frame`, `filelist`, `cursor`, `text`), além de sincronizar as chaves `theme`, `opt_overclock`, `opt_edc`, `opt_bootsector`, `save_target`, `rev` e `crc32` bit-a-bit com o **PicoMenu 2.7** (mantendo compatibilidade total com `config.ini` antigos). *(O **PicoManager 2.6** permanece inalterado nesta release e é 100% compatível com o PicoStation 2.8, PicoMenu 2.7 e PicoPlayer 2.4.)*
 - Seleciona o **idioma** do menu (incluindo **Português do Brasil — `lang = 8`**), layout da lista (`Estilo 0` com capa ou `Estilo 1` tela cheia), tempo do **Protetor de Tela (`screensaver`)** e remapeamento dos botões `Abrir`/`Voltar`.
 - Converte qualquer imagem para **`SD:/background.raw`** (`320×240` 8bpp, `77.312 B`) e ativa `wallpaper = 1` com um clique.
 

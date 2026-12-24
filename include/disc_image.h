@@ -41,6 +41,7 @@ class DiscImage {
     void updateAudioPeak(const uint32_t *i2sWords);
 
     CueDisc m_cueDisc;
+    size_t m_lastTrackIdx = 1;
     uint32_t m_sbiSectors[c_maxSbiEntries] = {0};
     volatile size_t m_sbiCount = 0;
     volatile uint32_t m_audioPeakLR = 0;   // low16 = Left, high16 = Right (single atomic 32-bit word)

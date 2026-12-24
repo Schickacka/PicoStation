@@ -9,7 +9,10 @@ class DirectoryListing {
     
 	static void init();
 	static void unmount();
-	static bool remount();
+	static bool remount(bool checkQuiesce = true);
+	static bool isSdPresent();
+	static void markSdReadError(bool err);
+	static bool needsRemount();
 	static void gotoRoot();
     static bool gotoDirectory(const uint32_t index);
     static bool getPath(const uint32_t index, char* filePath);

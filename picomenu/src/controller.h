@@ -1,4 +1,5 @@
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 
@@ -54,7 +55,9 @@ typedef enum {
 
 void delayMicroseconds(int time);
 void sendPacketNoAcknowledge(DeviceAddress address, const uint8_t *request, int reqLength);
+/* card: bitmask of target slots (0x01=Slot 1, 0x02=Slot 2, 0x03=both; 0 treated as 0x03). */
 void sendGameID(const char *str, uint8_t card);
+bool pmFormatCanonicalGameId(const char *bootPath, char *out, size_t outSize);
 uint8_t checkMCPpresent(void);
 void initControllerBus(void);
 bool waitForAcknowledge(int timeout);
@@ -66,5 +69,22 @@ int exchangePacket(
 );
 uint16_t getButtonPress(int port);
 uint16_t getButtons(uint16_t openMask, uint16_t backMask);
+
+typedef struct {
+    bool     connected;
+    uint8_t  idByte;
+    uint8_t  devType;
+    uint8_t  respLen;
+    uint16_t buttons;
+    uint8_t  rx, ry, lx, ly;
+    int8_t   mouseDx, mouseDy;
+    uint8_t  raw[10];
+} PadRawState;
+
+bool padPollRaw(int port, uint8_t motorSmall, uint8_t motorLarge, PadRawState *out);
+bool padConfigMode(int port, bool enter);
+bool padSetAnalogMode(int port, bool analogOn, bool lockLed);
+bool padEnableRumble(int port);
+void padStopMotors(int port);
 
 

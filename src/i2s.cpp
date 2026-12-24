@@ -964,9 +964,32 @@ not_menu_request:
 			}
 			
 			loadedSector[bufferForSDRead] = sectorReadOk ? currentSector : -1;
-			if (!sectorReadOk && !menu_active && !g_picoAudio.isActive())
 			{
-				picostation::StatusLed::report(picostation::StatusLedError::SD_READ_ERROR);
+				static uint8_t s_consecutiveSdErrors = 0;
+				if (!menu_active && !g_picoAudio.isActive() &&
+				    s_dataLocation.Load() == picostation::DiscImage::DataLocation::SDCard)
+				{
+					if (sectorReadOk)
+					{
+						s_consecutiveSdErrors = 0;
+					}
+					else
+					{
+						if (s_consecutiveSdErrors < 255u)
+						{
+							s_consecutiveSdErrors++;
+						}
+						if (s_consecutiveSdErrors >= 3u)
+						{
+							picostation::DirectoryListing::markSdReadError(true);
+						}
+						picostation::StatusLed::report(picostation::StatusLedError::SD_READ_ERROR);
+					}
+				}
+				else if (!sectorReadOk && !menu_active && !g_picoAudio.isActive())
+				{
+					picostation::StatusLed::report(picostation::StatusLedError::SD_READ_ERROR);
+				}
 			}
 			bufferForDMA = bufferForSDRead;
 			lastSector = currentSector;

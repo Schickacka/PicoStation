@@ -12,9 +12,9 @@
 #include "pm_proto.h"
 #include "pm_ui.h"
 
-#define PICOSTATION_VER_SHORT "2.7"
-#define PICOMENU_VER_SHORT    "2.6"
-#define PICOPLAYER_VER_SHORT  "2.2"
+#define PICOSTATION_VER_SHORT "2.8"
+#define PICOMENU_VER_SHORT    "2.7"
+#define PICOPLAYER_VER_SHORT  "2.4"
 
 typedef struct __attribute__((packed)) {
     char     magic[4];       /* "SYS1" */
@@ -379,6 +379,6 @@ void pmSysInfoDraw(DMAChain *chain, const TextureInfo *fontTex, const TextureInf
     }
 
     char foot[64];
-    snprintf(foot, sizeof(foot), "\x8c %s", g_lang->back);
+    snprintf(foot, sizeof(foot), "%c %s", (char)g_cfg.backGlyph, g_lang->back);
     pmPrintString(chain, fontTex, 10, 215, foot, 312);
 }

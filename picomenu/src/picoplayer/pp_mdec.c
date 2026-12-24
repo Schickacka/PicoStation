@@ -1974,10 +1974,15 @@ static bool mdecStartCdStream(uint32_t lba) {
     return true;
 }
 
+static void ppMdecDiscardInt1(void) {
+    CDROM_ADDRESS = 0;
+    CDROM_HCHPCTL = 0;
+}
+
 static void mdecPauseCdStream(void) {
     bool irqWasEnabled = disableInterrupts();
     s_mdec.cdSectorPending = false;
-    g_cdromInt1Hook = NULL;
+    g_cdromInt1Hook = ppMdecDiscardInt1;
     CDROM_ADDRESS = 0;
     CDROM_HCHPCTL = 0;
     if (irqWasEnabled) enableInterrupts();
@@ -1985,6 +1990,10 @@ static void mdecPauseCdStream(void) {
     issueCDROMCommand(CDROM_CMD_PAUSE, NULL, 0);
     waitForINT3();
     waitForINT2();
+
+    irqWasEnabled = disableInterrupts();
+    g_cdromInt1Hook = NULL;
+    if (irqWasEnabled) enableInterrupts();
 
     /* Restore normal 2x data mode (XA off) for ISO scanning / PicoMenu */
     uint8_t mode = CDROM_MODE_SPEED_2X;

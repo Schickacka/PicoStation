@@ -75,7 +75,13 @@ bool waitForAcknowledge(int timeout) {
      // short pulses over the DSR line, which will be forwarded by the serial
      // interface to the interrupt controller.
      for (; timeout > 0; timeout -= 10) {
-         if (IRQ_STAT & (1 << IRQ_SIO0)) {
+         if ((IRQ_STAT & (1 << IRQ_SIO0)) || (SIO_STAT(0) & SIO_STAT_IRQ)) {
+             // Wait for /ACK (DSR) to deassert on original Sony controllers before
+             // clearing latches and clocking the next byte.
+             for (int d = 0; d < 500 && (SIO_STAT(0) & SIO_STAT_DSR); d++) {
+                 __asm__ volatile("");
+             }
+             delayMicroseconds(10);
              // Exact PM FUN_8001c400 order: acknowledge SIO0 FIRST so DSR IRQ
              // deasserts, THEN clear IRQ_STAT so it cannot immediately re-latch!
              SIO_CTRL(0) |= SIO_CTRL_ACKNOWLEDGE;
@@ -92,9 +98,9 @@ bool waitForAcknowledge(int timeout) {
  
  #define DTR_DELAY       150
  #define DTR_PRE_DELAY   10
- #define DTR_POST_DELAY  10
+ #define DTR_POST_DELAY  50
  #define DTR_PACKET_DELAY 200
- #define DSR_TIMEOUT     400
+ #define DSR_TIMEOUT     600
  
  void selectPort(int port) {
      // Set or clear the bit that controls which set of controller and memory
@@ -231,7 +237,10 @@ uint16_t getButtons(uint16_t openMask, uint16_t backMask) {
         int respLength = exchangePacket(
             ADDR_CONTROLLER, request, response, sizeof(request), sizeof(response)
         );
-        if (respLength < 4 || response[1] != 0x5A) {
+        bool hdrOk = (response[1] == 0x5Au) ||
+                     (response[1] == 0x00u &&
+                      (response[0] == 0x73u || response[0] == 0x41u || response[0] == 0x53u));
+        if (respLength < 4 || !hdrOk) {
             // Tolerate a single transient missed poll (e.g. wireless/BlueRetro)
             // without injecting a fake release+repress edge that jumps lines.
             if (s_missCount[port] < 2) {
@@ -279,6 +288,149 @@ uint16_t getButtons(uint16_t openMask, uint16_t backMask) {
     }
 
     return (uint16_t)(s_lastPortButtons[0] | s_lastPortButtons[1]);
+}
+
+bool padPollRaw(int port, uint8_t motorSmall, uint8_t motorLarge, PadRawState *out) {
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    out->rx = 128;
+    out->ry = 128;
+    out->lx = 128;
+    out->ly = 128;
+
+    uint8_t request[8] = {
+        CMD_POLL,
+        0x00,
+        motorSmall ? 0xFFu : 0x00u,
+        motorLarge,
+        0x00, 0x00, 0x00, 0x00
+    };
+    uint8_t response[16];
+    memset(response, 0, sizeof(response));
+
+    selectPort(port ? 1 : 0);
+    int respLen = exchangePacket(
+        ADDR_CONTROLLER, request, response, sizeof(request), 10
+    );
+    int copyLen = (respLen > 10) ? 10 : ((respLen > 0) ? respLen : 0);
+    if (copyLen > 0) {
+        memcpy(out->raw, response, (size_t)copyLen);
+    }
+    out->respLen = (uint8_t)copyLen;
+
+    if (respLen >= 2 && response[0] == 0xF3u && response[1] == 0x5Au) {
+        (void)padConfigMode(port, false);
+        return false;
+    }
+    bool hdrOk = (response[1] == 0x5Au) ||
+                 (response[1] == 0x00u &&
+                  (response[0] == 0x73u || response[0] == 0x41u || response[0] == 0x53u));
+    if (respLen < 4 || !hdrOk) {
+        return false;
+    }
+
+    out->connected = true;
+    out->idByte    = response[0];
+    out->devType   = (uint8_t)(response[0] >> 4);
+
+    if (out->devType == 0x4 || out->devType == 0x5 || out->devType == 0x7) {
+        out->buttons = (uint16_t)((response[2] | ((uint16_t)response[3] << 8)) ^ 0xFFFFu);
+        if ((out->devType == 0x5 || out->devType == 0x7) && respLen >= 8) {
+            out->rx = response[4];
+            out->ry = response[5];
+            out->lx = response[6];
+            out->ly = response[7];
+        }
+    } else if (out->devType == 0x2 && respLen >= 8) {
+        uint16_t n = (uint16_t)((response[2] | ((uint16_t)response[3] << 8)) ^ 0xFFFFu);
+        if ((int8_t)response[5] < 0) n |= BUTTON_MASK_X;
+        if ((int8_t)response[6] < 0) n |= BUTTON_MASK_SQUARE;
+        if ((int8_t)response[7] < 0) n |= BUTTON_MASK_L1;
+        out->buttons = n;
+        out->rx = response[4];
+        out->ry = response[5];
+        out->lx = response[6];
+        out->ly = response[7];
+    } else if (out->devType == 0x1 && respLen >= 6) {
+        uint16_t m = 0;
+        if ((response[3] & 0x04u) == 0) m |= BUTTON_MASK_CIRCLE;
+        if ((response[3] & 0x08u) == 0) m |= BUTTON_MASK_X;
+        out->buttons = m;
+        out->mouseDx = (int8_t)response[4];
+        out->mouseDy = (int8_t)response[5];
+    }
+
+    return true;
+}
+
+bool padConfigMode(int port, bool enter) {
+    uint8_t request[8] = {
+        CMD_CONFIG_MODE, 0x00, enter ? 0x01u : 0x00u, 0x00, 0x00, 0x00, 0x00, 0x00
+    };
+    uint8_t response[16];
+    memset(response, 0, sizeof(response));
+
+    selectPort(port ? 1 : 0);
+    int respLen = exchangePacket(
+        ADDR_CONTROLLER, request, response, sizeof(request), 10
+    );
+    delayMicroseconds(16000);
+    bool hdrOk = (response[1] == 0x5Au) ||
+                 (enter && response[1] == 0x00u &&
+                  (response[0] == 0x73u || response[0] == 0x41u || response[0] == 0x53u));
+    return (respLen >= 2 && hdrOk);
+}
+
+bool padSetAnalogMode(int port, bool analogOn, bool lockLed) {
+    if (!padConfigMode(port, true)) {
+        return false;
+    }
+    uint8_t request[8] = {
+        CMD_SET_ANALOG, 0x00, analogOn ? 0x01u : 0x00u, lockLed ? 0x03u : 0x00u,
+        0x00, 0x00, 0x00, 0x00
+    };
+    uint8_t response[16];
+    memset(response, 0, sizeof(response));
+
+    selectPort(port ? 1 : 0);
+    int respLen = exchangePacket(
+        ADDR_CONTROLLER, request, response, sizeof(request), 10
+    );
+    delayMicroseconds(16000);
+    if (!padConfigMode(port, false)) {
+        (void)padConfigMode(port, false);
+    }
+    return (respLen >= 2 && response[1] == 0x5A);
+}
+
+bool padEnableRumble(int port) {
+    if (!padConfigMode(port, true)) {
+        return false;
+    }
+    uint8_t request[8] = {
+        CMD_REQUEST_CONFIG, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF
+    };
+    uint8_t response[16];
+    memset(response, 0, sizeof(response));
+
+    selectPort(port ? 1 : 0);
+    int respLen = exchangePacket(
+        ADDR_CONTROLLER, request, response, sizeof(request), 10
+    );
+    delayMicroseconds(16000);
+    if (!padConfigMode(port, false)) {
+        (void)padConfigMode(port, false);
+    }
+    return (respLen >= 2 && response[0] == 0xF3u && response[1] == 0x5Au);
+}
+
+void padStopMotors(int port) {
+    PadRawState tmp;
+    (void)padPollRaw(port, 0, 0, &tmp);
+    delayMicroseconds(1500);
+    (void)padPollRaw(port, 0, 0, &tmp);
 }
 
 
@@ -359,13 +511,13 @@ uint8_t checkMCPpresent(void)
 }
 
 void sendGameID(const char *str, uint8_t card) {
-    (void)card;
     uint8_t request[64];
     size_t  strLen = strlen(str);
     if (strLen > 59) strLen = 59;
+    if (card == 0u) card = 0x03u;
 
     // Exact PM FUN_8001cef0 wire format:
-    //   [0x21, 0x00, strlen(str)+1, str..., '\0'] sent unconditionally to Port 0 & Port 1!
+    //   [0x21, 0x00, strlen(str)+1, str..., '\0'] sent to ports selected by `card` bitmask.
     request[0] = CMD_GAME_ID_SEND; // 0x21
     request[1] = 0x00;
     request[2] = (uint8_t)(strLen + 1);
@@ -373,8 +525,59 @@ void sendGameID(const char *str, uint8_t card) {
     request[3 + strLen] = '\0';
 
     for (int i = 0; i < 2; i++) {
+        if ((card & (uint8_t)(1u << i)) == 0u) {
+            continue;
+        }
         selectPort(i);
         sendPacketNoAcknowledge(ADDR_MEMORY_CARD, request, (int)(strLen + 4));
     }
+}
+
+bool pmFormatCanonicalGameId(const char *bootPath, char *out, size_t outSize) {
+    if (!bootPath || !bootPath[0] || !out || outSize < 10u) {
+        if (out && outSize > 0u) out[0] = '\0';
+        return false;
+    }
+
+    const char *base = bootPath;
+    for (const char *p = bootPath; *p; p++) {
+        if (*p == '\\') {
+            base = p + 1;
+        } else if (*p == ':' && base == bootPath) {
+            base = p + 1;
+        }
+    }
+
+    char name[48];
+    size_t n = 0;
+    while (base[n] && n < sizeof(name) - 3u) {
+        name[n] = base[n];
+        n++;
+    }
+    while (n > 0u && (name[n - 1u] == ' ' || name[n - 1u] == '\t' ||
+                      name[n - 1u] == '\r' || name[n - 1u] == '\n')) {
+        n--;
+    }
+    name[n] = '\0';
+
+    if (n == 0u) {
+        out[0] = '\0';
+        return false;
+    }
+
+    if (strstr(name, ";1") == NULL) {
+        if (n + 2u < sizeof(name)) {
+            name[n++] = ';';
+            name[n++] = '1';
+            name[n] = '\0';
+        }
+    }
+
+    int written = snprintf(out, outSize, "cdrom:\\%s", name);
+    if (written <= 0 || (size_t)written >= outSize) {
+        out[outSize - 1u] = '\0';
+        return false;
+    }
+    return true;
 }
 

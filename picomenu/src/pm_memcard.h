@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* PS1 Memory Card slot 1 raw access + PicoStation Config save (1 block, 8 KB). */
+/* PS1 Memory Card raw access (slots 0/1) + PicoStation Config save (1 block, 8 KB). */
 
 #define MC_BLOCK_SIZE        8192u
 #define MC_FRAME_SIZE        128u
@@ -21,7 +21,12 @@
 #define PICO_CFG_MAGIC       0x50434F43u    /* 'PCOC' */
 #define PICO_CFG_PAYLOAD_OFF 0x100u
 
+#ifdef _MSC_VER
+#pragma pack(push, 1)
+typedef struct {
+#else
 typedef struct __attribute__((packed)) {
+#endif
     uint32_t magic;        /* PICO_CFG_MAGIC */
     uint32_t rev;          /* monotonic revision */
     uint8_t  theme;        /* 0..3 */
@@ -45,7 +50,22 @@ typedef struct __attribute__((packed)) {
     uint8_t  ppSkin;       /* 0=PU-20,1=Studio Prata (v3; v1/v2 default to 0) */
     uint32_t crc32;        /* crc32 over preceding bytes */
 } PicoCfgPayload;
+#ifdef _MSC_VER
+#pragma pack(pop)
+#endif
 
+/* Slot 1 convenience API (used by config sync). */
 bool pmMcPresent(void);
 bool pmMcReadSave(PicoCfgPayload *out);                 /* read our block + verify crc */
 bool pmMcWriteSave(const PicoCfgPayload *payload);      /* write 1 block + directory */
+
+/* Multi-slot raw API (slot: 0 = Slot 1, 1 = Slot 2). */
+bool pmMcPresentSlot(int slot);
+bool pmMcReadFrame(int slot, uint16_t frame, uint8_t *out128);
+bool pmMcWriteFrame(int slot, uint16_t frame, const uint8_t *data128);
+bool pmMcWriteFrameNoVerify(int slot, uint16_t frame, const uint8_t *data128);
+bool pmMcReadBlock(int slot, uint8_t block /*1..15*/, uint8_t *out8192);
+bool pmMcWriteBlock(int slot, uint8_t block /*1..15*/, const uint8_t *data8192);
+void pmMcGetLastWriteDiag(uint8_t *stage, uint8_t *val);
+void pmMcGetLastWriteMismatch(uint8_t *offset, uint8_t *expected, uint8_t *got);
+uint8_t pmMcGetLastWriteFlag(void);

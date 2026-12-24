@@ -330,7 +330,7 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
     bool showOc = pmSysInfoIsOverclockBuild();
 
     /* Dynamic row indices:
-     * theme, ppskin, style, [wallpaper], screensaver, autostart, btn, [overclock], edc, bootsector, save_target, save, back */
+     * theme, ppskin, snow, style, [wallpaper], screensaver, autostart, btn, [overclock], edc, bootsector, save_target, save, back */
     int r = 0;
     int idxTheme  = r++;
     int idxPpSkin = r++;
@@ -529,8 +529,8 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
     }
 
     /* draw rows (aligned config | valor two-column layout) */
-    int rowStep = (rowCount >= 13) ? 13 : 14;
-    int y = boxY + ((rowCount >= 13) ? 17 : 20);
+    int rowStep = (rowCount >= 15) ? 12 : ((rowCount >= 13) ? 13 : 14);
+    int y = boxY + ((rowCount >= 15) ? 16 : ((rowCount >= 13) ? 17 : 20));
     int colDivX = boxX + 144;
     int tableTopY = y - 1;
     /* Column width check (pmMeasureString):
