@@ -1,3 +1,5 @@
+**Português (BR)** · [English](../en/hardware/DOC_C_MAPA_ELETRICO_PONTOS_SOLDA.md) · [Nederlands](../nl/hardware/DOC_C_MAPA_ELETRICO_PONTOS_SOLDA.md)
+
 # Documento C — Mapa Elétrico Pino-a-Pino, Trilhas e Pontos de Solda (`PU-8`, `PU-18` e Comparativo)
 
 > Este documento cruza `psx-spx/pinouts`, guias oficiais `xStation` (`EARLY-PU-8`, `LATE-PU-8`, `PU-18`, `PU-7`), esquemático `paulocode/picostation_pcb.kicad_sch` (auditado no nível de coordenadas/fios S-expression), `boards/picostation_*.cmake`, `PsNee` (`PU-8`/`PU-18`), `psdevwiki` e `PicoStation-main`.

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
 PicoManager 2.6.1 — Open-source SD Card Manager & PicoPlayer Audio Encoder.
-PU-20 inspired desktop GUI (PT-BR / EN) for Linux and Windows.
+PU-20 inspired desktop GUI (PT-BR / EN / NL) for Linux and Windows.
 Includes Forensics tab: sd-forensic CLI/JSON integration + PS1 image hash verifier.
 """
 
 from __future__ import annotations
 
 import json
+import locale
 import queue
 import shutil
 import subprocess
@@ -24,6 +25,8 @@ try:
 except ImportError:
     Image = ImageDraw = ImageTk = None  # type: ignore
 
+import messages
+from messages import STRINGS
 import sd_format
 
 from core import (
@@ -84,332 +87,14 @@ ACCENT_HI = "#6278FF"
 FG_MAIN   = "#F4F7FF"
 FG_DIM    = "#9AA8DF"
 
-STRINGS: Dict[str, Dict[str, str]] = {
-    "pt": {
-        "title": "PicoManager",
-        "sd_label": "Cartão SD:",
-        "show_fixed": "Mostrar fixos / pasta local",
-        "browse_folder": "Pasta...",
-        "refresh": "↻",
-        "db_label": "Banco (/covers):",
-        "db_auto": "Detectado automaticamente",
-        "tab_covers": "  Capas  ",
-        "tab_settings": "  Configurações  ",
-        "tab_player": "  PicoPlayer  ",
-        "cue_style": "Imagem do Disco:",
-        "folder_style": "Imagem da Capa:",
-        "apply_folders": "Aplicar capas nas pastas",
-        "copy_cht": "Copiar Cheats (.cht)",
-        "copy_lsd": "Copiar LibCrypt (.lsd)",
-        "overwrite": "Sobrescrever existentes",
-        "btn_autoscan": "Auto-instalar do Banco",
-        "btn_rescan": "Recarregar Lista",
-        "btn_set_disc": "Selecionar Imagem do Disco",
-        "btn_set_folder": "Selecionar Imagem da Capa",
-        "no_cover": "Sem capa\n128×128",
-        "col_game": "Jogo (.cue)",
-        "col_id": "Game ID",
-        "col_cov": "Capa",
-        "col_cht": "CHT",
-        "col_lsd": "LSD",
-        "cfg_bg_note": "O fundo padrão do PicoMenu é preservado automaticamente (exceto se ativar Wallpaper).",
-        "lbl_filelist": "Fundo da Lista:",
-        "lbl_frame": "Borda do Retângulo:",
-        "lbl_cursor": "Barra de Seleção:",
-        "lbl_text": "Cor do Texto:",
-        "preset_pu20": "Tema Padrão",
-        "preset_pm": "Tema Clássico",
-        "lbl_menu_lang": "Idioma do PicoMenu:",
-        "lbl_app_lang": "Idioma do PicoManager:",
-        "lbl_style": "Estilo da Lista:",
-        "style_0": "0 - Com Capas (Padrão)",
-        "style_1": "1 - Tela Cheia",
-        "lbl_open": "Botão Abrir:",
-        "lbl_back": "Botão Voltar:",
-        "lbl_screensaver": "Protetor de Tela:",
-        "ss_0": "Desligado",
-        "ss_30": "30 segundos",
-        "ss_60": "60 segundos (Padrão)",
-        "ss_120": "2 minutos",
-        "ss_300": "5 minutos",
-        "ss_600": "10 minutos",
-        "lbl_autostart": "Autoinício (Último Jogo):",
-        "as_0": "Desativado",
-        "as_3": "3 seg",
-        "as_5": "5 seg",
-        "as_10": "10 seg",
-        "lbl_ppskin": "Tema PicoPlayer:",
-        "ppskin_0": "0 - PlayStation (Clássico)",
-        "ppskin_1": "1 - PSone (Claro)",
-        "lbl_snow": "Eventos Sazonais:",
-        "snow_0": "0 - Desligado",
-        "snow_1": "1 - Natal (Neve)",
-        "snow_2": "2 - Ano Novo (Fogos)",
-        "chk_wp": "Usar Wallpaper customizado (background.raw)",
-        "btn_save_cfg": "Salvar config.ini no SD",
-        "btn_make_wp": "Criar Wallpaper (PNG/JPG)",
-        "preview_title": "Prévia do PicoMenu:",
-        "audio_qual": "Qualidade (44.1 kHz Estéreo):",
-        "audio_src": "Origem selecionada:",
-        "audio_src_none": "(Nenhum arquivo ou pasta selecionado)",
-        "chk_id3": "Buscar tags ID3 e capa automaticamente online",
-        "btn_pick_one": "Selecionar 1 Arquivo...",
-        "btn_pick_dir": "Selecionar Pasta (Lote)...",
-        "btn_build_toc": "Gerar/Atualizar TOC (index.pp)",
-        "btn_start_conv": "Iniciar Conversão → SD:/PicoPlayer/",
-        "warn_audio_src": "Selecione primeiro um arquivo de áudio ou uma pasta.",
-        "warn_sd": "Selecione primeiro o Cartão SD (ou marque 'Mostrar fixos / pasta local' e escolha uma pasta).",
-        "warn_db": "Pasta do banco (/covers) não encontrada. Coloque a pasta 'covers/' ao lado do PicoManager ou selecione-a acima.",
-        "warn_sel": "Clique em um jogo na lista primeiro.",
-        "saved_ok": "Salvo com sucesso!",
-        "btn_format_sd": "Formatar SD",
-        "fmt_title": "Formatar Cartão SD para PicoStation",
-        "fmt_desc": "Formata um cartão SD/USB removível no padrão recomendado:\nMBR (DOS)  •  Alinhamento 4 MiB  •  exFAT (padrão) ou FAT32  •  32/64 KB\n\nA elevação de administrador é solicitada apenas ao clicar em Formatar.",
-        "fmt_fs_label": "Sistema de arquivos:",
-        "fmt_fs_exfat": "exFAT (Recomendado)",
-        "fmt_fs_fat32": "FAT32",
-        "fmt_exfat_missing": "Pacote 'exfatprogs' ausente no Linux! Para formatar em exFAT, instale com:\n  {cmd}\nou troque para FAT32 abaixo.",
-        "fmt_no_disk": "Nenhum cartão SD / USB removível encontrado.",
-        "fmt_confirm_title": "Confirmar Formatação",
-        "fmt_confirm_body": "TODOS os dados de:\n\n{disk}\n\nserão apagados permanentemente.\nDeseja continuar?",
-        "fmt_running": "Formatando cartão SD (aguarde)...",
-        "fmt_ok": "Cartão formatado com sucesso!",
-        "fmt_err": "Falha ao formatar SD",
-        "fmt_cancel": "Cancelar",
-        "fmt_start": "Formatar agora",
-        # Forensics tab
-        "tab_forensics": "  Forensics  ",
-        "fx_title": "sd-forensic — Diagnóstico de Cartão SD / USB",
-        "fx_target": "Unidade/Pasta:",
-        "fx_pick_folder": "Pasta...",
-        "fx_mode": "Modo:",
-        "fx_mode_quick": "Quick anti-fake",
-        "fx_mode_full": "Full 100%",
-        "fx_mode_map": "Mapa de blocos",
-        "fx_quick_size": "Alvo Quick:",
-        "fx_size_start": "Início (512 MiB)",
-        "fx_size_end": "Fim (espaço livre)",
-        "fx_pre_clean": "Pré-limpeza (__sdtest_*)",
-        "fx_delete_after": "Apagar arquivos de teste ao final",
-        "fx_warn": "Atenção: o diagnóstico grava e verifica arquivos temporários __sdtest_*.bin no espaço livre do alvo (não formata, mas ocupa o cartão durante o teste).",
-        "fx_start": "Iniciar Diagnóstico",
-        "fx_abort": "Cancelar / Abortar",
-        "fx_browse_bin": "Procurar binário...",
-        "fx_open_gui": "Abrir sd-forensic (GUI)",
-        "fx_bin_found": "Binário: {path}",
-        "fx_bin_missing": "Binário sd-forensic não encontrado",
-        "fx_select_bin_title": "Selecione o executável sd-forensic",
-        "fx_confirm_title": "Confirmar diagnóstico forense",
-        "fx_confirm_body": "O diagnóstico forense gravará arquivos temporários __sdtest_*.bin e fará leitura/verificação no alvo:\n\n{alvo}\nModo: {modo}\n\nNão formata o cartão. Continuar?",
-        "fx_status_idle": "Pronto.",
-        "fx_status_running": "Executando...",
-        "fx_status_finished": "Concluído.",
-        "fx_status_cancelled": "Cancelado.",
-        "fx_status_error": "Falha ao executar sd-forensic.",
-        "fx_needs_target": "Selecione uma unidade/pasta válida primeiro.",
-        "fx_binary_missing_body": "Binário 'sd-forensic' não encontrado.\nCompile com 'cargo build --release --manifest-path sd-forensic/Cargo.toml' ou use 'Procurar binário...' para apontar um executável.",
-        "fx_open_gui_fail": "Não foi possível abrir sd-forensic: {e}",
-        "fx_save_report": "Salvar Relatório (.json)...",
-        "fx_no_report": "Nenhum relatório para salvar.",
-        "fx_report_saved": "Relatório salvo em {path}",
-        "fx_cancelling": "Cancelando...",
-        "fx_no_target": "Nenhum alvo selecionado.",
-        # Image Verifier add-in
-        "vi_title": "Verificador de Imagens (Hash / Integridade)",
-        "vi_sd": "SD selecionado:",
-        "vi_dat_label": ".dat Redump (opcional):",
-        "vi_pick_dat": "Procurar .dat...",
-        "vi_clear_dat": "Limpar",
-        "vi_dat_dialog": "Arquivo .dat do Redump (XML ou .zip)",
-        "vi_dat_bundled_note": "Base Redump oficial embutida ativa",
-        "vi_dat_external_note": "Arquivo .dat externo selecionado",
-        "vi_dat_none_note": "Nenhum .dat selecionado (apenas integridade estrutural)",
-        "vi_start": "Verificar Imagens",
-        "vi_cancel": "Cancelar",
-        "vi_wait": "Aguardando...",
-        "vi_running": "Verificando...",
-        "vi_cancelling": "Cancelando...",
-        "vi_cancelled": "Verificação cancelada.",
-        "vi_done": "Verificação concluída: {count} imagem(ns).",
-        "vi_no_images": "Nenhuma imagem PS1 encontrada no SD.",
-        "vi_error_title": "Verificador de Imagens",
-        "vi_col_file": "Arquivo",
-        "vi_col_kind": "Tipo",
-        "vi_col_size": "Tamanho",
-        "vi_col_crc": "CRC32",
-        "vi_col_md5": "MD5",
-        "vi_col_sha1": "SHA-1",
-        "vi_col_status": "Status",
-        "vi_col_details": "Detalhes",
-        "vi_scanning": "Escaneando imagens...",
-        "vi_partial": "Cancelado com {count} imagem(ns) processada(s).",
-    },
-    "en": {
-        "title": "PicoManager",
-        "sd_label": "SD Card:",
-        "show_fixed": "Show fixed drives / local folder",
-        "browse_folder": "Folder...",
-        "refresh": "↻",
-        "db_label": "Database (/covers):",
-        "db_auto": "Auto-detected",
-        "tab_covers": "  Covers  ",
-        "tab_settings": "  Settings  ",
-        "tab_player": "  PicoPlayer  ",
-        "cue_style": "Disc Image:",
-        "folder_style": "Cover Image:",
-        "apply_folders": "Apply covers to folders",
-        "copy_cht": "Copy Cheats (.cht)",
-        "copy_lsd": "Copy LibCrypt (.lsd)",
-        "overwrite": "Overwrite existing files",
-        "btn_autoscan": "Auto-Install from DB",
-        "btn_rescan": "Reload List",
-        "btn_set_disc": "Select Disc Image",
-        "btn_set_folder": "Select Cover Image",
-        "no_cover": "No cover\n128×128",
-        "col_game": "Game (.cue)",
-        "col_id": "Game ID",
-        "col_cov": "Cov",
-        "col_cht": "CHT",
-        "col_lsd": "LSD",
-        "cfg_bg_note": "The default PicoMenu background is preserved automatically (unless Wallpaper is enabled).",
-        "lbl_filelist": "List Box Fill:",
-        "lbl_frame": "Rectangle Border:",
-        "lbl_cursor": "Selection Bar:",
-        "lbl_text": "Text Color:",
-        "preset_pu20": "Default Theme",
-        "preset_pm": "Classic Theme",
-        "lbl_menu_lang": "PicoMenu Language:",
-        "lbl_app_lang": "PicoManager Language:",
-        "lbl_style": "Menu Style:",
-        "style_0": "0 - With Covers (Default)",
-        "style_1": "1 - Full Width",
-        "lbl_open": "Open Button:",
-        "lbl_back": "Back Button:",
-        "lbl_screensaver": "Screensaver:",
-        "ss_0": "Off",
-        "ss_30": "30 seconds",
-        "ss_60": "60 seconds (Default)",
-        "ss_120": "2 minutes",
-        "ss_300": "5 minutes",
-        "ss_600": "10 minutes",
-        "lbl_autostart": "Autostart (Last Game):",
-        "as_0": "Disabled",
-        "as_3": "3 sec",
-        "as_5": "5 sec",
-        "as_10": "10 sec",
-        "lbl_ppskin": "PicoPlayer Theme:",
-        "ppskin_0": "0 - PlayStation (Classic)",
-        "ppskin_1": "1 - PSone (Light)",
-        "lbl_snow": "Seasonal Events:",
-        "snow_0": "0 - Off",
-        "snow_1": "1 - Christmas (Snow)",
-        "snow_2": "2 - New Year (Fireworks)",
-        "chk_wp": "Use custom Wallpaper (background.raw)",
-        "btn_save_cfg": "Save config.ini to SD",
-        "btn_make_wp": "Create Wallpaper (PNG/JPG)",
-        "preview_title": "PicoMenu Preview:",
-        "audio_qual": "Output Quality (44.1 kHz Stereo):",
-        "audio_src": "Selected Source:",
-        "audio_src_none": "(No file or folder selected)",
-        "chk_id3": "Auto-fetch ID3 tags & album art online",
-        "btn_pick_one": "Select 1 File...",
-        "btn_pick_dir": "Select Folder (Batch)...",
-        "btn_build_toc": "Build/Update TOC (index.pp)",
-        "btn_start_conv": "Start Conversion → SD:/PicoPlayer/",
-        "warn_audio_src": "Select an audio file or folder first.",
-        "warn_sd": "Select an SD Card first (or check 'Show fixed drives / local folder' and pick a folder).",
-        "warn_db": "Database (/covers) folder not found. Place 'covers/' next to PicoManager or select it above.",
-        "warn_sel": "Click a game in the list first.",
-        "saved_ok": "Saved successfully!",
-        "btn_format_sd": "Format SD",
-        "fmt_title": "Format SD Card for PicoStation",
-        "fmt_desc": "Formats a removable SD/USB card with the optimal PicoStation layout:\nMBR (DOS)  •  4 MiB Alignment  •  exFAT (default) or FAT32  •  32/64 KB\n\nAdministrator elevation is requested only when you click Format.",
-        "fmt_fs_label": "Filesystem:",
-        "fmt_fs_exfat": "exFAT (Recommended)",
-        "fmt_fs_fat32": "FAT32",
-        "fmt_exfat_missing": "'exfatprogs' is not installed on Linux! To format as exFAT, run:\n  {cmd}\nor switch to FAT32 below.",
-        "fmt_no_disk": "No removable SD / USB card found.",
-        "fmt_confirm_title": "Confirm Format",
-        "fmt_confirm_body": "ALL data on:\n\n{disk}\n\nwill be permanently erased.\nContinue?",
-        "fmt_running": "Formatting SD card (please wait)...",
-        "fmt_ok": "SD card formatted successfully!",
-        "fmt_err": "SD format failed",
-        "fmt_cancel": "Cancel",
-        "fmt_start": "Format now",
-        # Forensics tab
-        "tab_forensics": "  Forensics  ",
-        "fx_title": "sd-forensic — SD / USB Card Diagnostics",
-        "fx_target": "Drive/Folder:",
-        "fx_pick_folder": "Folder...",
-        "fx_mode": "Mode:",
-        "fx_mode_quick": "Quick anti-fake",
-        "fx_mode_full": "Full 100%",
-        "fx_mode_map": "Block map",
-        "fx_quick_size": "Quick target:",
-        "fx_size_start": "Start (512 MiB)",
-        "fx_size_end": "End (free space)",
-        "fx_pre_clean": "Pre-clean (__sdtest_*)",
-        "fx_delete_after": "Delete test files after",
-        "fx_warn": "Warning: diagnostics write and verify temporary __sdtest_*.bin files in the target's free space (does not format, but fills the card during the test).",
-        "fx_start": "Start Diagnostics",
-        "fx_abort": "Cancel / Abort",
-        "fx_browse_bin": "Locate binary...",
-        "fx_open_gui": "Open sd-forensic (GUI)",
-        "fx_bin_found": "Binary: {path}",
-        "fx_bin_missing": "sd-forensic binary not found",
-        "fx_select_bin_title": "Select the sd-forensic executable",
-        "fx_confirm_title": "Confirm forensic diagnostics",
-        "fx_confirm_body": "Forensic diagnostics will write temporary __sdtest_*.bin files and perform read/verify checks on:\n\n{alvo}\nMode: {modo}\n\nIt does not format the card. Continue?",
-        "fx_status_idle": "Ready.",
-        "fx_status_running": "Running...",
-        "fx_status_finished": "Finished.",
-        "fx_status_cancelled": "Cancelled.",
-        "fx_status_error": "Failed to run sd-forensic.",
-        "fx_needs_target": "Select a valid drive/folder first.",
-        "fx_binary_missing_body": "Binary 'sd-forensic' not found.\nBuild it with 'cargo build --release --manifest-path sd-forensic/Cargo.toml' or use 'Locate binary...' to point to an executable.",
-        "fx_open_gui_fail": "Could not open sd-forensic: {e}",
-        "fx_save_report": "Save Report (.json)...",
-        "fx_no_report": "No report to save.",
-        "fx_report_saved": "Report saved to {path}",
-        "fx_cancelling": "Cancelling...",
-        "fx_no_target": "No target selected.",
-        # Image Verifier add-in
-        "vi_title": "Image Verifier (Hash / Integrity)",
-        "vi_sd": "Selected SD:",
-        "vi_dat_label": "Redump .dat (optional):",
-        "vi_pick_dat": "Browse .dat...",
-        "vi_clear_dat": "Clear",
-        "vi_dat_dialog": "Redump .dat file (XML or .zip)",
-        "vi_dat_bundled_note": "Official bundled Redump database active",
-        "vi_dat_external_note": "External .dat file selected",
-        "vi_dat_none_note": "No .dat selected (structural integrity only)",
-        "vi_start": "Verify Images",
-        "vi_cancel": "Cancel",
-        "vi_wait": "Idle...",
-        "vi_running": "Verifying...",
-        "vi_cancelling": "Cancelling...",
-        "vi_cancelled": "Verification cancelled.",
-        "vi_done": "Verification finished: {count} image(s).",
-        "vi_no_images": "No PS1 images found on SD.",
-        "vi_error_title": "Image Verifier",
-        "vi_col_file": "File",
-        "vi_col_kind": "Type",
-        "vi_col_size": "Size",
-        "vi_col_crc": "CRC32",
-        "vi_col_md5": "MD5",
-        "vi_col_sha1": "SHA-1",
-        "vi_col_status": "Status",
-        "vi_col_details": "Details",
-        "vi_scanning": "Scanning images...",
-        "vi_partial": "Cancelled with {count} image(s) processed.",
-    },
-}
+APP_LANGUAGES = {"pt": "Português (BR)", "en": "English", "nl": "Nederlands"}
 
 
 class PicoManagerApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.app_lang = "pt"
+        system_lang = (locale.getlocale()[0] or "").split("_")[0]
+        self.app_lang = messages.language = system_lang if system_lang in APP_LANGUAGES else "pt"
         self.geometry("1020x700")
         self.minsize(980, 640)
         self.configure(bg=BG_DEEP)
@@ -463,7 +148,7 @@ class PicoManagerApp(tk.Tk):
         self.img_dat_note_var = tk.StringVar(value="")
         self.img_status_var = tk.StringVar()
         self.img_group_by_game_var = tk.BooleanVar(value=False)
-        self.img_filter_var = tk.StringVar(value="Todos")
+        self.img_filter_var = tk.StringVar(value=self.t("all"))
         self.copy_cov_to_db_var = tk.BooleanVar(value=True)
         self.img_results: List[object] = []
         self.img_log_lines: List[str] = []
@@ -484,7 +169,7 @@ class PicoManagerApp(tk.Tk):
     def _show_ffmpeg_missing_dialog(self) -> None:
         ffmpeg_dir = get_app_dir() / "ffmpeg"
         dlg = tk.Toplevel(self)
-        dlg.title("FFmpeg não encontrado" if self.app_lang == "pt" else "FFmpeg not found")
+        dlg.title(self.t("ff_missing"))
         dlg.configure(bg=BG_PANEL)
         dlg.resizable(False, False)
         dlg.transient(self)
@@ -493,26 +178,10 @@ class PicoManagerApp(tk.Tk):
         frame = tk.Frame(dlg, bg=BG_PANEL, padx=20, pady=18)
         frame.pack(fill="both", expand=True)
 
-        if self.app_lang == "pt":
-            heading = "FFmpeg não encontrado"
-            body = (
-                "O FFmpeg é necessário para converter músicas para o PicoPlayer.\n"
-                "(As funções de jogos, capas .cov, config.ini e índice index.pp continuam funcionando normalmente.)\n\n"
-                "Para ativar a conversão de áudio, baixe o FFmpeg oficial e coloque os arquivos\n"
-                "ffmpeg e ffprobe dentro da pasta abaixo (ou instale no PATH do sistema):"
-            )
-            btn_dl = "Baixar FFmpeg (Site Oficial)"
-            btn_ok = "Continuar"
-        else:
-            heading = "FFmpeg not found"
-            body = (
-                "FFmpeg is required to convert music for PicoPlayer.\n"
-                "(Games, .cov covers, config.ini, and index.pp TOC still work normally.)\n\n"
-                "To enable audio conversion, download official FFmpeg and place\n"
-                "ffmpeg and ffprobe inside the folder below (or install to system PATH):"
-            )
-            btn_dl = "Download FFmpeg (Official Site)"
-            btn_ok = "Continue"
+        heading = self.t("ff_missing")
+        body = self.t("ff_body")
+        btn_dl = self.t("ff_get")
+        btn_ok = self.t("proceed")
 
         tk.Label(
             frame, text=heading, bg=BG_PANEL, fg="#FFD56B",
@@ -768,21 +437,21 @@ class PicoManagerApp(tk.Tk):
 
         col_l = tk.Frame(prev_row, bg=BG_CARD)
         col_l.pack(side="left", padx=(0, 6))
-        tk.Label(col_l, text="Capa" if self.app_lang == "pt" else "Cover", bg=BG_CARD, fg=FG_DIM, font=("DejaVu Sans", 8, "bold")).pack(pady=(0, 3))
+        tk.Label(col_l, text=self.t("cover"), bg=BG_CARD, fg=FG_DIM, font=("DejaVu Sans", 8, "bold")).pack(pady=(0, 3))
         self.cov_folder_canvas = tk.Canvas(col_l, width=128, height=128, bg=BG_DEEP, highlightbackground=BORDER_HI, highlightthickness=2)
         self.cov_folder_canvas.pack()
         self.cov_folder_canvas.create_text(64, 64, text=self.t("no_cover"), fill=FG_DIM, justify="center", font=("DejaVu Sans", 8))
 
         col_r = tk.Frame(prev_row, bg=BG_CARD)
         col_r.pack(side="left", padx=(6, 0))
-        tk.Label(col_r, text="Disco" if self.app_lang == "pt" else "Disc", bg=BG_CARD, fg=FG_DIM, font=("DejaVu Sans", 8, "bold")).pack(pady=(0, 3))
+        tk.Label(col_r, text=self.t("disc"), bg=BG_CARD, fg=FG_DIM, font=("DejaVu Sans", 8, "bold")).pack(pady=(0, 3))
         self.cov_disc_canvas = tk.Canvas(col_r, width=128, height=128, bg=BG_DEEP, highlightbackground=BORDER_HI, highlightthickness=2)
         self.cov_disc_canvas.pack()
         self.cov_disc_canvas.create_text(64, 64, text=self.t("no_cover"), fill=FG_DIM, justify="center", font=("DejaVu Sans", 8))
 
         ttk.Button(right, text=self.t("btn_set_folder"), command=lambda: self._assign_custom_cover(True)).pack(fill="x", padx=14, pady=(14, 6))
         ttk.Button(right, text=self.t("btn_set_disc"), command=lambda: self._assign_custom_cover(False)).pack(fill="x", padx=14, pady=(0, 6))
-        ttk.Checkbutton(right, text="Copiar .cov para a database", variable=self.copy_cov_to_db_var).pack(anchor="w", padx=14, pady=(0, 8))
+        ttk.Checkbutton(right, text=self.t("copy_cov"), variable=self.copy_cov_to_db_var).pack(anchor="w", padx=14, pady=(0, 8))
 
         self.games_prog = ttk.Progressbar(f, mode="determinate")
         self.games_prog.pack(fill="x", pady=(8, 4))
@@ -820,11 +489,11 @@ class PicoManagerApp(tk.Tk):
             self.color_swatches[key] = sw
 
         self.menu_theme_var = tk.StringVar(value="PlayStation")
-        ttk.Label(left, text="Tema do PicoMenu:", style="Panel.TLabel").grid(row=5, column=0, sticky="w", pady=(8, 4))
+        ttk.Label(left, text=self.t("theme"), style="Panel.TLabel").grid(row=5, column=0, sticky="w", pady=(8, 4))
         cb_theme = ttk.Combobox(
             left,
             textvariable=self.menu_theme_var,
-            values=["PlayStation", "PSone", "Midnight", "OLED", "Personalizado"],
+            values=["PlayStation", "PSone", "Midnight", "OLED", self.t("custom")],
             width=24,
             state="readonly",
         )
@@ -835,9 +504,9 @@ class PicoManagerApp(tk.Tk):
         ttk.Label(left, text=self.t("lbl_menu_lang"), style="Panel.TLabel").grid(row=6, column=0, sticky="w", pady=4)
         ttk.Combobox(left, textvariable=self.lang_var, values=[n for _, n in LANGUAGES], width=18, state="readonly").grid(row=6, column=1, columnspan=2, sticky="w", padx=6)
 
-        self.app_lang_var = tk.StringVar(value="Português (BR)" if self.app_lang == "pt" else "English")
+        self.app_lang_var = tk.StringVar(value=APP_LANGUAGES[self.app_lang])
         ttk.Label(left, text=self.t("lbl_app_lang"), style="Panel.TLabel").grid(row=7, column=0, sticky="w", pady=4)
-        cb_app = ttk.Combobox(left, textvariable=self.app_lang_var, values=["Português (BR)", "English"], width=18, state="readonly")
+        cb_app = ttk.Combobox(left, textvariable=self.app_lang_var, values=list(APP_LANGUAGES.values()), width=18, state="readonly")
         cb_app.grid(row=7, column=1, columnspan=2, sticky="w", padx=6)
         cb_app.bind("<<ComboboxSelected>>", self._on_app_lang_change)
 
@@ -847,12 +516,12 @@ class PicoManagerApp(tk.Tk):
 
         self.open_btn_var = tk.StringVar(value="X")
         self.back_btn_var = tk.StringVar(value="O")
-        self.btn_layout_var = tk.StringVar(value="Ocidente (× Abrir / ○ Voltar)")
-        ttk.Label(left, text="Padrão dos Botões:", style="Panel.TLabel").grid(row=9, column=0, sticky="w", pady=4)
+        self.btn_layout_var = tk.StringVar(value=self.t("west"))
+        ttk.Label(left, text=self.t("layout"), style="Panel.TLabel").grid(row=9, column=0, sticky="w", pady=4)
         cb_btn_layout = ttk.Combobox(
             left,
             textvariable=self.btn_layout_var,
-            values=["Ocidente (× Abrir / ○ Voltar)", "Ásia (○ Abrir / × Voltar)"],
+            values=[self.t("west"), self.t("east")],
             width=28,
             state="readonly",
         )
@@ -860,11 +529,11 @@ class PicoManagerApp(tk.Tk):
         cb_btn_layout.bind("<<ComboboxSelected>>", self._on_btn_layout_selected)
 
         self._save_target_options = [
-            (0, "config.ini no SD"),
-            (1, "Memory Card (Slot 1)"),
+            (0, self.t("sd_ini")),
+            (1, self.t("memory_card")),
         ]
         self.save_target_var = tk.StringVar(value=self._save_target_options[0][1])
-        ttk.Label(left, text="Onde salvar:", style="Panel.TLabel").grid(row=10, column=0, sticky="w", pady=4)
+        ttk.Label(left, text=self.t("save_to"), style="Panel.TLabel").grid(row=10, column=0, sticky="w", pady=4)
         ttk.Combobox(
             left,
             textvariable=self.save_target_var,
@@ -934,7 +603,7 @@ class PicoManagerApp(tk.Tk):
         top = ttk.Frame(f, style="Panel.TFrame")
         top.pack(fill="x", pady=(0, 8))
 
-        self.audio_profile_var = tk.StringVar(value="VBR V0 (~245 kbps, LAME -V 0 -q 0 — Recomendado)")
+        self.audio_profile_var = tk.StringVar(value=self.t("audio_vbr"))
         self.auto_id3_var = tk.BooleanVar(value=True)
         self.audio_src_var = tk.StringVar(value=self.t("audio_src_none"))
         self.pending_audio_files: List[Path] = []
@@ -944,9 +613,9 @@ class PicoManagerApp(tk.Tk):
             top,
             textvariable=self.audio_profile_var,
             values=[
-                "VBR V0 (~245 kbps, LAME -V 0 -q 0 — Recomendado)",
+                self.t("audio_vbr"),
                 "320 kbps CBR (LAME -b 320 -q 0)",
-                "WAV 16-bit 44.1 kHz (Sem Perdas / CD)",
+                self.t("audio_wav"),
             ],
             width=48,
             state="readonly",
@@ -1121,7 +790,7 @@ class PicoManagerApp(tk.Tk):
         self.use_custom_dat_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             card2,
-            text="Usar outra base (.dat)",
+            text=self.t("other_dat"),
             variable=self.use_custom_dat_var,
             command=self._toggle_custom_dat,
         ).pack(anchor="w", pady=(6, 2))
@@ -1137,11 +806,11 @@ class PicoManagerApp(tk.Tk):
         self.img_start_btn.pack(side="left")
         self.img_cancel_btn = ttk.Button(rowa, text=self.t("vi_cancel"), command=self._cancel_image_verification)
         self.img_cancel_btn.pack(side="left", padx=6)
-        ttk.Label(rowa, text="Filtro:", style="Card.TLabel").pack(side="left", padx=(8, 4))
-        img_filter_cb = ttk.Combobox(rowa, textvariable=self.img_filter_var, values=("Todos", "Apenas Erros", "Erros e Avisos", "Apenas OK"), state="readonly", width=15)
+        ttk.Label(rowa, text=self.t("filter"), style="Card.TLabel").pack(side="left", padx=(8, 4))
+        img_filter_cb = ttk.Combobox(rowa, textvariable=self.img_filter_var, values=(self.t("all"), self.t("errors"), self.t("warnings"), self.t("only_ok")), state="readonly", width=20)
         img_filter_cb.pack(side="left", padx=(0, 10))
         img_filter_cb.bind("<<ComboboxSelected>>", lambda _e: self._refresh_img_tree())
-        ttk.Checkbutton(rowa, text="Agrupar por jogo", variable=self.img_group_by_game_var, command=self._refresh_img_tree).pack(side="left")
+        ttk.Checkbutton(rowa, text=self.t("group"), variable=self.img_group_by_game_var, command=self._refresh_img_tree).pack(side="left")
 
         rowp = ttk.Frame(card2, style="Card.TFrame")
         rowp.pack(fill="x", pady=(0, 6))
@@ -1218,7 +887,7 @@ class PicoManagerApp(tk.Tk):
             self.drive_var.set(labels[0])
             self._set_sd_path(Path(self.drive_map[labels[0]]))
         else:
-            self.drive_var.set("(Nenhum drive removível)" if self.app_lang == "pt" else "(No removable drive)")
+            self.drive_var.set(self.t("no_drive"))
             self.sd_path = None
             if getattr(self, "img_sd_var", None) is not None:
                 self.img_sd_var.set("")
@@ -1232,10 +901,10 @@ class PicoManagerApp(tk.Tk):
             self._set_sd_path(Path(self.drive_map[lbl]))
 
     def _choose_sd_folder(self) -> None:
-        d = filedialog.askdirectory(title="Selecione a pasta do SD / destino")
+        d = filedialog.askdirectory(title=self.t("sd_folder"))
         if d:
             p = Path(d)
-            lbl = f"[Pasta] {p}"
+            lbl = self.t("folder_path").format(p)
             self.drive_map[lbl] = d
             vals = list(self.drive_combo["values"])
             if lbl not in vals:
@@ -1407,13 +1076,13 @@ class PicoManagerApp(tk.Tk):
         ttk.Button(btns, text=self.t("refresh"), width=3, command=populate).pack(side="left")
 
     def _choose_db(self) -> None:
-        d = filedialog.askdirectory(title="Selecione a pasta com covers/, cht/ e lsd/")
+        d = filedialog.askdirectory(title=self.t("assets_folder"))
         if d:
             self.db_var.set(d)
 
     def _require_sd(self) -> Optional[Path]:
         if not self.sd_path or not self.sd_path.is_dir():
-            messagebox.showwarning("SD Card", self.t("warn_sd"))
+            messagebox.showwarning(self.t("sd_title"), self.t("warn_sd"))
             return None
         return self.sd_path
 
@@ -1423,7 +1092,7 @@ class PicoManagerApp(tk.Tk):
     def _reload_game_list(self) -> None:
         if not self.sd_path or not self.sd_path.is_dir():
             return
-        self.games_status.configure(text="Escaneando jogos..." if self.app_lang == "pt" else "Scanning games...")
+        self.games_status.configure(text=self.t("scanning"))
 
         def worker() -> None:
             items = list_sd_games(self.sd_path)
@@ -1437,7 +1106,7 @@ class PicoManagerApp(tk.Tk):
                         "✓" if g.has_cht else "—",
                         "✓" if g.has_lsd else "—",
                     ))
-                self.games_status.configure(text=f"{len(items)} jogos encontrados.")
+                self.games_status.configure(text=self.t("game_count").format(len(items)))
             self.after(0, _fill)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1483,9 +1152,9 @@ class PicoManagerApp(tk.Tk):
         if not sd:
             return
         if not self.selected_game:
-            messagebox.showinfo("Capas", self.t("warn_sel"))
+            messagebox.showinfo(self.t("covers"), self.t("warn_sel"))
             return
-        src = filedialog.askopenfilename(title="Escolha uma imagem (PNG/JPG)", filetypes=[("Imagens", "*.png *.jpg *.jpeg *.bmp *.webp")])
+        src = filedialog.askopenfilename(title=self.t("pick_image"), filetypes=[(self.t("images"), "*.png *.jpg *.jpeg *.bmp *.webp")])
         if not src:
             return
         g = self.selected_game
@@ -1522,7 +1191,7 @@ class PicoManagerApp(tk.Tk):
             self._reload_game_list()
             messagebox.showinfo("OK", f"{self.t('saved_ok')}\n{dst.name}{copied_db}")
         except Exception as e:
-            messagebox.showerror("Erro", str(e))
+            messagebox.showerror(self.t("error"), str(e))
 
     def _run_sd_scan(self) -> None:
         if self.busy:
@@ -1534,7 +1203,7 @@ class PicoManagerApp(tk.Tk):
         db_path: Optional[Path] = Path(db_s) if db_s else None
         has_db_dir = bool(db_path and (db_path / "covers").is_dir())
         if not has_db_dir and not self.copy_cht_var.get():
-            messagebox.showwarning("Banco", self.t("warn_db"))
+            messagebox.showwarning(self.t("database"), self.t("warn_db"))
             return
         if db_path is not None and not db_path.is_dir():
             db_path = None
@@ -1558,8 +1227,10 @@ class PicoManagerApp(tk.Tk):
                     progress=lambda cur, tot: self.after(0, lambda: self.games_prog.configure(maximum=tot, value=cur)),
                 )
                 msg = (
-                    f"Concluído! CUEs: {stats.cues_found} | Capas: {stats.covers_copied} | "
-                    f"Pastas: {stats.folder_covers_copied} | CHT: {stats.cheats_copied} | LSD: {stats.lsds_copied}"
+                    self.t("scan_done").format(
+                        stats.cues_found, stats.covers_copied, stats.folder_covers_copied,
+                        stats.cheats_copied, stats.lsds_copied,
+                    )
                 )
                 self.after(0, lambda: self.games_status.configure(text=msg))
                 self.after(0, self._reload_game_list)
@@ -1573,9 +1244,16 @@ class PicoManagerApp(tk.Tk):
     # Settings Tab Actions
     # ------------------------------------------------------------------
     def _on_app_lang_change(self, _evt=None) -> None:
-        new_lang = "en" if self.app_lang_var.get() == "English" else "pt"
+        new_lang = next(code for code, name in APP_LANGUAGES.items() if name == self.app_lang_var.get())
         if new_lang != self.app_lang:
-            self.app_lang = new_lang
+            filters = ("all", "errors", "warnings", "only_ok")
+            selected = next((k for k in filters if self.t(k) == self.img_filter_var.get()), "all")
+            if self.fx_status_var.get() == self.t("fx_status_idle"):
+                self.fx_status_var.set("")
+            if self.img_status_var.get() == self.t("vi_wait"):
+                self.img_status_var.set("")
+            self.app_lang = messages.language = new_lang
+            self.img_filter_var.set(self.t(selected))
             cur_tab = self.nb.index("current")
             self._build_ui()
             self._refresh_drives()
@@ -1584,12 +1262,12 @@ class PicoManagerApp(tk.Tk):
 
     def _pick_color(self, key: str) -> None:
         cur = "#" + self.color_vars[key].get()
-        _, hx = colorchooser.askcolor(color=cur, title=f"Color ({key})")
+        _, hx = colorchooser.askcolor(color=cur, title=self.t("color").format(key))
         if hx:
             self.color_vars[key].set(hx.lstrip("#").upper())
             self.cfg.theme = 3
             if hasattr(self, "menu_theme_var"):
-                self.menu_theme_var.set("Personalizado")
+                self.menu_theme_var.set(self.t("custom"))
             self._draw_preview()
 
     def _apply_preset(self, preset: dict) -> None:
@@ -1605,7 +1283,7 @@ class PicoManagerApp(tk.Tk):
             "PSone": 1,
             "Midnight": 2,
             "OLED": 2,
-            "Personalizado": 3,
+            self.t("custom"): 3,
         }
         self.cfg.theme = theme_ids.get(theme, 0)
         presets = {
@@ -1618,7 +1296,7 @@ class PicoManagerApp(tk.Tk):
             self._apply_preset(presets[theme])
 
     def _on_btn_layout_selected(self, _evt=None) -> None:
-        if "Ásia" in self.btn_layout_var.get():
+        if self.btn_layout_var.get() == self.t("east"):
             self.open_btn_var.set(BUTTON_OPTIONS[1][1])
             self.back_btn_var.set(BUTTON_OPTIONS[0][1])
         else:
@@ -1638,13 +1316,13 @@ class PicoManagerApp(tk.Tk):
         self.lang_var.set(next((n for i, n in LANGUAGES if i == self.cfg.lang), LANGUAGES[0][1]))
         self.style_var.set(self.t("style_1") if self.cfg.style == 1 else self.t("style_0"))
         if hasattr(self, "menu_theme_var"):
-            theme_names = {0: "PlayStation", 1: "PSone", 2: "Midnight", 3: "Personalizado"}
+            theme_names = {0: "PlayStation", 1: "PSone", 2: "Midnight", 3: self.t("custom")}
             self.menu_theme_var.set(theme_names.get(int(getattr(self.cfg, "theme", 0)), "PlayStation"))
         self.open_btn_var.set(next((n for i, n in BUTTON_OPTIONS if i == self.cfg.actopen), BUTTON_OPTIONS[0][1]))
         self.back_btn_var.set(next((n for i, n in BUTTON_OPTIONS if i == self.cfg.actback), BUTTON_OPTIONS[1][1]))
         if hasattr(self, "btn_layout_var"):
             self.btn_layout_var.set(
-                "Ásia (○ Abrir / × Voltar)" if int(self.cfg.actopen) == 13 else "Ocidente (× Abrir / ○ Voltar)"
+                self.t("east") if int(self.cfg.actopen) == 13 else self.t("west")
             )
         if hasattr(self, "save_target_var") and hasattr(self, "_save_target_options"):
             st_val = 1 if int(getattr(self.cfg, "save_target", 0)) == 1 else 0
@@ -1654,8 +1332,7 @@ class PicoManagerApp(tk.Tk):
         ss_opts = list(self._ss_options)
         matched_ss = next((n for s, n in ss_opts if s == self.cfg.screensaver), None)
         if matched_ss is None:
-            custom_lbl = (f"{self.cfg.screensaver}s (Personalizado)"
-                          if self.app_lang == "pt" else f"{self.cfg.screensaver}s (Custom)")
+            custom_lbl = f"{self.cfg.screensaver}s ({self.t('custom')})"
             ss_opts.append((self.cfg.screensaver, custom_lbl))
             matched_ss = custom_lbl
         self._active_ss_options = ss_opts
@@ -1694,8 +1371,8 @@ class PicoManagerApp(tk.Tk):
             c.create_text(17, 23 + i * 14, text=name, anchor="w", fill="#040410", font=("DejaVu Sans", 8))
             c.create_text(16, 22 + i * 14, text=name, anchor="w", fill=cols["text"], font=("DejaVu Sans", 8))
         c.create_rectangle(192, 78, 310, 196, fill="#111538", outline=cols["frame"], width=1)
-        c.create_text(251, 137, text="CAPA\n128×128", fill=FG_DIM, font=("DejaVu Sans", 9), justify="center")
-        c.create_text(14, 224, text="× Abrir   SELECT Créditos", anchor="w", fill=cols["text"], font=("DejaVu Sans", 8))
+        c.create_text(251, 137, text=self.t("preview_cover"), fill=FG_DIM, font=("DejaVu Sans", 9), justify="center")
+        c.create_text(14, 224, text=self.t("preview_keys"), anchor="w", fill=cols["text"], font=("DejaVu Sans", 8))
         c.create_text(312, 224, text="□ PicoPlayer", anchor="e", fill=cols["text"], font=("DejaVu Sans", 8, "bold"))
 
     def _save_cfg(self) -> None:
@@ -1705,7 +1382,7 @@ class PicoManagerApp(tk.Tk):
         for k, var in self.color_vars.items():
             val = var.get().strip().lstrip("#").upper()
             if len(val) != 6 or any(c not in "0123456789ABCDEF" for c in val):
-                messagebox.showerror("Erro", f"Cor inválida para '{k}': '{var.get()}' (esperado hex de 6 dígitos, ex. 080828)")
+                messagebox.showerror(self.t("error"), self.t("bad_color").format(k, var.get()))
                 return
             setattr(self.cfg, k, val)
         self.cfg.lang = next((i for i, n in LANGUAGES if n == self.lang_var.get()), 8)
@@ -1721,7 +1398,7 @@ class PicoManagerApp(tk.Tk):
         self.cfg.wallpaper = 1 if self.wp_var.get() else 0
         # PicoStation Release 2.4+ keys (preserve latest= untouched and map theme/save_target to ints).
         if hasattr(self, "menu_theme_var"):
-            theme_ids = {"PlayStation": 0, "PSone": 1, "Midnight": 2, "OLED": 2, "Personalizado": 3}
+            theme_ids = {"PlayStation": 0, "PSone": 1, "Midnight": 2, "OLED": 2, self.t("custom"): 3}
             self.cfg.theme = theme_ids.get(self.menu_theme_var.get(), getattr(self.cfg, "theme", 0))
         else:
             self.cfg.theme = getattr(self.cfg, "theme", 0)
@@ -1741,13 +1418,13 @@ class PicoManagerApp(tk.Tk):
             self._draw_preview()
             messagebox.showinfo("OK", f"{self.t('saved_ok')}\n{p}")
         except Exception as e:
-            messagebox.showerror("Erro", str(e))
+            messagebox.showerror(self.t("error"), str(e))
 
     def _convert_wallpaper(self) -> None:
         sd = self._require_sd()
         if not sd:
             return
-        src = filedialog.askopenfilename(title="Wallpaper (PNG/JPG)", filetypes=[("Imagens", "*.png *.jpg *.jpeg *.bmp *.webp")])
+        src = filedialog.askopenfilename(title=self.t("wallpaper"), filetypes=[(self.t("images"), "*.png *.jpg *.jpeg *.bmp *.webp")])
         if not src:
             return
         try:
@@ -1756,7 +1433,7 @@ class PicoManagerApp(tk.Tk):
             self.wp_var.set(True)
             messagebox.showinfo("OK", f"{self.t('saved_ok')}\n{dst}")
         except Exception as e:
-            messagebox.showerror("Erro", str(e))
+            messagebox.showerror(self.t("error"), str(e))
 
     # ------------------------------------------------------------------
     # PicoPlayer Tab Actions
@@ -1777,18 +1454,18 @@ class PicoManagerApp(tk.Tk):
 
     def _select_single_audio(self) -> None:
         src = filedialog.askopenfilename(
-            title="Selecione 1 arquivo de áudio",
-            filetypes=[("Áudio", "*.mp3 *.wav *.flac *.ogg *.m4a *.opus *.aac *.wma *.aiff")],
+            title=self.t("pick_audio"),
+            filetypes=[(self.t("audio"), "*.mp3 *.wav *.flac *.ogg *.m4a *.opus *.aac *.wma *.aiff")],
         )
         if not src:
             return
         p = Path(src)
         self.pending_audio_files = [p]
-        self.audio_src_var.set(f"{p}  (1 faixa)")
+        self.audio_src_var.set(self.t("one_track").format(p))
         self.btn_start_conv.configure(state="normal")
 
     def _select_folder_audio(self) -> None:
-        d = filedialog.askdirectory(title="Selecione a pasta de músicas (lote)")
+        d = filedialog.askdirectory(title=self.t("audio_folder"))
         if not d:
             return
         files = sorted(
@@ -1799,10 +1476,10 @@ class PicoManagerApp(tk.Tk):
             self.pending_audio_files = []
             self.audio_src_var.set(self.t("audio_src_none"))
             self.btn_start_conv.configure(state="disabled")
-            messagebox.showinfo("PicoPlayer", "Nenhum arquivo de áudio encontrado.")
+            messagebox.showinfo("PicoPlayer", self.t("no_audio"))
             return
         self.pending_audio_files = files
-        unit = "faixa" if len(files) == 1 else "faixas"
+        unit = self.t("track") if len(files) == 1 else self.t("tracks")
         self.audio_src_var.set(f"{d}  ({len(files)} {unit})")
         self.btn_start_conv.configure(state="normal")
 
@@ -1833,7 +1510,7 @@ class PicoManagerApp(tk.Tk):
             ok_cnt = 0
             err_cnt = 0
             used_dests: set[str] = set()
-            self._log_audio(f"Convertendo {len(files)} faixa(s) [{profile}] → {sd / 'PicoPlayer'}")
+            self._log_audio(self.t("converting").format(len(files), profile, sd / 'PicoPlayer'))
             for i, src in enumerate(files, 1):
                 self._log_audio(f"[{i}/{len(files)}] {src.name}...")
                 try:
@@ -1845,14 +1522,14 @@ class PicoManagerApp(tk.Tk):
                     self._log_audio(f"  [OK] {dst.name} ({mb:.2f} MB)")
                     ok_cnt += 1
                 except Exception as e:
-                    self._log_audio(f"  [ERRO] {e}")
+                    self._log_audio(self.t("conv_error").format(e))
                     err_cnt += 1
                 self.after(0, lambda v=i: self.audio_prog.configure(value=v))
             try:
                 build_picoplayer_index(sd, log=self._log_audio)
             except Exception as e:
-                self._log_audio(f"  [AVISO TOC] {e}")
-            self._log_audio(f"\nConcluído! Convertidos: {ok_cnt} | Erros: {err_cnt}")
+                self._log_audio(self.t("toc_warn").format(e))
+            self._log_audio(self.t("conv_done").format(ok_cnt, err_cnt))
             self.busy = False
             self.after(0, lambda: (
                 self.btn_conv_file.configure(state="normal"),
@@ -1875,14 +1552,14 @@ class PicoManagerApp(tk.Tk):
         self.btn_build_toc.configure(state="disabled")
         self.btn_start_conv.configure(state="disabled")
         self.audio_log.delete("1.0", "end")
-        self._log_audio(f"Indexando {sd / 'PicoPlayer'} → index.pp...")
+        self._log_audio(self.t("indexing").format(sd / 'PicoPlayer'))
 
         def worker() -> None:
             try:
                 _, count = build_picoplayer_index(sd, log=self._log_audio)
-                self._log_audio(f"\nPronto! {count} faixa(s) no TOC rápido do PicoPlayer.")
+                self._log_audio(self.t("toc_done").format(count))
             except Exception as e:
-                self._log_audio(f"[ERRO] {e}")
+                self._log_audio(self.t("toc_error").format(e))
             finally:
                 self.busy = False
                 self.after(0, lambda: (
@@ -1974,7 +1651,7 @@ class PicoManagerApp(tk.Tk):
         exe = "sd-forensic.exe" if sys.platform.startswith("win") else "sd-forensic"
         p = filedialog.askopenfilename(
             title=self.t("fx_select_bin_title"),
-            filetypes=[("sd-forensic", exe), ("Executáveis", "*"), ("Todos os arquivos", "*.*")],
+            filetypes=[("sd-forensic", exe), (self.t("executables"), "*"), (self.t("files"), "*.*")],
         )
         if p:
             self.forensics_bin_path = Path(p)
@@ -2146,7 +1823,7 @@ class PicoManagerApp(tk.Tk):
             title=self.t("fx_save_report"),
             defaultextension=".json",
             initialfile="relatorio_sd_forense.json",
-            filetypes=[("JSON", "*.json"), ("Todos os arquivos", "*.*")],
+            filetypes=[("JSON", "*.json"), (self.t("files"), "*.*")],
         )
         if not p:
             return
@@ -2202,20 +1879,22 @@ class PicoManagerApp(tk.Tk):
             if isinstance(metrics, dict):
                 try:
                     lines.append(
-                        f"Tempo: {float(metrics.get('tempo_s', 0)):.1f}s | "
-                        f"Escrita média: {float(metrics.get('escrita_mbps_media', 0)):.1f} MB/s | "
-                        f"Leitura média: {float(metrics.get('leitura_mbps_media', 0)):.1f} MB/s | "
-                        f"fsync médio: {float(metrics.get('fsync_media_ms', 0)):.2f} ms"
+                        self.t("fx_metrics").format(
+                            float(metrics.get('tempo_s', 0)),
+                            float(metrics.get('escrita_mbps_media', 0)),
+                            float(metrics.get('leitura_mbps_media', 0)),
+                            float(metrics.get('fsync_media_ms', 0)))
                     )
                 except (TypeError, ValueError):
                     pass
             if isinstance(counters, dict):
                 lines.append(
-                    f"Blocos escritos: {counters.get('blocos_escritos', 0)} | "
-                    f"Verificados: {counters.get('blocos_verificados', 0)} | "
-                    f"Wrap: {counters.get('erros_wrap', 0)} | "
-                    f"Bitflip/corrupção: {counters.get('erros_bitflip', 0)} | "
-                    f"I/O: {counters.get('erros_io', 0)}"
+                    self.t("fx_counts").format(
+                        counters.get('blocos_escritos', 0),
+                        counters.get('blocos_verificados', 0),
+                        counters.get('erros_wrap', 0),
+                        counters.get('erros_bitflip', 0),
+                        counters.get('erros_io', 0))
                 )
             tag = "ok" if "PASS" in verdict else ("warn" if "ABORT" in verdict else "bad")
             self._set_fx_result_text("\n".join(lines), tag)
@@ -2234,12 +1913,10 @@ class PicoManagerApp(tk.Tk):
             untested = float(obj.get("untested_bytes") or 0) / gib
             aborted = bool(obj.get("aborted"))
             has_err = bool(obj.get("corrupt_bytes") or obj.get("write_err_bytes") or obj.get("read_err_bytes"))
-            verdict = "ABORTADO" if aborted else ("MAPA OK — todos os blocos bons" if not has_err else "MAPA COM FALHAS")
+            verdict = self.t("aborted") if aborted else (self.t("map_ok") if not has_err else self.t("map_bad"))
             lines = [
                 verdict,
-                f"Bons: {good:.2f} GiB | Corrompidos: {corrupt:.2f} GiB | "
-                f"Erro escrita: {werr:.2f} GiB | Erro leitura: {rerr:.2f} GiB | "
-                f"Não testados: {untested:.2f} GiB",
+                self.t("map_stats").format(good, corrupt, werr, rerr, untested),
             ]
             lg = obj.get("largest_good")
             if isinstance(lg, dict):
@@ -2247,7 +1924,7 @@ class PicoManagerApp(tk.Tk):
                     off = int(lg.get("offset_bytes") or 0)
                     length = int(lg.get("len_bytes") or 0)
                     lines.append(
-                        f"Maior região contínua boa: {length / gib:.2f} GiB em {off / gib:.2f} GiB (0x{off:X})"
+                        self.t("largest").format(length / gib, off / gib, off)
                     )
                 except (TypeError, ValueError):
                     pass
@@ -2322,7 +1999,7 @@ class PicoManagerApp(tk.Tk):
             return
         p = filedialog.askopenfilename(
             title=self.t("vi_dat_dialog"),
-            filetypes=[("Redump DAT (XML/ZIP)", "*.dat *.xml *.zip"), ("Todos os arquivos", "*.*")],
+            filetypes=[("Redump DAT (XML/ZIP)", "*.dat *.xml *.zip"), (self.t("files"), "*.*")],
         )
         if p:
             self.img_dat_path_var.set(p)
@@ -2428,13 +2105,13 @@ class PicoManagerApp(tk.Tk):
     def _img_passes_filter(self, tag: str) -> bool:
         filtro = self.img_filter_var.get()
         tag = (tag or "").lower()
-        if filtro == "Todos":
+        if filtro == self.t("all"):
             return True
-        if filtro == "Apenas Erros":
+        if filtro == self.t("errors"):
             return tag == "bad"
-        if filtro == "Erros e Avisos":
+        if filtro == self.t("warnings"):
             return tag in ("bad", "warn")
-        if filtro == "Apenas OK":
+        if filtro == self.t("only_ok"):
             return tag == "ok"
         return True
 
@@ -2467,22 +2144,22 @@ class PicoManagerApp(tk.Tk):
         last_id = None
         for game, g in games.items():
             if g["bad"] > 0:
-                st, tag = "Erro", "bad"
+                st, tag = self.t("error"), "bad"
             elif g["total"] > 0 and g["ok"] == g["total"]:
-                st, tag = IMG_STATUS_REDUMP_OK, "ok"
+                st, tag = self.t("redump_ok"), "ok"
             else:
-                st, tag = "Aviso", "warn"
+                st, tag = self.t("warning"), "warn"
             if not self._img_passes_filter(tag):
                 continue
             last_id = tree.insert("", "end", values=(
                 game,
-                "JOGO",
+                self.t("game"),
                 _fmt_size(g["size"]),
                 "—",
                 "—",
                 "—",
                 st,
-                f"{g['ok']}/{g['total']} faixa(s) OK",
+                self.t("tracks_ok").format(g['ok'], g['total']),
             ), tags=(tag,))
         if last_id:
             tree.see(last_id)
@@ -2509,7 +2186,7 @@ class PicoManagerApp(tk.Tk):
                 crc,
                 md5,
                 sha1,
-                status,
+                messages.status_label(status),
                 getattr(res, "details", ""),
             ), tags=(tag,))
             tree.see(item_id)
@@ -2559,7 +2236,7 @@ class PicoManagerApp(tk.Tk):
                     for r in self.img_results:
                         st = str(getattr(r, "status", ""))
                         tally[st] = tally.get(st, 0) + 1
-                    summary = " | ".join(f"{k}: {v}" for k, v in tally.items())
+                    summary = " | ".join(f"{messages.status_label(k)}: {v}" for k, v in tally.items())
                     self.img_status_var.set(self.t("vi_done").format(count=n) + " " + summary)
             elif status == "cancelled":
                 if self.img_results:

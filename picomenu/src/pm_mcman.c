@@ -133,7 +133,7 @@ typedef struct {
     const char *footExitFmt;
 } McManStrings;
 
-static const McManStrings s_mcUi[6] = {
+static const McManStrings s_mcUi[PM_LANG_COUNT] = {
     /* 0: PT-BR */
     {
         "Nada para mover", "Nada para copiar", "Slot %d ausente", "Slot %d n\xe3""o formatado",
@@ -337,6 +337,40 @@ static const McManStrings s_mcUi[6] = {
         "Scegli Gioco da SD", "Dest: Entr.", "Dest: Slot 1", "Dest: Slot 2",
         "%c Monta", "%c Su", "\x88 \x89 Dest", "\x8d \x8e Pag",
         "%c Azioni", "\x95 Monta Gioco", "%c Esci"
+    },
+    /* 6: NL */
+    {
+        "Niets te verplaatsen", "Niets te kopi\xebren", "Slot %d leeg", "Slot %d niet geformatteerd",
+        "Ongeldige save", "Te weinig ruimte op doel", "Overschrijven mislukt",
+        "Te weinig RAM", "Leesfout in blok", "Kopie klaar, bron niet gewist",
+        "Save verplaatst!", "Save gekopieerd!", "%d %s (%d bestonden al)",
+        "verplaatst", "verplaatst", "gekopieerd", "gekopieerd", "%d saves %s!",
+        "%d saves gewist!", "Save gewist!", "Saves wissen mislukt", "Save wissen mislukt",
+        "Kaart geformatteerd!", "Formatteren mislukt", "Actief ID: %s",
+        "Geen game-ID", "Standaard-ID hersteld",
+        "Geen", "Ongef.", "%d sel.", "%d/15 vrij",
+        "Geen kaart", "Ongeformatteerd", "Lege kaart",
+        "Plaats een memorycard in dit slot.",
+        "Druk op %c om de kaart te formatteren.",
+        "Geen saves op de kaart (15 blokken vrij).",
+        "Saves: %d geselecteerd (%d blokken)",
+        "%c Acties  |  \x90 %s  |  \x8d/\x8e alle",
+        "%u %s  |  Icoon %uf", "blok", "blokken",
+        "Acties - %d sel.", "Acties - slot %d",
+        "Kopieer %d: slot %d", "Kopieer naar slot %d",
+        "Verplaats %d: slot %d", "Verplaats naar slot %d",
+        "Wis %d saves", "Wis 1 save", "Save wissen",
+        "Selectie wissen", "Kaart formatteren", "Back-up op SD", "Herstel vanaf SD",
+        "Annuleren",
+        "Kaart formatteren?", "Alle saves in slot %d", "worden gewist. Doorgaan?",
+        "Overschrijven?", "Saves staan al op de kaart.", "Save staat al op de kaart.",
+        "Vervangen?",
+        "%d saves wissen?", "%d blokken komen vrij.",
+        "Save wissen?", "Gekozen save", "Weet je het zeker?", "Nee", "Ja",
+        "Test", "Controle", "Verplaatsen", "Kopi\xebren", "%s blok %d/%d...",
+        "Kies spel op SD", "Doel: beide", "Doel: slot 1", "Doel: slot 2",
+        "%c Laden", "%c Hoger", "\x88 \x89 Doel", "\x8d \x8e Pag.",
+        "%c Acties", "\x95 Spel laden", "%c Sluit"
     }
 };
 
@@ -842,7 +876,8 @@ static void stepCopyState(void) {
                 uint8_t st = 0, val = 0;
                 char msg[40];
                 pmMcGetLastWriteDiag(&st, &val);
-                snprintf(msg, sizeof(msg), "Gravar F%d S%u=%02X FL%02X",
+                snprintf(msg, sizeof(msg), "%s F%d S%u=%02X FL%02X",
+                         pmLangCurrent() == PM_LANG_NL ? "Schrijf" : pmLangCurrent() == 0 ? "Write" : "Gravar",
                          s_copyFrame, (unsigned)st, (unsigned)val, (unsigned)pmMcGetLastWriteFlag());
                 freeCopyBuf();
                 s_removeDebounce[s_copyDstSlot] = 0;
@@ -880,7 +915,8 @@ static void stepCopyState(void) {
                                  (unsigned)expected[mmOff], (unsigned)verify[mmOff],
                                  (unsigned)pmMcGetLastWriteFlag());
                     } else {
-                        snprintf(msg, sizeof(msg), "Verif F%d B%u FL%02X",
+                        snprintf(msg, sizeof(msg), "%s F%d B%u FL%02X",
+                                 pmLangCurrent() == PM_LANG_NL ? "Test" : pmLangCurrent() == 0 ? "Verify" : "Verif",
                                  s_copyFrame, (unsigned)dstBlk, (unsigned)pmMcGetLastWriteFlag());
                     }
                     freeCopyBuf();
@@ -1048,7 +1084,8 @@ static void stepCopyState(void) {
                      (unsigned)failBlk, (unsigned)mmOff, (unsigned)mmExp, (unsigned)mmGot,
                      (unsigned)pmMcGetLastWriteFlag());
         } else {
-            snprintf(msg, sizeof(msg), "Erro dir B%u S%u=%02X FL%02X",
+            snprintf(msg, sizeof(msg), "%s B%u S%u=%02X FL%02X",
+                     pmLangCurrent() == PM_LANG_NL ? "Mapfout" : pmLangCurrent() == 0 ? "Dir error" : "Erro dir",
                      (unsigned)failBlk, (unsigned)st, (unsigned)val,
                      (unsigned)pmMcGetLastWriteFlag());
         }
@@ -2209,7 +2246,7 @@ bool pmMcManDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
 
     /* BIOS PU-20 / PM-41 header */
     mcDrawTitleBox(chain, 8, 4, 150, 21);
-    const char *hdrTitle = "Memory Card";
+    const char *hdrTitle = pmLangCurrent() == PM_LANG_NL ? "Memorycard" : "Memory Card";
     mcDrawText(chain, font, 8 + (150 - pmMeasureString(hdrTitle)) / 2, 7, hdrTitle, 154, false);
 
     mcDrawBevelPanel(chain, 162, 4, 150, 21, false, true);

@@ -91,7 +91,7 @@ typedef struct {
     const char *hudGlobalFmt;
 } VidTestStrings;
 
-static const VidTestStrings s_vtUi[6] = {
+static const VidTestStrings s_vtUi[PM_LANG_COUNT] = {
     /* 0: PT-BR */
     {
         { "Grade e Overscan", "Barras de Cor", "Escala de Cinza e PLUGE",
@@ -247,6 +247,32 @@ static const VidTestStrings s_vtUi[6] = {
         "\x84 \x85 Vel  \x88 \x89 Asse  %c Pausa",
         "\x90/%c Colore succ.",
         "\x8d \x8e Pattern  \x90 Modo  \x95/\x8c HUD  %c Menu"
+    },
+    /* 6: NL */
+    {
+        { "Raster en overscan", "Kleurbalken", "Grijstinten en PLUGE",
+          "Scherpte", "Beweging", "Effen kleuren" },
+        { "Geometrie, veilige zone en overscan", "SMPTE 75%, EBU 75% en 100%",
+          "Zwartniveau (PLUGE) en 32 RGB555-stappen", "Patroon 1x1/2x2, lijnen en convergentie",
+          "60 Hz, schaduw, strepen en scrollen", "Kleurverschillen en dode pixels" },
+        "50 Hz, schaduw, strepen en scrollen",
+        "Raster 16x16", "100% + grijs", "32 tinten",
+        "1 px horizontaal", "1 px verticaal", "Convergentie/focus",
+        "Gestreepte sprite", "Raster schuiven",
+        { "Wit", "Rood", "Groen", "Blauw", "Zwart", "Grijs 50%" },
+        { "Wit", "Cyan", "Geel", "Magenta", "Rood", "Groen", "Blauw" },
+        { "Boven", "Onder", "Links", "Rechts" },
+        "\x88 \x89 +/-   %c Reset",
+        "Grijs", "Zwart", "Stil", " Pauze",
+        "%c Achtergrond (zwart/grijs)",
+        "\x84 \x85 Rand  \x88 \x89 +/-  %c Reset",
+        "\x90/%c Volgende stand",
+        "%c Wissel %s / stil",
+        "%c Volgende kleur",
+        "D-pad sturen  %c Auto/handmatig",
+        "\x84 \x85 Snelheid  \x88 \x89 As  %c Pauze",
+        "\x90/%c Volgende kleur",
+        "\x8d \x8e Patroon  \x90 Modus  \x95/\x8c HUD  %c Menu"
     }
 };
 
@@ -288,12 +314,13 @@ static const char *vtSubName(int p, int s) {
             return ui->barsSub2;
         case 2: return (s == 0) ? "PLUGE" : ui->graySub1;
         case 3:
-            if (s == 0) return "Checker 1x1";
-            if (s == 1) return "Checker 2x2";
+            if (s == 0) return pmLangCurrent() == PM_LANG_NL ? "Dambord 1x1" : "Checker 1x1";
+            if (s == 1) return pmLangCurrent() == PM_LANG_NL ? "Dambord 2x2" : "Checker 2x2";
             if (s == 2) return ui->sharpSub2;
             if (s == 3) return ui->sharpSub3;
             return ui->sharpSub4;
         case 4:
+            if (s == 0 && pmLangCurrent() == PM_LANG_NL) return vtIsPal() ? "Schaduw 50Hz" : "Schaduw 60Hz";
             if (s == 0) return vtIsPal() ? "Drop Shadow 50Hz" : "Drop Shadow 60Hz";
             if (s == 1) return ui->motionSub1;
             return ui->motionSub2;
@@ -655,7 +682,7 @@ static void drawHud(DMAChain *chain, const TextureInfo *font) {
     } else if (s_pattern == 4 && s_sub <= 1) {
         snprintf(line1, sizeof(line1), "%s - %s [%s]",
                  vtPatName(s_pattern), vtSubName(s_pattern, s_sub),
-                 (s_flags & VT_FLAG_OBJ_MANUAL) ? "Manual" : "Auto");
+                 (s_flags & VT_FLAG_OBJ_MANUAL) ? (pmLangCurrent() == PM_LANG_NL ? "Hand" : "Manual") : "Auto");
     } else if (s_pattern == 4 && s_sub == 2) {
         snprintf(line1, sizeof(line1), "%s - %s [%c v%u%s]",
                  vtPatName(s_pattern), vtSubName(s_pattern, s_sub),

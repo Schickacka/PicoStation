@@ -1,3 +1,5 @@
+**Português (BR)** · [English](../en/hardware/DOC_B_INVENTARIO_COMPONENTES.md) · [Nederlands](../nl/hardware/DOC_B_INVENTARIO_COMPONENTES.md)
+
 # Documento B — Inventário Completo de Componentes e Pinagens Verificadas (PS1 / PSone)
 
 > Todas as pinagens abaixo foram transcritas e auditadas contra `psx-spx.consoledev.net/pinouts/`, `psdevwiki.com/ps1/*`, `consolemods.org/wiki/PS1:*` e `x-station/xstation-releases`. Números de pinos ou circuitos não presentes nas fontes consultadas estão explicitamente marcados como `[DESCONHECIDO]` ou `[INFERIDO]` — **nenhum pino foi inventado**.

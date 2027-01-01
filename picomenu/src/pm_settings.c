@@ -177,7 +177,7 @@ typedef struct {
     const char *exitCancel;
 } SettingsUiStrings;
 
-static const SettingsUiStrings s_setUi[6] = {
+static const SettingsUiStrings s_setUi[PM_LANG_COUNT] = {
     /* 0: PT-BR */
     {
         "Configura\xe7\xf5""es", "Tema", "Tema PicoPlayer", "Estilo da lista", "Wallpaper",
@@ -243,6 +243,17 @@ static const SettingsUiStrings s_setUi[6] = {
         "Impostazioni salvate!", "Nessuna scheda SD!",
         "Salvataggio...", "Modifiche non salvate",
         "Salvare modifiche?", "S\xec"" (Salva)", "No (Scarta)", "Annulla"
+    },
+    /* 6: NL */
+    {
+        "Instellingen", "Thema", "PicoPlayer-thema", "Lijstweergave", "Achtergrond",
+        "Screensaver", "Autostart", "Bevestigen/terug", "Opslaan op", "Opslaan",
+        "Aangepast", "Alleen lijst", "Lijst met hoes", "Uit (0)", "Uit",
+        "%u sec", "Westers (\x91/\x94)", "Oosters (\x94/\x91)",
+        "Geen memorycard in slot 1!", "Schrijven naar memorycard mislukt!",
+        "Instellingen opgeslagen!", "Geen SD-kaart!",
+        "Opslaan...", "Niet opgeslagen",
+        "Wijzigingen opslaan?", "Ja (opslaan)", "Nee (verwerpen)", "Annuleren"
     }
 };
 
@@ -403,6 +414,15 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
     static int  s_confirmSel = 0;
     static bool s_ignoreBackUntilRelease = false;
     static MenuConfig s_snap;
+    static int savedLang;
+    static const int langIds[PM_LANG_COUNT] = {8, 0, 1, 2, 3, 5, PM_LANG_NL};
+    static const char *langNames[PM_LANG_COUNT] = {
+        "Portugu\xea""s (BR)", "English", "Deutsch", "Espa\xf1ol", "Fran\xe7""ais", "Italiano", "Nederlands"
+    };
+    static const char *langLabels[PM_LANG_COUNT] = {
+        "Idioma", "Language", "Sprache", "Idioma", "Langue", "Lingua", "Taal"
+    };
+    int langIdx = pmLangIndex6();
     static RgbColor s_customPal[5];
     static const char *s_statusMsg = NULL;
     static bool s_pendingSave = false;
@@ -425,6 +445,7 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
             s_wallProbed = false;
         }
         s_snap = g_cfg;
+        savedLang = pmLangCurrent();
         s_snap.cursor = pmSettingsBaseCursor();
         pmSettingsCopyCustomColors(s_customPal, &s_snap);
         s_statusMsg = NULL;
@@ -440,6 +461,7 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
                                        : (savedOk ? ui->stSaved : ui->stMcErr);
         if (savedOk) {
             s_snap = g_cfg;
+            savedLang = pmLangCurrent();
             s_snap.cursor = pmSettingsBaseCursor();
             s_dirty = false;
             if (s_pendingExitAfterSave) {
@@ -460,8 +482,9 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
     bool showOc = pmSysInfoIsOverclockBuild();
 
     /* Dynamic row indices:
-     * theme, ppskin, snow, style, [wallpaper], screensaver, autostart, btn, [overclock], edc, bootsector, save_target, save, back */
+     * language, theme, ppskin, snow, style, [wallpaper], screensaver, autostart, btn, [overclock], edc, bootsector, save_target, save, back */
     int r = 0;
+    int idxLang = r++;
     int idxTheme  = r++;
     int idxPpSkin = r++;
     int idxSnow   = r++;
@@ -515,6 +538,7 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
                 s_pendingExitAfterSave = true;
             } else if (s_confirmSel == 1) {
                 g_cfg = s_snap;
+                pmLangSelect(savedLang);
                 pmRgbToHsv(&g_cfg.cursor, &g_cfg.cursorHsv);
                 g_cfg.cursorVMax = g_cfg.cursorHsv.v;
                 g_cfg.cursorDir = -1;
@@ -541,7 +565,13 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
             }
         } else if (openPressed || leftPressed || rightPressed) {
             bool changed = false;
-            if (sel == idxTheme) {
+            if (sel == idxLang) {
+                if (pmSettingsStepIndex(&langIdx, PM_LANG_COUNT, leftPressed, rightPressed)) {
+                    pmLangSelect(langIds[langIdx]);
+                    ui = setLang();
+                    changed = true;
+                }
+            } else if (sel == idxTheme) {
                 int next = (int)(g_cfg.theme & 3u);
                 if (pmSettingsStepIndex(&next, 4, leftPressed, rightPressed)) {
                     if (g_cfg.theme == PM_THEME_CUSTOM) pmSettingsCopyCustomColors(s_customPal, &g_cfg);
@@ -707,18 +737,22 @@ bool pmSettingsDrawAndUpdate(DMAChain *chain, const TextureInfo *font,
         snprintf(asBuf, sizeof(asBuf), ui->asSecFmt, (unsigned)kAutostartSecs[asIdx]);
         asName = asBuf;
     }
+    ROW(idxLang, langLabels[langIdx], langIdx, PM_LANG_COUNT, langNames[langIdx]);
     ROW(idxTheme, ui->lblTheme, themeIdx, 4, themeNames[themeIdx]);
     ROW(idxPpSkin, ui->lblPpSkin, ppSkinIdx, 2, kPpSkinNames[ppSkinIdx]);
     ROW(idxSnow, g_lang->seasonalEvents, snowIdx, PM_SEASON_COUNT, seasonNames[snowIdx]);
     ROW(idxStyle, ui->lblStyle, styleIdx, 2, g_cfg.style ? ui->styleListOnly : ui->styleListCover);
-    if (wallpaperOpt) { ROW(idxWall, ui->lblWallpaper, wallIdx, 2, wallIdx ? "ON" : "OFF"); }
+    const char *on = pmLangCurrent() == PM_LANG_NL ? "Aan" : "ON";
+    const char *off = pmLangCurrent() == PM_LANG_NL ? "Uit" : "OFF";
+    if (wallpaperOpt) { ROW(idxWall, ui->lblWallpaper, wallIdx, 2, wallIdx ? on : off); }
     ROW(idxSs, ui->lblSs, ssIdx, 5, ssName);
     ROW(idxAs, ui->lblAs, asIdx, 4, asName);
     ROW(idxBtn, ui->lblBtn, btnIdx, 2, confirmX ? ui->btnWest : ui->btnEast);
-    if (showOc) { ROW(idxOc, g_lang->overclock, ocIdx, 2, ocIdx ? "ON" : "OFF"); }
-    ROW(idxEdc, g_lang->edcCorrection, edcIdx, 2, edcIdx ? "ON" : "OFF");
-    ROW(idxBs, g_lang->bootsectorFix, bsIdx, 2, bsIdx ? "ON" : "OFF");
-    ROW(idxSaveTarget, ui->lblSaveTarget, saveIdx, saveCount, kSaveNames[saveIdx]);
+    if (showOc) { ROW(idxOc, g_lang->overclock, ocIdx, 2, ocIdx ? on : off); }
+    ROW(idxEdc, g_lang->edcCorrection, edcIdx, 2, edcIdx ? on : off);
+    ROW(idxBs, g_lang->bootsectorFix, bsIdx, 2, bsIdx ? on : off);
+    ROW(idxSaveTarget, ui->lblSaveTarget, saveIdx, saveCount,
+        saveIdx && pmLangCurrent() == PM_LANG_NL ? "Memorycard (slot 1)" : kSaveNames[saveIdx]);
     pmDrawSolidRect(chain, colDivX, tableTopY, 1, (y - 1) - tableTopY, g_cfg.frame);
     pmDrawSolidRect(chain, boxX + 6, y + 1, SETTINGS_W - 12, 1, g_cfg.frame);
     y += 4;

@@ -48,7 +48,7 @@ typedef struct {
 } BiosDumpStrings;
 
 /* Latin-1 encoded to match pmFontSprites (0x21..0xFF). */
-static const BiosDumpStrings s_bdUi[6] = {
+static const BiosDumpStrings s_bdUi[PM_LANG_COUNT] = {
     /* 0: PT-BR */
     {
         "BIOS Dumper", "BIOS:", "Regi\xe3""o:", "CRC32:", "Destino:",
@@ -114,6 +114,17 @@ static const BiosDumpStrings s_bdUi[6] = {
         "Errore scrittura SD", "Verifica CRC32 fallita",
         "RAM insufficiente",
         "Avvia", "Annulla", "Indietro"
+    },
+    /* 6: NL */
+    {
+        "BIOS-dump", "BIOS:", "Regio:", "CRC32:", "Doel:",
+        "Klaar voor 512 KB naar SD", "/Dumps/BIOS/ openen...",
+        "ROM naar SD schrijven...", "Controleren en sluiten...",
+        "Dump klaar - CRC32 klopt!", "Dump geannuleerd.",
+        "PicoStation FW 2.9+ vereist", "Geen SD-kaart",
+        "Schrijffout op SD", "CRC32 klopt niet",
+        "Te weinig RAM",
+        "Dump starten", "Annuleren", "Terug"
     }
 };
 

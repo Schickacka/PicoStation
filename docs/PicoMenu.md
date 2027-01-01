@@ -1,8 +1,12 @@
+**Português (BR)** · [English](en/PicoMenu.md) · [Nederlands](nl/PicoMenu.md)
+
 # PicoMenu — Menu Open-Source para PlayStation 1
 
 [← Voltar ao Índice da Wiki](README.md) | [Firmware](PicoStation-Firmware.md) | [PicoPlayer →](PicoPlayer.md)
 
 O **PicoMenu** é o menu open-source embarcado dentro do firmware do PicoStation (`320×240p` double-buffered, escrito em C/MIPS sobre `ps1-bare-metal`). Ele carrega instantaneamente ao ligar o console, permitindo escolher jogos, gerenciar cheats, ajustar opções por jogo e abrir o **PicoPlayer**.
+
+Para mudar de idioma, pressione **△** na raiz, selecione **Idioma** com **←/→** e confirme em **Salvar**. O PicoPlayer acompanha as opções de português, inglês e neerlandês. Nos demais idiomas, o player continua em português.
 
 ---
 
@@ -48,7 +52,7 @@ O atalho **`SELECT`** na pasta raiz abre o modal centralizado **Ferramentas**, r
    - **Backup para o SD / Restaurar do SD / Apagar Backup:** integrados diretamente ao menu de ações do slot ativo, gravando e restaurando arquivos `.mcr` em `SD:/Dumps/MemoryCards/` com validação de integridade do diretório antes de escrever (gravação de dados primeiro, diretório por último).
    - **Formatação completa do Bloco 0:** grava o cabeçalho `'MC'`, entradas livres, *Broken Sector List* (frames `16..35`) e backup do cabeçalho (frame `63`).
    - **Montar jogo (`△`):** navega pelo cartão SD (com `[D] ..` para subir diretórios e setas simétricas de `5 px`) e envia o Game ID de qualquer `.cue` para emuladores de Memory Card (`OWMC`, `MemCard PRO`, `SD2PSX`). A primeira opção fixa no topo da lista (**Memory Card do PicoStation**) restaura `PICO-00001`.
-   - Suporte a **Protetor de Tela** e **Eventos Sazonais**, tradução completa nos **6 idiomas** e contraste ajustado no tema **PSone**.
+   - Suporte a **Protetor de Tela** e **Eventos Sazonais**, tradução completa nos **7 idiomas** e contraste ajustado no tema **PSone**.
 
 2. **Diagnóstico de Controles (`pm_padtest.c`):**
    - Layout fiel à BIOS com leitura estabilizada no `SIO0` para **controles originais Sony** e adaptadores sem fio (8BitDo, BlueRetro).
@@ -115,7 +119,7 @@ style          = 0        ; 0 = lista + capa à direita | 1 = apenas lista
 wallpaper      = 0        ; 0 = fundo do tema | 1 = usa SD:/background.raw
 actopen        = 14       ; bit do botão Abrir (14 = X, 13 = O)
 actback        = 13       ; bit do botão Voltar (13 = O, 14 = X)
-lang           = 8        ; 0=EN, 1=DE, 2=ES, 3=FR, 5=IT, 8=PT-BR
+lang           = 8        ; 0=EN, 1=DE, 2=ES, 3=FR, 5=IT, 8=PT-BR, 11=NL
 screensaver    = 60       ; segundos para protetor de tela (0 = desligado)
 theme          = 0        ; 0 = PlayStation | 1 = PSone | 2 = Midnight/OLED | 3 = Personalizado
 opt_overclock  = 1        ; opção global padrão de Overclock (1 = ON, 0 = OFF)

@@ -14,6 +14,7 @@ Features:
 from __future__ import annotations
 
 import hashlib
+import messages
 import json
 import os
 import platform
@@ -100,6 +101,7 @@ LANGUAGES: List[Tuple[int, str]] = [
     (1, "Deutsch"),
     (3, "Français"),
     (5, "Italiano"),
+    (11, "Nederlands"),
 ]
 
 # Controller bit indices matching picomenu/src/controller.h & pm_config.c
@@ -281,7 +283,7 @@ def convert_image_to_cov(src_image: Path, dst_cov: Path) -> None:
         set so the PS1 GPU does not treat them as transparent.
     """
     if Image is None:
-        raise RuntimeError("Pillow (PIL) não instalado. Instale com: pip install pillow")
+        raise RuntimeError(messages.t("pil_missing"))
 
     # Resize in RGBA space: Pillow premultiplies alpha during LANCZOS resampling,
     # so transparent pixels neither lose alpha nor bleed RGB into opaque edges.
@@ -330,7 +332,7 @@ def convert_image_to_cov(src_image: Path, dst_cov: Path) -> None:
 def convert_image_to_wallpaper(src_image: Path, dst_raw: Path) -> None:
     """Converts any PNG/JPG to PicoStation 320x240 8bpp background.raw (77,312 bytes)."""
     if Image is None:
-        raise RuntimeError("Pillow (PIL) não instalado. Instale com: pip install pillow")
+        raise RuntimeError(messages.t("pil_missing"))
     img = Image.open(src_image).convert("RGB").resize((320, 240), Image.Resampling.LANCZOS)
     pal_img = img.quantize(colors=256, method=Image.Quantize.MEDIANCUT)
     palette = list(pal_img.getpalette() or [])
@@ -451,7 +453,7 @@ def list_storage_drives(include_fixed: bool = False) -> List[Tuple[str, str]]:
                                 if include_fixed or rm:
                                     lbl = n.get("label") or Path(mp).name or n.get("name", "")
                                     sz = n.get("size") or ""
-                                    tag = "SD/USB" if rm else "Fixo"
+                                    tag = "SD/USB" if rm else messages.t("fixed")
                                     drives.append((mp, f"[{tag}] {lbl} ({sz}) — {mp}"))
                         _walk(n.get("children"), rm)
                 _walk(data.get("blockdevices"))
@@ -467,7 +469,7 @@ def list_storage_drives(include_fixed: bool = False) -> List[Tuple[str, str]]:
                         mp = line.split(" on ", 1)[1].split(" (", 1)[0]
                         drives.append((mp, f"[SD/USB] {Path(mp).name} — {mp}"))
                     elif include_fixed and " on / " in line:
-                        drives.append(("/", "[Fixo] / — /"))
+                        drives.append(("/", messages.t("fixed_root")))
         except Exception:
             pass
     elif sys_name == "Windows":
@@ -480,7 +482,7 @@ def list_storage_drives(include_fixed: bool = False) -> List[Tuple[str, str]]:
                     dtype = ctypes.windll.kernel32.GetDriveTypeW(letter)
                     # 2 = DRIVE_REMOVABLE, 3 = DRIVE_FIXED
                     if dtype == 2 or (include_fixed and dtype == 3):
-                        tag = "SD/USB" if dtype == 2 else "Fixo"
+                        tag = "SD/USB" if dtype == 2 else messages.t("fixed")
                         drives.append((letter, f"[{tag}] {letter}"))
         except Exception:
             pass
@@ -666,7 +668,7 @@ def scan_and_populate_sd(
 
     stats.cues_found = len(cue_files)
     total = max(1, len(cue_files))
-    log(f"Encontrados {len(cue_files)} arquivos .cue no SD Card.")
+    log(messages.t("cue_count").format(len(cue_files)))
 
     has_covers_db = bool(db_root and (db_root / "covers").is_dir())
     cover_dir = (db_root / "covers" / cover_style) if db_root else None
@@ -683,7 +685,7 @@ def scan_and_populate_sd(
 
         game_id = extract_game_id_from_cue(cue)
         if not game_id:
-            log(f"[AVISO] Sem SYSTEM.CNF/GameID: {cue.relative_to(sd_root)}")
+            log(messages.t("no_id").format(cue.relative_to(sd_root)))
             continue
 
         # 1) Cover for .cue (Disc image — strictly from /covers)
@@ -695,13 +697,13 @@ def scan_and_populate_sd(
                     try:
                         shutil.copy2(src_cov, dst_cov)
                         stats.covers_copied += 1
-                        log(f"[DISCO] {game_id} -> {dst_cov.relative_to(sd_root)}")
+                        log(messages.t("disc_log").format(game_id, dst_cov.relative_to(sd_root)))
                     except OSError as e:
                         stats.errors += 1
-                        log(f"[ERRO] Disco {dst_cov.name}: {e}")
+                        log(messages.t("disc_err").format(dst_cov.name, e))
             else:
                 stats.missing_covers += 1
-                log(f"[FALTA] Capa {game_id}.cov não encontrada para {cue.name}")
+                log(messages.t("missing_cov").format(game_id, cue.name))
 
         # 2) Cover for parent game folder (Box/Cover image — strictly from /covers)
         if has_covers_db and apply_folder_covers and cue.parent != sd_root and cue.parent not in done_folders:
@@ -712,10 +714,10 @@ def scan_and_populate_sd(
                 try:
                     shutil.copy2(f_src, f_dst)
                     stats.folder_covers_copied += 1
-                    log(f"[CAPA] {game_id} -> {f_dst.relative_to(sd_root)}")
+                    log(messages.t("cover_log").format(game_id, f_dst.relative_to(sd_root)))
                 except OSError as e:
                     stats.errors += 1
-                    log(f"[ERRO] Capa pasta {f_dst.name}: {e}")
+                    log(messages.t("cover_err").format(f_dst.name, e))
 
         # 3) Cheat (.cht — external db /cht first, else bundled DuckStation chtdb)
         if copy_cheats:
@@ -729,7 +731,7 @@ def scan_and_populate_sd(
                         log(f"[CHEAT] {game_id} -> {dst_cht.relative_to(sd_root)}")
                     except OSError as e:
                         stats.errors += 1
-                        log(f"[ERRO] Cheat {dst_cht.name}: {e}")
+                        log(messages.t("cheat_err").format(dst_cht.name, e))
                 else:
                     bundled_cht = get_bundled_cheat_text(game_id)
                     if bundled_cht:
@@ -739,7 +741,7 @@ def scan_and_populate_sd(
                             log(f"[CHEAT] {game_id} (chtdb) -> {dst_cht.relative_to(sd_root)}")
                         except OSError as e:
                             stats.errors += 1
-                            log(f"[ERRO] Cheat {dst_cht.name}: {e}")
+                            log(messages.t("cheat_err").format(dst_cht.name, e))
 
         # 4) LibCrypt (.lsd in /lsd or .sbi in /sbi — NEVER from /covers)
         if copy_lsd and db_root is not None:
@@ -754,7 +756,7 @@ def scan_and_populate_sd(
                         log(f"[LSD] {game_id} -> {dst_lsd.relative_to(sd_root)}")
                     except OSError as e:
                         stats.errors += 1
-                        log(f"[ERRO] LSD {dst_lsd.name}: {e}")
+                        log(messages.t("lsd_err").format(dst_lsd.name, e))
             elif src_sbi is not None:
                 dst_sbi = cue.with_suffix(".sbi")
                 if overwrite or not dst_sbi.is_file():
@@ -764,7 +766,7 @@ def scan_and_populate_sd(
                         log(f"[SBI] {game_id} -> {dst_sbi.relative_to(sd_root)}")
                     except OSError as e:
                         stats.errors += 1
-                        log(f"[ERRO] SBI {dst_sbi.name}: {e}")
+                        log(messages.t("sbi_err").format(dst_sbi.name, e))
 
     return stats
 
@@ -843,15 +845,15 @@ def parse_redump_dat(dat_path: Path) -> RedumpDat:
                     None,
                 )
                 if member is None:
-                    raise ValueError("arquivo .zip sem .dat Redump interno")
+                    raise ValueError(messages.t("dat_zip"))
                 root = ET.fromstring(zf.read(member))
         else:
             tree = ET.parse(str(dat_path))
             root = tree.getroot()
     except (ET.ParseError, OSError, zipfile.BadZipFile, KeyError) as e:
-        raise ValueError(f"Falha ao ler .dat Redump: {e}") from e
+        raise ValueError(messages.t("dat_err").format(e)) from e
     except ValueError as e:
-        raise ValueError(f"Falha ao ler .dat Redump: {e}") from e
+        raise ValueError(messages.t("dat_err").format(e)) from e
     header_name = ""
     hdr = root.find("header")
     if hdr is not None:
@@ -948,14 +950,14 @@ def _validate_cue(cue_path: Path) -> Tuple[List[str], str]:
     issues: List[str] = []
     refs, tracks = _parse_cue_references(cue_path)
     if not refs:
-        issues.append("nenhuma referência FILE no .cue")
+        issues.append(messages.t("no_file"))
     if tracks <= 0:
-        issues.append("nenhuma diretiva TRACK no .cue")
+        issues.append(messages.t("no_track"))
     resolved_ok = 0
     for ref in refs:
         target = _resolve_cue_reference(cue_path.parent, ref)
         if target is None:
-            issues.append(f"referência ausente: {ref}")
+            issues.append(messages.t("missing_ref").format(ref))
             continue
         resolved_ok += 1
         suffix = target.suffix.lower()
@@ -963,16 +965,15 @@ def _validate_cue(cue_path: Path) -> Tuple[List[str], str]:
         try:
             size = target.stat().st_size
         except OSError as e:
-            issues.append(f"{target.name}: erro ao ler tamanho ({e})")
+            issues.append(messages.t("size_err").format(target.name, e))
             continue
         if size <= 0:
-            issues.append(f"{target.name}: arquivo vazio")
+            issues.append(messages.t("empty_ref").format(target.name))
         elif size % sector != 0:
             issues.append(
-                f"{target.name}: tamanho {size} não é múltiplo de {sector} "
-                f"(resto {size % sector})"
+                messages.t("size_bad").format(target.name, size, sector, size % sector)
             )
-    detail = f"{resolved_ok} referência(s) OK" if not issues else "; ".join(issues)
+    detail = messages.t("refs_ok").format(resolved_ok) if not issues else "; ".join(issues)
     return issues, detail
 
 
@@ -983,14 +984,14 @@ def _validate_chd(path: Path) -> Tuple[List[str], str]:
         with path.open("rb") as fp:
             hdr = fp.read(16)
     except OSError as e:
-        return [f"erro de leitura: {e}"], f"erro de leitura: {e}"
+        return [messages.t("read_err").format(e)], messages.t("read_err").format(e)
     if len(hdr) < 16 or hdr[:8] != b"MComprHD":
-        issues.append("cabeçalho CHD inválido (magic MComprHD ausente)")
+        issues.append(messages.t("chd_magic"))
     else:
         header_len = struct.unpack(">I", hdr[8:12])[0]
         if header_len < 124 or header_len > size:
-            issues.append(f"cabeçalho CHD inválido (header_len={header_len}, arquivo={size})")
-    detail = "cabeçalho CHD OK" if not issues else "; ".join(issues)
+            issues.append(messages.t("chd_size").format(header_len, size))
+    detail = messages.t("chd_ok") if not issues else "; ".join(issues)
     return issues, detail
 
 
@@ -998,14 +999,14 @@ def _validate_raw_image(path: Path, sector: int) -> Tuple[List[str], str]:
     try:
         size = path.stat().st_size
     except OSError as e:
-        return [f"erro de leitura: {e}"], f"erro de leitura: {e}"
+        return [messages.t("read_err").format(e)], messages.t("read_err").format(e)
     if size <= 0:
-        return ["arquivo vazio"], "arquivo vazio"
+        return [messages.t("empty_file")], messages.t("empty_file")
     rem = size % sector
     if rem != 0:
-        msg = f"tamanho {size} não é múltiplo de {sector} (resto {rem})"
+        msg = messages.t("sector_err").format(size, sector, rem)
         return [msg], msg
-    return [], f"tamanho múltiplo de {sector} bytes ({size // sector} setores)"
+    return [], messages.t("sector_ok").format(sector, size // sector)
 
 
 def _hash_file_chunked(
@@ -1044,7 +1045,7 @@ def _compare_hashes_with_dat(result: Ps1ImageResult, dat: RedumpDat) -> Tuple[st
     def entry_matches(e: RedumpRom) -> Tuple[bool, List[str]]:
         mismatch: List[str] = []
         if e.size is not None and e.size != result.size_bytes:
-            mismatch.append(f"tamanho {result.size_bytes} != {e.size}")
+            mismatch.append(messages.t("size_diff").format(result.size_bytes, e.size))
         if e.sha1 and sha1_l and e.sha1 != sha1_l:
             mismatch.append("SHA-1")
         if e.md5 and md5_l and e.md5 != md5_l:
@@ -1059,22 +1060,22 @@ def _compare_hashes_with_dat(result: Ps1ImageResult, dat: RedumpDat) -> Tuple[st
     if not candidates:
         for e in dat.entries:
             if (e.sha1 and e.sha1 == sha1_l) or (e.md5 and e.md5 == md5_l) or (e.crc32 and e.crc32 == crc_l):
-                return IMG_STATUS_REDUMP_OK, f"Hash confere com '{e.name}' ({e.game})"
+                return IMG_STATUS_REDUMP_OK, messages.t("match_hash").format(e.name, e.game)
         size_candidates = [e for e in dat.entries if e.size is not None and e.size == result.size_bytes]
         if not size_candidates:
-            return IMG_STATUS_NOT_IN_DAT, f"Arquivo não consta em {dat.path.name}"
+            return IMG_STATUS_NOT_IN_DAT, messages.t("unknown_file").format(dat.path.name)
         candidates = size_candidates
 
     mismatch_details: List[str] = []
     for e in candidates:
         ok, mismatch = entry_matches(e)
         if ok:
-            return IMG_STATUS_REDUMP_OK, f"Confere com '{e.name}' ({e.game})"
+            return IMG_STATUS_REDUMP_OK, messages.t("match_dat").format(e.name, e.game)
         if mismatch:
-            mismatch_details.append(f"{e.name}: diverge em {', '.join(mismatch)}")
+            mismatch_details.append(messages.t("mismatch").format(e.name, ', '.join(mismatch)))
         else:
-            mismatch_details.append(f"{e.name}: entrada .dat sem hash")
-    detail = mismatch_details[0] if mismatch_details else f"Entrada não confere com {dat.path.name}"
+            mismatch_details.append(messages.t("missing_hash").format(e.name))
+    detail = mismatch_details[0] if mismatch_details else messages.t("mismatch_dat").format(dat.path.name)
     return IMG_STATUS_HASH_MISMATCH, detail
 
 
@@ -1093,7 +1094,7 @@ def verify_ps1_images(
     """
     root = Path(root)
     if not root.is_dir():
-        raise ValueError(f"Pasta do SD inválida: {root}")
+        raise ValueError(messages.t("bad_dir").format(root))
 
     def _log(msg: str) -> None:
         if log:
@@ -1108,10 +1109,10 @@ def verify_ps1_images(
     dat: Optional[RedumpDat] = None
     if dat_path is not None:
         dat = parse_redump_dat(Path(dat_path))
-        _log(f"[DAT] {dat.header_name}: {len(dat.entries)} entrada(s) ROM carregada(s).")
+        _log(messages.t("dat_loaded").format(dat.header_name, len(dat.entries)))
 
     files = scan_ps1_images(root)
-    _log(f"Encontrados {len(files)} arquivo(s) de imagem PS1 em {root}.")
+    _log(messages.t("ps1_count").format(len(files), root))
     if not files:
         return [], dat
 
@@ -1147,7 +1148,7 @@ def verify_ps1_images(
         elif kind in ("bin", "img"):
             issues, detail = _validate_raw_image(path, RAW_SECTOR_BYTES)
         else:
-            detail = "extensão não reconhecida"
+            detail = messages.t("extension")
 
         structure_ok = not issues
         crc32 = md5 = sha1 = ""
@@ -1163,7 +1164,7 @@ def verify_ps1_images(
             except ImageVerificationCancelled:
                 raise
             except OSError as e:
-                issues.append(f"erro de leitura: {e}")
+                issues.append(messages.t("read_err").format(e))
                 structure_ok = False
 
         if not structure_ok:
@@ -1187,7 +1188,7 @@ def verify_ps1_images(
                 status = IMG_STATUS_STRUCT_OK
             else:
                 status = IMG_STATUS_NO_HASH
-                detail = f"{detail}; sem hash Redump comparável ({kind.upper()})"
+                detail = messages.t("incomparable").format(detail, kind.upper())
 
         done_before += size
         if progress_cb:
@@ -1274,7 +1275,7 @@ def _clamp_cfg(cfg: MenuConfigData) -> MenuConfigData:
         cfg.actopen = 14
     if cfg.actback not in (8, 12, 13, 14, 15):
         cfg.actback = 13
-    if cfg.lang not in (0, 1, 2, 3, 5, 8):
+    if not any(cfg.lang == code for code, _ in LANGUAGES):
         cfg.lang = 8
     if cfg.screensaver != 0:
         cfg.screensaver = max(10, min(3600, int(cfg.screensaver)))
@@ -1542,7 +1543,7 @@ def _export_album_art_cov(
       2) Falls back to downloading official album art from iTunes when auto_tag_online is enabled.
     """
     if Image is None:
-        log("  [CAPA] Pillow (PIL) não instalado — capa ignorada. Instale com: pip install pillow")
+        log(messages.t("skip_art"))
         return False
 
     try:
@@ -1559,7 +1560,7 @@ def _export_album_art_cov(
                 )
                 if res.returncode == 0 and emb_img.is_file() and emb_img.stat().st_size > 0:
                     convert_image_to_cov(emb_img, dst_cov)
-                    log(f"  [CAPA] Embutida -> {dst_cov.name}")
+                    log(messages.t("art_embedded").format(dst_cov.name))
                     return True
 
             # 2) Fallback: online iTunes artwork (if enabled)
@@ -1575,10 +1576,10 @@ def _export_album_art_cov(
                         dl_img.write_bytes(resp.read())
                     if dl_img.is_file() and dl_img.stat().st_size > 0:
                         convert_image_to_cov(dl_img, dst_cov)
-                        log(f"  [CAPA] Online -> {dst_cov.name}")
+                        log(messages.t("art_online").format(dst_cov.name))
                         return True
     except Exception as exc:
-        log(f"  [CAPA] Falha ao gerar capa de {src_file.name}: {exc}")
+        log(messages.t("art_failed").format(src_file.name, exc))
     return False
 
 
@@ -1638,8 +1639,7 @@ def convert_audio_for_picoplayer(
     ffmpeg_bin = find_ffmpeg()
     if not ffmpeg_bin:
         raise RuntimeError(
-            f"FFmpeg não encontrado em '{get_app_dir() / 'ffmpeg'}' nem no PATH. "
-            f"Baixe em {FFMPEG_DOWNLOAD_URL}"
+            messages.t("ff_path").format(get_app_dir() / 'ffmpeg', FFMPEG_DOWNLOAD_URL)
         )
 
     out_dir = sd_root / "PicoPlayer"
@@ -1703,11 +1703,11 @@ def convert_audio_for_picoplayer(
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False, **_subprocess_kwargs())
     except subprocess.TimeoutExpired as exc:
         tmp_file.unlink(missing_ok=True)
-        raise RuntimeError(f"ffmpeg excedeu o tempo limite em {src_file.name}") from exc
+        raise RuntimeError(messages.t("ff_timeout").format(src_file.name)) from exc
 
     if res.returncode != 0 or not tmp_file.is_file():
         tmp_file.unlink(missing_ok=True)
-        raise RuntimeError(f"ffmpeg falhou em {src_file.name}: {res.stderr.strip()}")
+        raise RuntimeError(messages.t("ff_failed").format(src_file.name, res.stderr.strip()))
 
     tmp_file.replace(dst_file)
 
@@ -1990,7 +1990,7 @@ def build_picoplayer_index(
             break
         fname_raw = p.name.encode("utf-8", errors="ignore")
         if len(fname_raw) >= 128:
-            log(f"  [AVISO] Nome longo (>127 B) ignorado: {p.name}")
+            log(messages.t("long_name").format(p.name))
             continue
         info = _probe_wav_for_index(p) if p.suffix.lower() == ".wav" else _probe_mp3_for_index(p)
         if not info:
@@ -2042,7 +2042,7 @@ def build_picoplayer_index(
     if not packed_entries:
         if idx_path.is_file():
             idx_path.unlink()
-        log("[TOC] Nenhuma faixa válida em SD:/PicoPlayer/ (index.pp removido).")
+        log(messages.t("toc_empty"))
         return idx_path, 0
 
     header = struct.pack(
@@ -2062,5 +2062,5 @@ def build_picoplayer_index(
 
     total_min = cur_sector // (75 * 60)
     total_sec = (cur_sector // 75) % 60
-    log(f"[TOC] index.pp gerado! {len(packed_entries)} faixa(s), {total_min:02d}:{total_sec:02d} ({idx_path.stat().st_size} bytes)")
+    log(messages.t("toc_created").format(len(packed_entries), total_min, total_sec, idx_path.stat().st_size))
     return idx_path, len(packed_entries)

@@ -1,3 +1,5 @@
+**Português (BR)** · [English](../en/hardware/DOC_G_LACUNAS_TECNICAS_BANCADA.md) · [Nederlands](../nl/hardware/DOC_G_LACUNAS_TECNICAS_BANCADA.md)
+
 # Documento G — Registro de Lacunas Técnicas (`[DESCONHECIDO]` / `[INFERIDO]`) & Guia de Inspeção em Bancada (`PU-8 OC/SCEI` & `PU-18`)
 
 > Este documento lista **todas** as informações que não puderam ser confirmadas em nível documental primário e fornece um roteiro prático de **medição com multímetro, osciloscópio/analisador lógico e fotografia macro** antes de energizar o conjunto PS1 + PicoStation.

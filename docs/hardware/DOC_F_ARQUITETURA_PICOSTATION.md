@@ -1,3 +1,5 @@
+**Português (BR)** · [English](../en/hardware/DOC_F_ARQUITETURA_PICOSTATION.md) · [Nederlands](../nl/hardware/DOC_F_ARQUITETURA_PICOSTATION.md)
+
 # Documento F — Arquitetura Completa Hardware/Firmware do PicoStation & Análise Elétrica RP2040
 
 > Documentação baseada na inspeção direta de `src/*.cpp`, `src/*.c`, `include/*.h`, `pio/main.pio`, `CMakeLists.txt`, `boards/*.cmake`, `picostation_pico1.elf` / `.elf.map`, `HANDOFF.md`, `releases/RC5/PATCHES.md`, análise binária/disassembly de `releases/RC5/flash/*.bin`, esquema `paulocode/picostation_pcb.kicad_sch` e **Datasheet oficial do RP2040 (Seção 5.2.3)**.

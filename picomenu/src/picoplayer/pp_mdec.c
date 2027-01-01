@@ -1,4 +1,5 @@
 #include "pp_mdec.h"
+#include "pm_lang.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1441,7 +1442,8 @@ static void mdecUploadFsOsd(int baseY, bool pausedStyle, const char *text) {
             osdPutPx(buf, 10, 4 + row, 255, 220, 80);
             osdPutPx(buf, 11, 4 + row, 255, 220, 80);
         }
-        osdDrawString(buf, 17, 4, "PAUSADO", 255, 228, 96);
+        osdDrawString(buf, 17, 4, pmLangCurrent() == PM_LANG_NL ? "PAUZE" :
+                      pmLangCurrent() == 0 ? "PAUSED" : "PAUSADO", 255, 228, 96);
 #if PP_MDEC_DEBUG_OSD
         if (s_mdec.dbgValid) {
             /* Test-build instrumentation (peak values since play started):

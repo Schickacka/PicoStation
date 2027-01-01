@@ -1,3 +1,5 @@
+**Português (BR)** · [English](../en/hardware/DOC_E_PROJETOS_ENGENHARIA_REVERSA.md) · [Nederlands](../nl/hardware/DOC_E_PROJETOS_ENGENHARIA_REVERSA.md)
+
 # Documento E — Projetos de Engenharia Reversa, Modchips, ODEs e Periféricos do Ecossistema PS1
 
 > Levantamento técnico comparativo fundamentado em `psdevwiki.com/ps1/*`, `psx-spx.consoledev.net`, `consolemods.org/wiki/PS1:*`, `github.com/x-station`, `github.com/paulocode/picostation`, `github.com/megavolt85/picostation`, `github.com/tzmwx/PICOSTATION-PU8-PU18`, `github.com/kalymos/PsNee`, `github.com/postal2201/PSNee_V8`, `github.com/dangiu/PicoMemcard`, `github.com/darthcloud/BlueRetro`, `github.com/brad-lin/FreePSXBoot` e auditoria local de `PicoStation-main`.

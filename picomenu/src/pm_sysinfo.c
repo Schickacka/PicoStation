@@ -103,7 +103,7 @@ static void parseBiosVersionString(char *outVerDate, size_t outSize) {
     } else if (n >= 4) {
         snprintf(outVerDate, outSize, "%.20s", raw);
     } else {
-        snprintf(outVerDate, outSize, "N/D");
+        snprintf(outVerDate, outSize, "--");
     }
 }
 
@@ -140,7 +140,7 @@ static void probePs1HardwareOnce(void) {
              ((gpuType & 0xFFu) == 2u) ? "GPUv2 (208-pin)" : "GPUv0 (160-pin)");
 
     /* Mechacon / CD-ROM HC05 version via CDROM_CMD_TEST(0x20) */
-    snprintf(s_sys.mechaconVer, sizeof(s_sys.mechaconVer), "N/D");
+    snprintf(s_sys.mechaconVer, sizeof(s_sys.mechaconVer), "--");
     if (!cdromBusy) {
         uint8_t sub = 0x20u;
         issueCDROMCommand(CDROM_CMD_TEST, &sub, 1);
@@ -247,13 +247,14 @@ typedef struct {
     const char *noTelemetry;
 } SysInfoUiStrings;
 
-static const SysInfoUiStrings s_siUi[6] = {
+static const SysInfoUiStrings s_siUi[PM_LANG_COUNT] = {
     /* 0: PT-BR */ { "Regi\xe3""o", "V\xed""deo", "Perfil", "Ativo", "Padr\xe3""o", "Telemetria RP2040: Indispon\xed""vel (Emulador)" },
     /* 1: EN    */ { "Region", "Video", "Profile", "Active", "Default", "RP2040 Telemetry: Unavailable (Emulator)" },
     /* 2: DE    */ { "Region", "Video", "Profil", "Aktiv", "Standard", "RP2040-Telemetrie: Nicht verf. (Emulator)" },
     /* 3: ES    */ { "Regi\xf3""n", "V\xed""deo", "Perfil", "Activo", "Est\xe1""ndar", "Telemetr\xed""a RP2040: No disp. (Emulador)" },
     /* 4: FR    */ { "R\xe9""gion", "Vid\xe9""o", "Profil", "Actif", "D\xe9""faut", "T\xe9""l\xe9""m\xe9""trie RP2040: Indisp. (\xc9""mulateur)" },
     /* 5: IT    */ { "Regione", "Video", "Profilo", "Attivo", "Predef.", "Telemetria RP2040: Non disp. (Emulatore)" },
+    /* 6: NL    */ { "Regio", "Video", "Profiel", "Actief", "Standaard", "Geen RP2040-telemetrie (emulator)" }
 };
 
 void pmSysInfoDraw(DMAChain *chain, const TextureInfo *fontTex, const TextureInfo *logoTex) {
@@ -313,14 +314,14 @@ void pmSysInfoDraw(DMAChain *chain, const TextureInfo *fontTex, const TextureInf
         const PicoSysInfoPacket *p = &s_sys.pico;
         const char *chip  = (p->chipId == 1u) ? "RP2350" : "RP2040";
         const char *board = (p->boardId == 1u) ? "PU-8" : "PU-18";
-        const char *oc    = (p->overclockBuild != 0u) ? "OC" : "Stock";
+        const char *oc    = (p->overclockBuild != 0u) ? "OC" : (pmLangCurrent() == PM_LANG_NL ? "Std." : "Stock");
         const char *scex  = (p->scexRegion == 0u) ? "SCEA" :
                             (p->scexRegion == 1u) ? "SCEE" :
-                            (p->scexRegion == 2u) ? "SCEI" : "Universal";
+                            (p->scexRegion == 2u) ? "SCEI" : (pmLangCurrent() == PM_LANG_NL ? "Univ." : "Universal");
         const char *fsStr = (p->sdFsType == 1u) ? "FAT12" :
                             (p->sdFsType == 2u) ? "FAT16" :
                             (p->sdFsType == 3u) ? "FAT32" :
-                            (p->sdFsType == 4u) ? "exFAT" : "N/D";
+                            (p->sdFsType == 4u) ? "exFAT" : "--";
 
         snprintf(c1, sizeof(c1), "Firmware: %s",
                  p->fwVersion[0] ? p->fwVersion : PICOSTATION_VER_SHORT);

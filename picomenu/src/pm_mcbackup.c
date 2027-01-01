@@ -82,7 +82,7 @@ typedef struct {
     const char *no;
 } McbStrings;
 
-static const McbStrings s_mcbUi[6] = {
+static const McbStrings s_mcbUi[PM_LANG_COUNT] = {
     /* 0: PT-BR */
     {
         "Backup / Restaurar MC", "Backup", "Restaurar", "Slot %d:",
@@ -202,6 +202,26 @@ static const McbStrings s_mcbUi[6] = {
         "Slot", "Scheda", "Indietro",
         "Elimina Backup?", "Sovrascrivi MC?", "Sei sicuro?",
         "S\xec""", "No"
+    },
+    /* 6: NL */
+    {
+        "MC-back-up / herstel", "Back-up", "Herstel", "Slot %d:",
+        "Aanwezig", "Ontbreekt", "Doel: /Dumps/MemoryCards/%s",
+        "Geen .mcr in /Dumps/MemoryCards", "Slot %d overschrijven?",
+        "Klaar voor 128 KB naar SD", "Kies een back-up",
+        "Overzetten...", "Back-up klaar - CRC32 klopt!",
+        "Hersteld - 1024/1024 frames!", "Back-up verwijderd!",
+        "Geannuleerd.",
+        "Plaats een memorycard in slot", "Te weinig RAM",
+        "PicoStation FW 2.9+ vereist", "Geen SD-kaart",
+        "Leesfout memorycard", "Schrijffout memorycard",
+        "SD-kaartfout", "CRC32 klopt niet",
+        "Ongeldig .mcr-bestand!",
+        "Back-up", "Herstellen", "Wissen", "Bevestigen", "Annuleren",
+        "Houd %c vast om te stoppen",
+        "Slot", "Tab", "Terug",
+        "Back-up wissen?", "MC overschrijven?", "Weet je het zeker?",
+        "Ja", "Nee"
     }
 };
 

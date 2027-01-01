@@ -74,7 +74,7 @@ typedef struct {
     const char *backWord;
 } SpuUiStrings;
 
-static const SpuUiStrings s_ui[6] = {
+static const SpuUiStrings s_ui[PM_LANG_COUNT] = {
     /* 0: PT-BR */
     {
         .hdrOn        = "TOCANDO",
@@ -308,20 +308,47 @@ static const SpuUiStrings s_ui[6] = {
         .adjustRow    = "Regola riga",
         .muteAll      = "Silenzia tutto",
         .backWord     = "Indietro"
+    },
+    /* 6: NL */
+    {
+        .hdrOn        = "SPEELT",
+        .hdrOff       = "GESTOPT",
+        .colTest      = "LOSSE TESTS",
+        .colParam     = "PARAM",
+        .names        = {
+            "Kanaaltest L/R",
+            "Sinustoon",
+            "Frequentiesweep",
+            "Witte ruis",
+            "ADSR + 8 stemmen"
+        },
+        .shortNames   = {
+            "Kanalen L/R",
+            "Sinustoon",
+            "Sweep",
+            "Witte ruis",
+            "ADSR 8 stemmen"
+        },
+        .desc         = {
+            "Links, rechts, stereo of afwisselend",
+            "Doorlopende sinustoon",
+            "Herhaalde sweep van 110 tot 2000 Hz",
+            "Witte ruis via SPU (klok \x88 \x89)",
+            "8-stemmig ADSR-arpeggio van L \x87 R"
+        },
+        .pan          = { "Links (L)", "Rechts (R)", "Stereo", "Om en om" },
+        .activePrefix = "Actief: ",
+        .stoppedWord  = "Gestopt",
+        .arpeggioWord = "Arpeggio",
+        .releaseWord  = "Release",
+        .statFmt      = "Uit: %-3s   Stemmen: %d/8  STAT: 0x%04X",
+        .playThis     = "Start test",
+        .stopThis     = "Stop test",
+        .adjustRow    = "Rij wijzigen",
+        .muteAll      = "Alles dempen",
+        .backWord     = "Terug"
     }
 };
-
-static int stLangIdx(void) {
-    switch (pmLangCurrent()) {
-        case 8:  return 0; /* PT-BR */
-        case 0:  return 1; /* EN */
-        case 1:  return 2; /* DE */
-        case 2:  return 3; /* ES */
-        case 3:  return 4; /* FR */
-        case 5:  return 5; /* IT */
-        default: return 0;
-    }
-}
 
 static void stPrintCol(DMAChain *chain, const TextureInfo *font,
                        int x, int y, const char *str, int maxX, RgbColor col) {
@@ -552,7 +579,7 @@ static void drawPanel(DMAChain *chain, const TextureInfo *font) {
     const int boxY = 10;
     const int boxW = 292;
     const int boxH = 220;
-    const SpuUiStrings *ui = &s_ui[stLangIdx()];
+    const SpuUiStrings *ui = &s_ui[pmLangIndex6()];
 
     bool lightBg = ((uint16_t)g_cfg.filelist.r +
                     (uint16_t)g_cfg.filelist.g +

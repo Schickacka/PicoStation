@@ -1,3 +1,5 @@
+**Português (BR)** · [English](en/PROJECT_FEATURES.md) · [Nederlands](nl/PROJECT_FEATURES.md)
+
 # PicoStation — Catálogo Mestre de Recursos Implementados (`PROJECT_FEATURES.md`)
 
 > **Regra de ouro:** Sempre consultar este arquivo antes de propor ou implementar novos recursos, para nunca duplicar ou esquecer nada que já existe no projeto. Atualizar este documento a cada nova funcionalidade concluída.
@@ -39,7 +41,7 @@
 ### Navegação & Boot
 - **Navegação de arquivos e subpastas aninhadas** com ordenação, scroll suave de nomes longos (marquee), contador `X de Y` e suporte a `config.ini` + `background.raw` (wallpaper customizado).
 - **Capas de jogos assíncronas (`.cov` 128×128 8bpp)** para pastas e arquivos `.cue`.
-- **Tradução completa multi-idioma (`pm_lang.c`):** padrão **PT-BR** (`lang=8`), mais EN, DE, ES, FR, IT.
+- **Tradução completa multi-idioma (`pm_lang.c`):** padrão **PT-BR** (`lang=8`), mais EN, DE, ES, FR, IT e NL (`lang=11`).
 - **Menu de Opções por jogo (`OVERLAY_OPTIONS`):**
   - **Inicialização Rápida** (Fast Boot — envia GameID `0x21` p/ MemCard PRO / SD2PSX + LoadExec);
   - **Inicialização Normal** (Full Boot — hard reset na BIOS Sony);

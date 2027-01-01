@@ -5,7 +5,7 @@
 //   \xd6=Ö  \xfc=ü  \x8c=SELECT  \x96=START  \x97=L2  \x98=R2
 
 static const MenuStrings s_langEn = {
-    .loading         = "Please Wait Loading...",
+    .loading         = "Loading...",
     .of              = "of",
     .emptyFolder     = "Empty Folder",
     .noSdCard        = "No SD Card",
@@ -16,10 +16,10 @@ static const MenuStrings s_langEn = {
     .sysInfoTitle    = "SYSTEM INFORMATION",
     .updater         = "Updater",
     .fastBoot        = "Fast Boot",
-    .regularBoot     = "Regular Boot",
+    .regularBoot     = "Full Boot",
     .picoPlayerMedia = "PicoPlayer Media",
     .hugeThanks      = "Huge thanks to",
-    .enterBootloader = "Enter rp2040 to bootloader",
+    .enterBootloader = "Start RP2040 bootloader",
     .cheats          = "Cheats",
     .overclock       = "Overclock",
     .edcCorrection   = "EDC correction",
@@ -33,7 +33,7 @@ static const MenuStrings s_langEn = {
     .updateToc       = "Update TOC\n",
     .checkCd         = "Check CD\n",
     .cddaImage       = "CDDA image\n",
-    .loadSystemCnf   = "load SYSTEM.CNF\n",
+    .loadSystemCnf   = "Load SYSTEM.CNF\n",
     .sendId          = "Send ID ",
     .rebootPs1       = "Reboot PS1",
     .loadAndExecute  = "Load and execute",
@@ -61,6 +61,65 @@ static const MenuStrings s_langEn = {
     .videosCountFmt  = "%d/%d  (%d videos)",
     .autostartInFmt  = "Autostart in %u s...%s",
     .anyBtnCancel    = "Press any button to cancel"
+};
+
+static const MenuStrings s_langNl = {
+    .loading         = "Laden...",
+    .of              = "van",
+    .emptyFolder     = "Lege map",
+    .noSdCard        = "Geen SD-kaart",
+    .open            = "Openen",
+    .back            = "Terug",
+    .credits         = "Credits",
+    .sysInfo         = "Systeeminformatie",
+    .sysInfoTitle    = "SYSTEEMINFORMATIE",
+    .updater         = "Updater",
+    .fastBoot        = "Fast Boot",
+    .regularBoot     = "Full Boot",
+    .picoPlayerMedia = "PicoPlayer-media",
+    .hugeThanks      = "Met dank aan",
+    .enterBootloader = "RP2040-bootloader starten",
+    .cheats          = "Cheats",
+    .overclock       = "Overclock",
+    .edcCorrection   = "EDC-correctie",
+    .bootsectorFix   = "Bootsectorherstel",
+    .cheatNotFound   = "Geen cheatbestand",
+    .cheatHelpFmt    = "%c Speel  %c %s\n\x88 \x89 Kies  \x97 \x98 Alle",
+    .lidOpened       = "Sluit het deksel om door te gaan.",
+    .lidSwapHint     = "Je kunt de SD-kaart nu wisselen.",
+    .lidReloading    = "SD-kaart lezen...",
+    .mountFmt        = "%s\n%s.cue laden\n",
+    .updateToc       = "TOC bijwerken\n",
+    .checkCd         = "Cd controleren\n",
+    .cddaImage       = "CDDA-image\n",
+    .loadSystemCnf   = "SYSTEM.CNF laden\n",
+    .sendId          = "ID sturen ",
+    .rebootPs1       = "PS1 herstarten",
+    .loadAndExecute  = "Laden en starten",
+    .exitToBios      = "Naar BIOS",
+    .vuLeft          = "L",
+    .vuRight         = "R",
+    .tools           = "Tools",
+    .settings        = "Instellingen",
+    .mcManager       = "Memorycardbeheer",
+    .padTester       = "Controllertest",
+    .sysUpdater      = "Systeemupdate (BOOTSEL)",
+    .comingSoon      = "Binnenkort beschikbaar",
+    .mcPicoDefault   = "PicoStation-memorycard",
+    .mcMark          = "Kies",
+    .videoTest       = "Videotest 240p",
+    .spuTest         = "SPU-audiotest",
+    .cdBench         = "Cd-romtest",
+    .biosDumper      = "BIOS-dump",
+    .seasonalEvents  = "Feestdagen",
+    .seasonOff       = "Uit",
+    .seasonChristmas = "Kerst",
+    .seasonNewYear   = "Nieuwjaar",
+    .modalConfirmFmt = "%c Bevestigen   %c Terug",
+    .readingDisc     = "Disc lezen...",
+    .videosCountFmt  = "%d/%d  (%d video's)",
+    .autostartInFmt  = "Start over %u s...%s",
+    .anyBtnCancel    = "Elke knop annuleert"
 };
 
 static const MenuStrings s_langDe = {
@@ -360,7 +419,7 @@ static const MenuStrings s_langPtBr = {
 };
 
 static int s_langId = 8;
-const MenuStrings *g_lang = &s_langPtBr; // Default PT-BR (overridden by config.ini lang=0..10 if set)
+const MenuStrings *g_lang = &s_langPtBr; // Default PT-BR (overridden by config.ini lang if set)
 
 void pmLangSelect(int langId) {
     s_langId = langId;
@@ -370,6 +429,7 @@ void pmLangSelect(int langId) {
         case 2:  g_lang = &s_langEs;   break;
         case 3:  g_lang = &s_langFr;   break;
         case 5:  g_lang = &s_langIt;   break;
+        case PM_LANG_NL: g_lang = &s_langNl;   break;
         case 8:  g_lang = &s_langPtBr; break; // Official PM Portuguese (BR) ID!
         default: g_lang = &s_langPtBr; s_langId = 8; break;
     }
@@ -385,6 +445,7 @@ int pmLangIndex6(void) {
         case 2:  return 3; /* ES */
         case 3:  return 4; /* FR */
         case 5:  return 5; /* IT */
+        case PM_LANG_NL: return 6; /* NL */
         default: return 0;
     }
 }

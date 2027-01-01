@@ -1,3 +1,5 @@
+**Português (BR)** · [English](CHANGELOG.en.md) · [Nederlands](CHANGELOG.nl.md)
+
 # Changelog — PicoStation
 
 Todas as mudanças relevantes do ecossistema **PicoStation** (Firmware RP2040, PicoMenu, PicoPlayer e PicoManager) são registradas neste arquivo.

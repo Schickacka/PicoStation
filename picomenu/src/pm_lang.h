@@ -62,8 +62,11 @@ typedef struct {
     const char *anyBtnCancel;
 } MenuStrings;
 
+#define PM_LANG_COUNT 7
+#define PM_LANG_NL 11
+
 extern const MenuStrings *g_lang;
 
 void pmLangSelect(int langId);
 int pmLangCurrent(void);
-int pmLangIndex6(void); // 0:PT-BR 1:EN 2:DE 3:ES 4:FR 5:IT
+int pmLangIndex6(void); // 0:PT-BR 1:EN 2:DE 3:ES 4:FR 5:IT 6:NL

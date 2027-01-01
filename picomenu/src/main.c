@@ -1180,8 +1180,9 @@ static void drawMainScreen(DMAChain *chain, uint16_t buttons, uint16_t prevButto
         int ty = boxY + 8;
         char header[128];
         snprintf(header, sizeof(header),
-                 "PicoStation (%s)\nPicoMenu (%s)\nPicoPlayer (%s)\n\nPor: Schickacka",
-                 PICOSTATION_RELEASE_STR, PICOMENU_RELEASE_STR, PICOPLAYER_RELEASE_STR);
+                 "PicoStation (%s)\nPicoMenu (%s)\nPicoPlayer (%s)\n\n%s: Schickacka",
+                 PICOSTATION_RELEASE_STR, PICOMENU_RELEASE_STR, PICOPLAYER_RELEASE_STR,
+                 pmLangCurrent() == PM_LANG_NL ? "Door" : pmLangCurrent() == 8 ? "Por" : "By");
         pmPrintString(chain, &s_fontTex, tx, ty, header, maxTextX);
 
         char thanks[192];

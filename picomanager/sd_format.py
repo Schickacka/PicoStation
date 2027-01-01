@@ -16,6 +16,7 @@ Elevation is requested ONLY on demand when the user triggers a format:
 
 from __future__ import annotations
 
+import messages
 import json
 import os
 import plistlib
@@ -255,9 +256,9 @@ def build_fat32_structures(
     backup_boot_sec = 6
 
     if sectors_per_cluster <= 0 or (sectors_per_cluster & (sectors_per_cluster - 1)) != 0:
-        raise ValueError(f"Invalid sectors_per_cluster={sectors_per_cluster}")
+        raise ValueError(messages.t("spc").format(sectors_per_cluster))
     if total_sectors <= reserved_sectors + 1024:
-        raise ValueError(f"Volume too small for FAT32: {total_sectors} sectors")
+        raise ValueError(messages.t("fat_small").format(total_sectors))
 
     # Microsoft FAT32 FatSz32 formula, then exact cluster count check
     tmp1 = total_sectors - reserved_sectors
@@ -273,7 +274,7 @@ def build_fat32_structures(
 
     if cluster_count < 65525:
         raise ValueError(
-            f"Cluster count {cluster_count} < 65525; decrease cluster size for FAT32"
+            messages.t("clusters").format(cluster_count)
         )
 
     vol_label = _sanitize_fat_label(label).ljust(11).encode("ascii")
@@ -373,15 +374,15 @@ def format_sd_linux(
     disks = list_removable_sd_devices()
     target = next((d for d in disks if d.device == device), None)
     if target is None:
-        return False, f"Dispositivo '{device}' não encontrado entre cartões removíveis seguros."
+        return False, messages.t("device").format(device)
 
     fs = (fs_type or "exfat").strip().lower()
     if fs not in ("exfat", "fat32"):
-        return False, f"Sistema de arquivos inválido: {fs_type}"
+        return False, messages.t("bad_fs").format(fs_type)
 
     for cmd_name in ("wipefs", "sfdisk", "pkexec"):
         if shutil.which(cmd_name) is None:
-            return False, f"Ferramenta obrigatória ausente no sistema: {cmd_name}"
+            return False, messages.t("missing_tool").format(cmd_name)
 
     if cluster_kb is None:
         cluster_kb = recommend_cluster_kb(target.size_bytes)
@@ -393,9 +394,7 @@ def format_sd_linux(
         has_exfat, info_or_cmd = check_linux_exfat_support()
         if not has_exfat:
             return False, (
-                "Ferramenta para exFAT não encontrada no Linux (pacote 'exfatprogs' ausente).\n\n"
-                f"Instale executando:\n{info_or_cmd}\n\n"
-                "Ou selecione FAT32 na lista de sistema de arquivos."
+                messages.t("no_exfat").format(info_or_cmd)
             )
         tool_name = Path(info_or_cmd).name
         if tool_name == "mkfs.exfat":
@@ -406,7 +405,7 @@ def format_sd_linux(
         fs_label = "exFAT"
     else:
         if shutil.which("mkfs.vfat") is None:
-            return False, "Ferramenta obrigatória ausente no sistema: mkfs.vfat"
+            return False, messages.t("no_vfat")
         mkfs_line = f'mkfs.vfat -F 32 -s {spc} -n "{clean_label}" "{part_dev}"'
         sfdisk_rule = "8192,,c,*"
         fs_label = "FAT32"
@@ -440,15 +439,14 @@ def format_sd_linux(
         err = (res.stderr or res.stdout or "").strip()
         if "target is busy" in err or "ocupado" in err:
             return False, (
-                "O cartão SD está em uso por outro aplicativo (feche janelas do gerenciador "
-                "de arquivos ou terminais abertos nele e tente novamente)."
+                messages.t("busy")
             )
-        return False, err or f"pkexec retornou código {res.returncode}"
+        return False, err or messages.t("pkexec").format(res.returncode)
 
     # Remount nicely for immediate use
     time.sleep(1.0)
     subprocess.run(["udisksctl", "mount", "-b", part_dev], capture_output=True, text=True)
-    return True, f"{part_dev} formatado em {fs_label} ({cluster_kb} KB/cluster, alinhamento 4 MiB)."
+    return True, messages.t("formatted").format(part_dev, fs_label, cluster_kb)
 
 
 def format_sd_macos(
@@ -459,10 +457,10 @@ def format_sd_macos(
     disks = list_removable_sd_devices()
     target = next((d for d in disks if d.device == device), None)
     if target is None:
-        return False, f"Device '{device}' is not a safe external disk."
+        return False, messages.t("unsafe").format(device)
     fs = (fs_type or "exfat").strip().lower()
     if fs not in ("exfat", "fat32"):
-        return False, f"Unsupported filesystem: {fs_type}"
+        return False, messages.t("unsupported_fs").format(fs_type)
     clean_label = _sanitize_fat_label(label)
     mac_fs = "ExFAT" if fs == "exfat" else "FAT32"
     res = subprocess.run(
@@ -470,8 +468,8 @@ def format_sd_macos(
         capture_output=True, text=True,
     )
     if res.returncode != 0:
-        return False, (res.stderr or res.stdout or "diskutil eraseDisk failed").strip()
-    return True, (res.stdout or "Formatted cleanly.").strip()
+        return False, (res.stderr or res.stdout or messages.t("erase_failed")).strip()
+    return True, (res.stdout or messages.t("format_ok")).strip()
 
 
 def format_sd_windows_elevated(
@@ -488,11 +486,11 @@ def format_sd_windows_elevated(
         return 0 if ok else 1
 
     if sys.platform != "win32":
-        return finish(False, "Windows-only backend.")
+        return finish(False, messages.t("windows_only"))
 
     fs = (fs_type or "exfat").strip().lower()
     if fs not in ("exfat", "fat32"):
-        return finish(False, f"Sistema de arquivos inválido: {fs_type}")
+        return finish(False, messages.t("bad_fs").format(fs_type))
 
     try:
         import ctypes
@@ -502,7 +500,7 @@ def format_sd_windows_elevated(
         disks = _list_windows_disks()
         target = next((d for d in disks if d.disk_number == disk_number), None)
         if target is None:
-            return finish(False, f"Disco {disk_number} não é removível/seguro.")
+            return finish(False, messages.t("disk_unsafe").format(disk_number))
         if cluster_kb is None:
             cluster_kb = recommend_cluster_kb(target.size_bytes)
         spc = max(1, (cluster_kb * 1024) // 512)
@@ -534,7 +532,7 @@ def format_sd_windows_elevated(
         try:
             dp_res = subprocess.run(["diskpart", "/s", dp_path], capture_output=True, text=True)
             if dp_res.returncode != 0:
-                return finish(False, dp_res.stderr or dp_res.stdout or "diskpart failed")
+                return finish(False, dp_res.stderr or dp_res.stdout or messages.t("diskpart"))
         finally:
             try:
                 os.unlink(dp_path)
@@ -550,15 +548,15 @@ def format_sd_windows_elevated(
         pinfo = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True)
         if pinfo.returncode != 0 or not pinfo.stdout.strip():
             if fs == "exfat":
-                return finish(True, f"Disco {disk_number} formatado em exFAT ({cluster_kb} KB/cluster, alinhamento 4 MiB).")
-            return finish(False, "Falha ao ler partição recém-criada.")
+                return finish(True, messages.t("disk_exfat").format(disk_number, cluster_kb))
+            return finish(False, messages.t("read_part"))
         info = json.loads(pinfo.stdout)
         letter = str(info.get("Letter") or "").strip()
         if fs == "exfat":
-            drv = f"{letter}:\\" if letter else f"Disco {disk_number}"
-            return finish(True, f"{drv} formatado em exFAT ({cluster_kb} KB/cluster, alinhamento 4 MiB).")
+            drv = f"{letter}:\\" if letter else messages.t("disk").format(disk_number)
+            return finish(True, messages.t("drv_exfat").format(drv, cluster_kb))
         if not letter:
-            return finish(False, "Nenhuma letra de unidade atribuída pelo Windows.")
+            return finish(False, messages.t("no_letter"))
         part_bytes = int(info["Bytes"])
         hidden_secs = int(info["Offset"]) // 512
         total_secs = part_bytes // 512
@@ -580,12 +578,12 @@ def format_sd_windows_elevated(
         vol_path = f"\\\\.\\{letter}:"
         h = kernel32.CreateFileW(vol_path, GENERIC_READ_WRITE, FILE_SHARE_RW, None, OPEN_EXISTING, 0, None)
         if h == INVALID_HANDLE_VALUE or h is None:
-            return finish(False, f"CreateFileW({vol_path}) erro {ctypes.get_last_error()}")
+            return finish(False, messages.t("create_file").format(vol_path, ctypes.get_last_error()))
 
         try:
             br = wintypes.DWORD(0)
             if not kernel32.DeviceIoControl(h, FSCTL_LOCK_VOLUME, None, 0, None, 0, ctypes.byref(br), None):
-                return finish(False, "Não foi possível bloquear o volume (feche o Explorer nele).")
+                return finish(False, messages.t("lock"))
             kernel32.DeviceIoControl(h, FSCTL_DISMOUNT_VOLUME, None, 0, None, 0, ctypes.byref(br), None)
 
             def write_sector(sec_idx: int, data: bytes) -> None:
@@ -618,7 +616,7 @@ def format_sd_windows_elevated(
         finally:
             kernel32.CloseHandle(h)
 
-        return finish(True, f"{letter}:\\ formatado em FAT32 ({cluster_kb} KB/cluster, alinhamento 4 MiB).")
+        return finish(True, messages.t("drv_fat").format(letter, cluster_kb))
     except Exception as exc:
         return finish(False, str(exc))
 
@@ -646,6 +644,7 @@ def launch_windows_uac_format(
             args.append(str(Path(__file__).resolve().parent / "app.py"))
         args.extend([
             "--format-sd-elevated",
+            "--ui-lang", messages.language,
             "--disk", str(disk_number),
             "--label", clean_label,
             "--cluster-kb", str(cluster_kb),
@@ -655,7 +654,7 @@ def launch_windows_uac_format(
         params = subprocess.list2cmdline(args)
         rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 0)
         if rc <= 32:
-            return False, "Elevação de administrador cancelada pelo usuário."
+            return False, messages.t("uac_cancel")
 
         deadline = time.time() + 180.0
         while time.time() < deadline:
@@ -665,7 +664,7 @@ def launch_windows_uac_format(
             if txt.startswith("ERROR:"):
                 return False, txt[6:]
             time.sleep(0.25)
-        return False, "Tempo esgotado aguardando formatação elevada."
+        return False, messages.t("uac_timeout")
     finally:
         try:
             os.unlink(status_path)
@@ -691,7 +690,7 @@ def format_sd_for_picostation(
         return launch_windows_uac_format(disk.disk_number, label=label, cluster_kb=cluster_kb, fs_type=fs)
     if sys.platform == "darwin":
         return format_sd_macos(disk.device, label=label, fs_type=fs)
-    return False, f"Plataforma não suportada: {sys.platform}"
+    return False, messages.t("unsupported_os").format(sys.platform)
 
 
 def handle_elevated_cli(argv: List[str]) -> Optional[int]:
@@ -706,7 +705,11 @@ def handle_elevated_cli(argv: List[str]) -> Optional[int]:
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a == "--disk" and i + 1 < len(argv):
+        if a == "--ui-lang" and i + 1 < len(argv):
+            if argv[i + 1] in messages.STRINGS:
+                messages.language = argv[i + 1]
+            i += 2
+        elif a == "--disk" and i + 1 < len(argv):
             disk_num = int(argv[i + 1]); i += 2
         elif a == "--label" and i + 1 < len(argv):
             label = argv[i + 1]; i += 2

@@ -1,3 +1,5 @@
+**Português (BR)** · [English](../en/hardware/DOC_D_PROTOCOLOS_E_TEMPORIZACAO.md) · [Nederlands](../nl/hardware/DOC_D_PROTOCOLOS_E_TEMPORIZACAO.md)
+
 # Documento D — Arquitetura Lógica, Barramentos Internos e Protocolos de Hardware (PS1 / PSone)
 
 > Todas as definições de endereços, registradores, temporizações em ciclos e formatos de quadro abaixo foram extraídas de `psx-spx.consoledev.net`, `psdevwiki.com/ps1/*`, datasheets `CXD2510Q`/`CXD2545Q`/`CXD1815Q` e inspeção direta do código-fonte `PicoStation-main`.

@@ -51,6 +51,154 @@ extern volatile bool vblank;
 #include "psxproject/spu.h"
 #pragma GCC diagnostic pop
 
+/* Keep the original Portuguese player for languages without a player translation. */
+typedef enum {
+    PP_TXT_TRACK,
+    PP_TXT_AUDIOCD,
+    PP_TXT_OPTICAL,
+    PP_TXT_NOCD,
+    PP_TXT_DATATRACK,
+    PP_TXT_CDERROR,
+    PP_TXT_PLAY,
+    PP_TXT_PAUSE,
+    PP_TXT_STOP,
+    PP_TXT_REWIND,
+    PP_TXT_FORWARD,
+    PP_TXT_PREV,
+    PP_TXT_NEXT,
+    PP_TXT_ADDED,
+    PP_TXT_REMOVED,
+    PP_TXT_SECONDS,
+    PP_TXT_FULL,
+    PP_TXT_SOURCE,
+    PP_TXT_RESUME,
+    PP_TXT_SHUFFLE,
+    PP_TXT_PROGRAM,
+    PP_TXT_REPEAT,
+    PP_TXT_TIME,
+    PP_TXT_EXIT,
+    PP_TXT_UNMOUNT,
+    PP_TXT_ASK,
+    PP_TXT_CONFIRM,
+    PP_TXT_CURRENT,
+    PP_TXT_NO,
+    PP_TXT_YES,
+    PP_TXT_SELECT,
+    PP_TXT_NOSD,
+    PP_TXT_INSERT,
+    PP_TXT_CLOSE,
+    PP_TXT_FOLDER,
+    PP_TXT_CHOOSE,
+    PP_TXT_WATCH,
+    PP_TXT_MUSIC,
+    PP_TXT_OPEN,
+    PP_TXT_PAGE,
+    PP_TXT_VIDEO,
+    PP_TXT_NOVIDEO,
+    PP_TXT_ONDISC,
+    PP_TXT_NOFILES,
+    PP_TXT_INFOLDER,
+    PP_TXT_KEYPAD,
+    PP_TXT_REPALL,
+    PP_TXT_TRACKLEFT,
+    PP_TXT_DISCLEFT,
+    PP_TXT_SHUFFLEON,
+    PP_TXT_SHUFFLEOFF,
+    PP_TXT_PROGRAMON,
+    PP_TXT_PROGRAMOFF,
+    PP_TXT_REPEATOFF,
+    PP_TXT_REPEATONE,
+    PP_TXT_REPEATALL,
+    PP_TXT_INVALID,
+    PP_TXT_READERR,
+    PP_TXT_SCAN,
+    PP_TXT_VIDEOS,
+    PP_TXT_TABLE,
+    PP_TXT_GAMEDISC,
+    PP_TXT_STRVIDEOS,
+    PP_TXT_NOSTR,
+    PP_TXT_MUSICDIR,
+    PP_TXT_UP,
+    PP_TXT_PICK,
+    PP_TXT_DISCVIDEO,
+} PpTextId;
+
+static const char *ppText(PpTextId id) {
+    static const char *const labels[][3] = {
+        /* PT-BR, EN, NL */
+        [PP_TXT_TRACK] = { "FAIXA ", "TRACK ", "TRACK " },
+        [PP_TXT_AUDIOCD] = { "CD DE \xc1""UDIO", "AUDIO CD", "AUDIO-CD" },
+        [PP_TXT_OPTICAL] = { "DISCO \xd3""PTICO", "OPTICAL DISC", "OPTISCHE DISC" },
+        [PP_TXT_NOCD] = { "SEM CD DE \xc1""UDIO", "NO AUDIO CD", "GEEN AUDIO-CD" },
+        [PP_TXT_DATATRACK] = { "FAIXA DE DADOS", "DATA TRACK", "DATATRACK" },
+        [PP_TXT_CDERROR] = { "ERRO DE CD", "CD ERROR", "CD-FOUT" },
+        [PP_TXT_PLAY] = { "REPRODUZIR", "PLAY", "AFSPELEN" },
+        [PP_TXT_PAUSE] = { "PAUSAR", "PAUSE", "PAUZE" },
+        [PP_TXT_STOP] = { "PARAR", "STOP", "STOP" },
+        [PP_TXT_REWIND] = { "RETROCEDER", "REWIND", "TERUGSPOELEN" },
+        [PP_TXT_FORWARD] = { "AVAN\xc7""AR", "FAST FORWARD", "VOORUITSPOELEN" },
+        [PP_TXT_PREV] = { "ANTERIOR", "PREVIOUS", "VORIGE" },
+        [PP_TXT_NEXT] = { "PR\xd3""XIMA", "NEXT", "VOLGENDE" },
+        [PP_TXT_ADDED] = { "ADICIONADA", "ADDED", "TOEGEVOEGD" },
+        [PP_TXT_REMOVED] = { "REMOVIDA", "REMOVED", "VERWIJDERD" },
+        [PP_TXT_SECONDS] = { "SEG", "SEC", "SEC" },
+        [PP_TXT_FULL] = { "TELA CHEIA", "FULL SCREEN", "VOL SCHERM" },
+        [PP_TXT_SOURCE] = { "MUDAR FONTE", "SOURCE", "BRON KIEZEN" },
+        [PP_TXT_RESUME] = { "CONTINUAR", "CONTINUE", "DOORGAAN" },
+        [PP_TXT_SHUFFLE] = { "ALEAT\xd3""RIO", "SHUFFLE", "SHUFFLE" },
+        [PP_TXT_PROGRAM] = { "PROGRAMAR", "PROGRAM", "PROGRAMMA" },
+        [PP_TXT_REPEAT] = { "REPETIR", "REPEAT", "HERHALEN" },
+        [PP_TXT_TIME] = { "TEMPO", "TIME", "TIJD" },
+        [PP_TXT_EXIT] = { "SAIR", "EXIT", "SLUITEN" },
+        [PP_TXT_UNMOUNT] = { "DESMONTAR IMAGEM?", "UNMOUNT IMAGE?", "IMAGE LOSKOPPELEN?" },
+        [PP_TXT_ASK] = { "DESEJA REALMENTE", "DO YOU WANT TO", "WIL JE DEZE IMAGE" },
+        [PP_TXT_CONFIRM] = { "DESMONTAR A IMAGEM:", "UNMOUNT THIS IMAGE?", "ECHT LOSKOPPELEN?" },
+        [PP_TXT_CURRENT] = { "DISCO ATUAL", "CURRENT DISC", "HUIDIGE DISC" },
+        [PP_TXT_NO] = { "N\xc3""O", "NO", "NEE" },
+        [PP_TXT_YES] = { "SIM", "YES", "JA" },
+        [PP_TXT_SELECT] = { "SELECIONAR M\xcd""DIA", "SELECT MEDIA", "MEDIA KIEZEN" },
+        [PP_TXT_NOSD] = { "NENHUM CART\xc3""O SD.", "NO SD CARD.", "GEEN SD-KAART." },
+        [PP_TXT_INSERT] = { "INSIRA UM CART\xc3""O SD", "INSERT AN SD CARD", "PLAATS EEN SD-KAART" },
+        [PP_TXT_CLOSE] = { "E FECHE A TAMPA", "AND CLOSE THE LID", "EN SLUIT HET DEKSEL" },
+        [PP_TXT_FOLDER] = { "SD:/PASTA/", "SD:/FOLDER/", "SD:/MAP/" },
+        [PP_TXT_CHOOSE] = { "ESCOLHA UM JOGO (.CUE)", "PICK A GAME (.CUE)", "KIES EEN SPEL (.CUE)" },
+        [PP_TXT_WATCH] = { "PARA VER V\xcd""DEOS STR", "FOR STR VIDEOS", "VOOR STR-VIDEO'S" },
+        [PP_TXT_MUSIC] = { "OU SD:/PICOPLAYER/ MP3", "OR SD:/PICOPLAYER/ MP3", "OF SD:/PICOPLAYER/ MP3" },
+        [PP_TXT_OPEN] = { "X: ABRIR   O: VOLTAR", "X: OPEN   O: BACK", "X: OPENEN   O: TERUG" },
+        [PP_TXT_PAGE] = { "L1/R1: PAGINAR LISTA", "L1/R1: TURN PAGE", "L1/R1: BLADEREN" },
+        [PP_TXT_VIDEO] = { "GAME VIDEO", "GAME VIDEO", "SPELVIDEO" },
+        [PP_TXT_NOVIDEO] = { "NENHUM V\xcd""DEO STR", "NO STR VIDEOS", "GEEN STR-VIDEO'S" },
+        [PP_TXT_ONDISC] = { "ENCONTRADO NESTE DISCO", "FOUND ON THIS DISC", "OP DEZE DISC" },
+        [PP_TXT_NOFILES] = { "NENHUM ARQUIVO", "NO FILES FOUND", "GEEN BESTANDEN" },
+        [PP_TXT_INFOLDER] = { "EM SD:/PICOPLAYER/", "IN SD:/PICOPLAYER/", "IN SD:/PICOPLAYER/" },
+        [PP_TXT_KEYPAD] = { "FAIXA >20", "TRACK >20", "TRACK >20" },
+        [PP_TXT_REPALL] = { "REP TUDO", "REP ALL", "ALLES HERH." },
+        [PP_TXT_TRACKLEFT] = { "REST. FAIXA", "TRACK LEFT", "REST TRACK" },
+        [PP_TXT_DISCLEFT] = { "REST. DISCO", "DISC LEFT", "REST DISC" },
+        [PP_TXT_SHUFFLEON] = { "ALEAT\xd3""RIO ON", "SHUFFLE ON", "SHUFFLE AAN" },
+        [PP_TXT_SHUFFLEOFF] = { "ALEAT\xd3""RIO OFF", "SHUFFLE OFF", "SHUFFLE UIT" },
+        [PP_TXT_PROGRAMON] = { "PROGRAMAR ON", "PROGRAM ON", "PROGRAMMA AAN" },
+        [PP_TXT_PROGRAMOFF] = { "PROGRAMAR OFF", "PROGRAM OFF", "PROGRAMMA UIT" },
+        [PP_TXT_REPEATOFF] = { "REPETIR OFF", "REPEAT OFF", "HERHALEN UIT" },
+        [PP_TXT_REPEATONE] = { "REPETIR 1", "REPEAT ONE", "EEN HERHALEN" },
+        [PP_TXT_REPEATALL] = { "REPETIR TUDO", "REPEAT ALL", "ALLES HERHALEN" },
+        [PP_TXT_INVALID] = { "FAIXA INV\xc1""LIDA", "INVALID TRACK", "ONGELDIGE TRACK" },
+        [PP_TXT_READERR] = { "ERRO AO LER STR ", "STR READ ERROR ", "STR-LEESFOUT " },
+        [PP_TXT_SCAN] = { "ESCANEANDO DISCO...", "SCANNING DISC...", "DISC SCANNEN..." },
+        [PP_TXT_VIDEOS] = { " V\xcd""DEOS", " VIDEOS", " VIDEO'S" },
+        [PP_TXT_TABLE] = { "LENDO TABELA ISO...", "READING ISO TABLE...", "ISO-TABEL LEZEN..." },
+        [PP_TXT_GAMEDISC] = { "GAME DISC", "GAME DISC", "SPELDISC" },
+        [PP_TXT_STRVIDEOS] = { " V\xcd""DEOS STR", " STR VIDEOS", " STR-VIDEO'S" },
+        [PP_TXT_NOSTR] = { "SEM V\xcd""DEOS STR", "NO STR VIDEOS", "GEEN STR-VIDEO'S" },
+        [PP_TXT_MUSICDIR] = { "SD:/PICOPLAYER/ M\xda""SICA", "SD:/PICOPLAYER/ MUSIC", "SD:/PICOPLAYER/ MUZIEK" },
+        [PP_TXT_UP] = { ".. (VOLTAR)", ".. (BACK)", ".. (TERUG)" },
+        [PP_TXT_PICK] = { "ESCOLHA O JOGO", "SELECT GAME", "KIES EEN SPEL" },
+        [PP_TXT_DISCVIDEO] = { "DISC VIDEO", "DISC VIDEO", "DISCVIDEO" },
+    };
+    int lang = pmLangCurrent();
+    return labels[id][lang == PM_LANG_NL ? 2 : lang == 0 ? 1 : 0];
+}
+
 #define PP_MAX_TRACKS     99
 #define PP_LIST_VISIBLE   8
 #define PP_GRID_COLS      5
@@ -456,14 +604,13 @@ static void ppBuildCatalog(void) {
         memset(m, 0, sizeof(*m));
         m->trackNum = (uint8_t) t;
 
-        fallback[0] = 'F'; fallback[1] = 'A'; fallback[2] = 'I';
-        fallback[3] = 'X'; fallback[4] = 'A'; fallback[5] = ' ';
+        memcpy(fallback, ppText(PP_TXT_TRACK), 6);
         fallback[6] = (char) ('0' + (t / 10));
         fallback[7] = (char) ('0' + (t % 10));
         fallback[8] = '\0';
         ppCopyStr(m->title,  sizeof(m->title),  fallback);
-        ppCopyStr(m->artist, sizeof(m->artist), "CD DE \xC1UDIO");
-        ppCopyStr(m->album,  sizeof(m->album),  "DISCO \xD3PTICO");
+        ppCopyStr(m->artist, sizeof(m->artist), ppText(PP_TXT_AUDIOCD));
+        ppCopyStr(m->album,  sizeof(m->album),  ppText(PP_TXT_OPTICAL));
         m->format       = PP_FMT_CDDA;
         m->bitrateKbps  = 1411;
         m->sampleRateHz = 44100;
@@ -738,13 +885,13 @@ static void ppShuffleSyncTrack(uint8_t track) {
 
 static void ppPlayTrack(uint8_t track) {
     if (!ppHasAudioTracks()) {
-        ppToast("SEM CD DE \xC1" "UDIO");
+        ppToast(ppText(PP_TXT_NOCD));
         return;
     }
 
     if (track < s_pp.firstTrack || track > s_pp.lastTrack) return;
     if (s_pp.dataTrack[track]) {
-        ppToast("FAIXA DE DADOS");
+        ppToast(ppText(PP_TXT_DATATRACK));
         return;
     }
 
@@ -775,7 +922,7 @@ static void ppPlayTrack(uint8_t track) {
         if (!ppSetLocAndPlay(abs)) {
             s_pp.playing = false;
             cdromBusy = false;
-            ppToast("ERRO DE CD");
+            ppToast(ppText(PP_TXT_CDERROR));
             return;
         }
     }
@@ -795,13 +942,13 @@ static void ppResume(void) {
     uint32_t abs = s_pp.startFrame[s_pp.curTrack] + s_pp.posFrame;
 
     if (!ppSetLocAndPlay(abs)) {
-        ppToast("ERRO DE CD");
+        ppToast(ppText(PP_TXT_CDERROR));
         return;
     }
 
     s_pp.playing = true;
     s_pp.paused  = false;
-    ppToast("REPRODUZIR");
+    ppToast(ppText(PP_TXT_PLAY));
 }
 
 static void ppPause(void) {
@@ -810,7 +957,7 @@ static void ppPause(void) {
     if (ppCommand(CDROM_CMD_PAUSE, NULL, 0)) {
         ppWaitInt2(250);
         s_pp.paused = true;
-        ppToast("PAUSAR");
+        ppToast(ppText(PP_TXT_PAUSE));
     }
 }
 
@@ -834,7 +981,7 @@ static void ppStop(void) {
         ppCommand(CDROM_CMD_SETLOC, (const uint8_t *)&msf, sizeof(msf));
     }
 
-    ppToast("PARAR");
+    ppToast(ppText(PP_TXT_STOP));
 }
 
 static void ppSeekRelative(int seconds) {
@@ -870,14 +1017,14 @@ static void ppSeekRelative(int seconds) {
             ok = ppSetLocAndPlay(abs);
         }
         if (ok) {
-            ppToast(seconds < 0 ? "RETROCEDER" : "AVAN\xC7" "AR");
+            ppToast(seconds < 0 ? ppText(PP_TXT_REWIND) : ppText(PP_TXT_FORWARD));
         }
     } else {
         uint32_t lba = (abs > 150u) ? abs - 150u : 0u;
         CDROMMSF msf;
         cdrom_convertLBAToMSF(&msf, lba);
         ppCommand(CDROM_CMD_SETLOC, (const uint8_t *)&msf, sizeof(msf));
-        ppToast(seconds < 0 ? "RETROCEDER" : "AVAN\xC7" "AR");
+        ppToast(seconds < 0 ? ppText(PP_TXT_REWIND) : ppText(PP_TXT_FORWARD));
     }
 }
 
@@ -945,7 +1092,7 @@ static void ppAdvance(void) {
 
 static void ppManualNext(int dir) {
     if (!ppHasAudioTracks()) {
-        ppToast("SEM CD DE \xC1" "UDIO");
+        ppToast(ppText(PP_TXT_NOCD));
         return;
     }
 
@@ -990,7 +1137,7 @@ static void ppManualNext(int dir) {
     }
 
     if (next != 0) {
-        ppToast((dir < 0) ? "ANTERIOR" : "PR\xD3" "XIMA");
+        ppToast((dir < 0) ? ppText(PP_TXT_PREV) : ppText(PP_TXT_NEXT));
         ppPlayTrack(next);
     }
 }
@@ -999,13 +1146,13 @@ static void ppSetTrack(uint8_t track) {
     if (s_pp.dataTrack[track]) return;
     if (s_pp.playing && !s_pp.paused && track == s_pp.curTrack) {
         ppPause();
-        ppToast("PAUSAR");
+        ppToast(ppText(PP_TXT_PAUSE));
     } else if (track == s_pp.curTrack && s_pp.paused) {
         ppResume();
         ppSetSelection(track);
-        ppToast("REPRODUZIR");
+        ppToast(ppText(PP_TXT_PLAY));
     } else {
-        ppToast("REPRODUZIR");
+        ppToast(ppText(PP_TXT_PLAY));
         ppPlayTrack(track);
     }
 }
@@ -1046,7 +1193,7 @@ static void ppToggleProgramTrack(uint8_t track) {
     s_pp.programmed[track] = !s_pp.programmed[track];
     ppProgramRebuild();
 
-    ppToast(s_pp.programmed[track] ? "ADICIONADA" : "REMOVIDA");
+    ppToast(s_pp.programmed[track] ? ppText(PP_TXT_ADDED) : ppText(PP_TXT_REMOVED));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1650,10 +1797,10 @@ static void ppDrawDisplay(DMAChain *chain, const TextureInfo *font) {
     /* SEG badge */
     if (prata) {
         ppDrawPrataPanel(chain, 311, 113, 34, 18, false, sk);
-        pu20DrawFont(chain, 0, 328 - pu20FontWidth(0, "SEG") / 2, 117, "SEG", subCol);
+        pu20DrawFont(chain, 0, 328 - pu20FontWidth(0, ppText(PP_TXT_SECONDS)) / 2, 117, ppText(PP_TXT_SECONDS), subCol);
     } else {
         pu20DrawSphereClut(chain, 328, 122, 17, PU20_CLUT_INDIGO);
-        ppCenteredFont(chain, 0, 328, 117, "SEG");
+        ppCenteredFont(chain, 0, 328, 117, ppText(PP_TXT_SECONDS));
     }
 }
 
@@ -1811,12 +1958,12 @@ static void ppDrawVideoHintsBar(DMAChain *chain, const TextureInfo *font) {
     /* Left-aligned tightly under the info/PiP panel (x=109, y=291): [SELECT] TELA CHEIA */
     if (s_pp.videoMode) {
         ppDrawMenuBtnIcon(chain, font, 48, 91, 10, 13, 109, 291, 15, 19);
-        pu20DrawFontClean(chain, 0, 127, 296, "TELA CHEIA", hintCol);
+        pu20DrawFontClean(chain, 0, 127, 296, ppText(PP_TXT_FULL), hintCol);
     }
 
     /* Right-aligned tightly under the info/PiP panel (ending at x=350): [TRIANGLE] MUDAR FONTE */
     {
-        const char *lbl = "MUDAR FONTE";
+        const char *lbl = ppText(PP_TXT_SOURCE);
         int lblW = pu20FontWidth(0, lbl);
         int tx   = 350 - lblW;
         /* Meio do icone (18 px) alinhado ao meio do texto (13 px em y296):
@@ -2132,15 +2279,15 @@ static void ppDrawKeypad(DMAChain *chain, const TextureInfo *font) {
 
 static void ppDrawMenu(DMAChain *chain, const TextureInfo *font) {
     (void) font;
-    static const struct {
+    const struct {
         int x, y, w, h;
         const char *label;
     } menu[PP_MENU_COUNT] = {
-        { 105, 330, 102, 32, "CONTINUAR" },
-        { 221, 330, 102, 32, "ALEAT\xD3RIO" },
-        { 337, 330, 102, 32, "PROGRAMAR" },
-        { 105, 370, 102, 32, "REPETIR"   },
-        { 221, 370, 102, 32, "TEMPO"     },
+        { 105, 330, 102, 32, ppText(PP_TXT_RESUME) },
+        { 221, 330, 102, 32, ppText(PP_TXT_SHUFFLE) },
+        { 337, 330, 102, 32, ppText(PP_TXT_PROGRAM) },
+        { 105, 370, 102, 32, ppText(PP_TXT_REPEAT)   },
+        { 221, 370, 102, 32, ppText(PP_TXT_TIME)     },
         {   0,   0,  0,  0, NULL        }
     };
     const PpSkinPalette *sk = ppSkinCurrent();
@@ -2159,8 +2306,8 @@ static void ppDrawMenu(DMAChain *chain, const TextureInfo *font) {
             } else {
                 pu20DrawSplat(chain, 480, 410, 214, 58, 0);
             }
-            pu20DrawFont(chain, 1, 480 - pu20FontWidth(1, "SAIR") / 2, 401,
-                         "SAIR", ppWhite);
+            pu20DrawFont(chain, 1, 480 - pu20FontWidth(1, ppText(PP_TXT_EXIT)) / 2, 401,
+                         ppText(PP_TXT_EXIT), ppWhite);
             continue;
         }
 
@@ -2360,7 +2507,7 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
     Pu20Rgb colAlb   = prata ? sk->inkDim : (Pu20Rgb){ 196, 200, 244 };
     Pu20Rgb colSpec  = prata ? sk->ink    : (Pu20Rgb){ 255, 220,  96 };
     Pu20Rgb txtMain  = prata ? sk->ink    : ppWhite;
-    const char *modeLabel = "CONTINUAR";
+    const char *modeLabel = ppText(PP_TXT_RESUME);
     bool hasArt = false;
 
     /* Mode 0: Unmount image confirmation dialog (triggered by TRIANGLE in Video mode) */
@@ -2376,12 +2523,12 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
             ppSolid(chain, 111, 161, 238, 126, (Pu20Rgb){ 14, 18, 62 });
         }
 
-        pu20DrawFontClippedClean(chain, 0, 118, 166, 342, "DESMONTAR IMAGEM?", hdrCol);
+        pu20DrawFontClippedClean(chain, 0, 118, 166, 342, ppText(PP_TXT_UNMOUNT), hdrCol);
         ppSolid(chain, 115, 181, 230, prata ? 2 : 1, border);
-        pu20DrawFontClippedClean(chain, 0, 118, 188, 344, "DESEJA REALMENTE", txtMain);
-        pu20DrawFontClippedClean(chain, 0, 118, 204, 344, "DESMONTAR A IMAGEM:", txtMain);
+        pu20DrawFontClippedClean(chain, 0, 118, 188, 344, ppText(PP_TXT_ASK), txtMain);
+        pu20DrawFontClippedClean(chain, 0, 118, 204, 344, ppText(PP_TXT_CONFIRM), txtMain);
 
-        const char *imgName = s_gameTitle[0] ? s_gameTitle : "DISCO ATUAL";
+        const char *imgName = s_gameTitle[0] ? s_gameTitle : ppText(PP_TXT_CURRENT);
         ppDrawMarqueeText(chain, 118, 224, 344, imgName, colArt);
 
         /* Two crisp buttons: [ NAO ] (default) and [ SIM ] */
@@ -2391,7 +2538,7 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
             int bw = 94;
             int bh = 24;
             bool sel = (s_pp.unmountChoice == (uint8_t) b);
-            const char *lbl = (b == 0) ? "N\xC3O" : "SIM";
+            const char *lbl = (b == 0) ? ppText(PP_TXT_NO) : ppText(PP_TXT_YES);
             if (prata) {
                 ppDrawPrataPanel(chain, bx, by, bw, bh, sel, sk);
                 pu20DrawFontClean(chain, 0, bx + (bw - pu20FontWidth(0, lbl)) / 2,
@@ -2436,28 +2583,28 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
     /* Mode 2: SD Game / Media Browser (opened via TRIANGLE) */
     if (s_pp.browserMode) {
         if (s_browserNoSd) {
-            pu20DrawFontClippedClean(chain, 0, 118, 166, 342, "SELECIONAR M\xCD" "DIA", colSpec);
+            pu20DrawFontClippedClean(chain, 0, 118, 166, 342, ppText(PP_TXT_SELECT), colSpec);
             ppSolid(chain, 115, 181, 230, prata ? 2 : 1, border);
-            pu20DrawFontClippedClean(chain, 0, 118, 190, 344, "NENHUM CART\xC3O SD.", txtMain);
-            pu20DrawFontClippedClean(chain, 0, 118, 208, 344, "INSIRA UM CART\xC3O SD", colArt);
-            pu20DrawFontClippedClean(chain, 0, 118, 226, 344, "E FECHE A TAMPA", colAlb);
+            pu20DrawFontClippedClean(chain, 0, 118, 190, 344, ppText(PP_TXT_NOSD), txtMain);
+            pu20DrawFontClippedClean(chain, 0, 118, 208, 344, ppText(PP_TXT_INSERT), colArt);
+            pu20DrawFontClippedClean(chain, 0, 118, 226, 344, ppText(PP_TXT_CLOSE), colAlb);
             return;
         }
         pu20DrawFontClippedClean(chain, 0, 118, 166, 342,
-                                 s_browserDepth ? "SD:/PASTA/" : "SELECIONAR M\xCD" "DIA",
+                                 s_browserDepth ? ppText(PP_TXT_FOLDER) : ppText(PP_TXT_SELECT),
                                  colSpec);
         ppSolid(chain, 115, 181, 230, prata ? 2 : 1, border);
-        pu20DrawFontClippedClean(chain, 0, 118, 190, 344, "ESCOLHA UM JOGO (.CUE)", txtMain);
-        pu20DrawFontClippedClean(chain, 0, 118, 208, 344, "PARA VER V\xCD" "DEOS STR", colArt);
-        pu20DrawFontClippedClean(chain, 0, 118, 226, 344, "OU SD:/PICOPLAYER/ MP3", colAlb);
-        pu20DrawFontClippedClean(chain, 0, 118, 248, 344, "X: ABRIR   O: VOLTAR", colSpec);
-        pu20DrawFontClippedClean(chain, 0, 118, 266, 344, "L1/R1: PAGINAR LISTA", colPath);
+        pu20DrawFontClippedClean(chain, 0, 118, 190, 344, ppText(PP_TXT_CHOOSE), txtMain);
+        pu20DrawFontClippedClean(chain, 0, 118, 208, 344, ppText(PP_TXT_WATCH), colArt);
+        pu20DrawFontClippedClean(chain, 0, 118, 226, 344, ppText(PP_TXT_MUSIC), colAlb);
+        pu20DrawFontClippedClean(chain, 0, 118, 248, 344, ppText(PP_TXT_OPEN), colSpec);
+        pu20DrawFontClippedClean(chain, 0, 118, 266, 344, ppText(PP_TXT_PAGE), colPath);
         return;
     }
 
     /* Mode 3: Game Video mode (stopped / browsing video list) */
     if (s_pp.videoMode) {
-        const char *hdr = s_gameTitle[0] ? s_gameTitle : "GAME VIDEO";
+        const char *hdr = s_gameTitle[0] ? s_gameTitle : ppText(PP_TXT_VIDEO);
         ppDrawMarqueeText(chain, 118, 166, 286, hdr, colPath);
         if (s_videoCount > 0) {
             int inspectIdx = (int) s_pp.listCursor;
@@ -2512,8 +2659,8 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
             pu20DrawFontClippedClean(chain, 0, 118, 258, 344, line4, colSpec);
         } else {
             ppSolid(chain, 115, 181, 230, prata ? 2 : 1, border);
-            pu20DrawFontClippedClean(chain, 0, 118, 200, 344, "NENHUM V\xCD" "DEO STR", txtMain);
-            pu20DrawFontClippedClean(chain, 0, 118, 222, 344, "ENCONTRADO NESTE DISCO", colArt);
+            pu20DrawFontClippedClean(chain, 0, 118, 200, 344, ppText(PP_TXT_NOVIDEO), txtMain);
+            pu20DrawFontClippedClean(chain, 0, 118, 222, 344, ppText(PP_TXT_ONDISC), colArt);
         }
         return;
     }
@@ -2557,21 +2704,21 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
         }
     } else {
         ppSolid(chain, 115, 181, 230, prata ? 2 : 1, border);
-        pu20DrawFontClippedClean(chain, 0, 118, 196, 342, "NENHUM ARQUIVO", txtMain);
+        pu20DrawFontClippedClean(chain, 0, 118, 196, 342, ppText(PP_TXT_NOFILES), txtMain);
         pu20DrawFontClippedClean(chain, 0, 118, 216, 342, "MP3 / WAV / FLAC / OGG", colArt);
-        pu20DrawFontClippedClean(chain, 0, 118, 234, 342, "EM SD:/PICOPLAYER/", colAlb);
+        pu20DrawFontClippedClean(chain, 0, 118, 234, 342, ppText(PP_TXT_INFOLDER), colAlb);
     }
 
-    if (s_pp.keypad)       modeLabel = "FAIXA >20";
-    else if (s_pp.program) modeLabel = "PROGRAMAR";
-    else if (s_pp.shuffle) modeLabel = "ALEAT\xD3RIO";
+    if (s_pp.keypad)       modeLabel = ppText(PP_TXT_KEYPAD);
+    else if (s_pp.program) modeLabel = ppText(PP_TXT_PROGRAM);
+    else if (s_pp.shuffle) modeLabel = ppText(PP_TXT_SHUFFLE);
 
     if (hasArt) {
         const char *rightTag = NULL;
         if (s_pp.repeatMode != PP_REPEAT_OFF) {
-            rightTag = (s_pp.repeatMode == PP_REPEAT_ONE) ? "REP 1" : "REP TUDO";
+            rightTag = (s_pp.repeatMode == PP_REPEAT_ONE) ? "REP 1" : ppText(PP_TXT_REPALL);
         } else if (s_pp.timeMode != 0) {
-            rightTag = (s_pp.timeMode == 1) ? "REST. FAIXA" : "REST. DISCO";
+            rightTag = (s_pp.timeMode == 1) ? ppText(PP_TXT_TRACKLEFT) : ppText(PP_TXT_DISCLEFT);
         }
         if (rightTag) {
             ppDrawMarqueeText(chain, 217, 264, 345, rightTag, colSpec);
@@ -2583,10 +2730,10 @@ static void ppDrawContinuePanel(DMAChain *chain, const TextureInfo *font) {
 
         if (s_pp.repeatMode != PP_REPEAT_OFF) {
             const char *rep = (s_pp.repeatMode == PP_REPEAT_ONE)
-                                  ? "REP 1" : "REP TUDO";
+                                  ? "REP 1" : ppText(PP_TXT_REPALL);
             pu20DrawFontClean(chain, 0, 342 - pu20FontWidth(0, rep), 268, rep, colSpec);
         } else if (s_pp.timeMode != 0) {
-            const char *tm = (s_pp.timeMode == 1) ? "REST. FAIXA" : "REST. DISCO";
+            const char *tm = (s_pp.timeMode == 1) ? ppText(PP_TXT_TRACKLEFT) : ppText(PP_TXT_DISCLEFT);
             pu20DrawFontClean(chain, 0, 342 - pu20FontWidth(0, tm), 268, tm, colSpec);
         }
     }
@@ -4172,7 +4319,7 @@ static bool s_scopeStarted = false;
 
 static void ppOpenKeypad(void) {
     if (!ppHasAudioTracks()) {
-        ppToast("SEM CD DE \xC1" "UDIO");
+        ppToast(ppText(PP_TXT_NOCD));
         return;
     }
     s_pp.keypad      = true;
@@ -4256,7 +4403,7 @@ static void ppActivateMenu(void) {
                 ppShuffleBuildDeck(ppAudioReady() ? s_pp.curTrack : s_pp.selTrack,
                                    s_pp.playing || s_pp.paused);
             }
-            ppToast(s_pp.shuffle ? "ALEAT\xD3RIO ON" : "ALEAT\xD3RIO OFF");
+            ppToast(s_pp.shuffle ? ppText(PP_TXT_SHUFFLEON) : ppText(PP_TXT_SHUFFLEOFF));
             break;
 
         case PP_MENU_PROGRAM:
@@ -4265,20 +4412,20 @@ static void ppActivateMenu(void) {
                 s_pp.shuffle = false;
                 ppProgramEnable();
             }
-            ppToast(s_pp.program ? "PROGRAMAR ON" : "PROGRAMAR OFF");
+            ppToast(s_pp.program ? ppText(PP_TXT_PROGRAMON) : ppText(PP_TXT_PROGRAMOFF));
             break;
 
         case PP_MENU_REPEAT:
             s_pp.repeatMode = (uint8_t) ((s_pp.repeatMode + 1) % 3);
-            ppToast(s_pp.repeatMode == PP_REPEAT_OFF ? "REPETIR OFF" :
-                    s_pp.repeatMode == PP_REPEAT_ONE ? "REPETIR 1" :
-                                                       "REPETIR TUDO");
+            ppToast(s_pp.repeatMode == PP_REPEAT_OFF ? ppText(PP_TXT_REPEATOFF) :
+                    s_pp.repeatMode == PP_REPEAT_ONE ? ppText(PP_TXT_REPEATONE) :
+                                                       ppText(PP_TXT_REPEATALL));
             break;
 
         case PP_MENU_TIME:
             s_pp.timeMode = (uint8_t) ((s_pp.timeMode + 1) % 3);
-            ppToast(s_pp.timeMode == 0 ? "TEMPO" :
-                    s_pp.timeMode == 1 ? "REST. FAIXA" : "REST. DISCO");
+            ppToast(s_pp.timeMode == 0 ? ppText(PP_TXT_TIME) :
+                    s_pp.timeMode == 1 ? ppText(PP_TXT_TRACKLEFT) : ppText(PP_TXT_DISCLEFT));
             break;
 
         case PP_MENU_EXIT:
@@ -4345,7 +4492,7 @@ static void ppHandleKeypad(uint16_t pressed) {
                 ppPlayTrack((uint8_t) track);
                 ppSetSelection((uint8_t) track);
             } else {
-                ppToast("FAIXA INV\xC1LIDA");
+                ppToast(ppText(PP_TXT_INVALID));
             }
             s_pp.keypad = false;
             s_pp.focus  = PP_FOCUS_GRID;
@@ -5112,7 +5259,7 @@ static void ppVideoPlay(int videoIdx) {
         {
             /* Manual format: this bare-metal TU has no snprintf. */
             char err[36];
-            const char *pre = "ERRO AO LER STR ";
+            const char *pre = ppText(PP_TXT_READERR);
             size_t ei = 0;
             while (pre[ei] && ei < sizeof(err) - 2) { err[ei] = pre[ei]; ei++; }
             {
@@ -5296,7 +5443,7 @@ static void ppScanProgressPlayerCb(int probed, int total, int found) {
         ppSolid(ch, 109, 159, 2, 130, border);
         ppSolid(ch, 349, 159, 2, 130, border);
         ppSolid(ch, 111, 161, 238, 126, panelBg);
-        pu20DrawFontClippedClean(ch, 0, 118, 168, 342, "ESCANEANDO DISCO...", colSpec);
+        pu20DrawFontClippedClean(ch, 0, 118, 168, 342, ppText(PP_TXT_SCAN), colSpec);
         ppSolid(ch, 115, 184, 230, 1, border);
         ppSolid(ch, bx, by, bw, bh, border);
         ppSolid(ch, bx + 1, by + 1, bw - 2, bh - 2, barBg);
@@ -5328,9 +5475,9 @@ static void ppScanProgressPlayerCb(int probed, int total, int found) {
         strcat(line, b);
         strcat(line, "   ");
         strcat(line, c);
-        strcat(line, " V\xCD" "DEOS");
+        strcat(line, ppText(PP_TXT_VIDEOS));
     } else {
-        strcpy(line, "LENDO TABELA ISO...");
+        strcpy(line, ppText(PP_TXT_TABLE));
     }
     pu20DrawFontClean(ch, 0, 230 - pu20FontWidth(0, line) / 2, 238, line, colArt);
 
@@ -5397,7 +5544,7 @@ static void ppMountGameAndScan(uint16_t rawFileIdx, const char *displayName,
         strncpy(s_gameTitle, volId, sizeof(s_gameTitle) - 1u);
         s_gameTitle[sizeof(s_gameTitle) - 1u] = '\0';
     } else {
-        strcpy(s_gameTitle, "GAME DISC");
+        strcpy(s_gameTitle, ppText(PP_TXT_GAMEDISC));
     }
 
     s_pp.videoMode   = true;
@@ -5413,10 +5560,10 @@ static void ppMountGameAndScan(uint16_t rawFileIdx, const char *displayName,
         ppFormatUint(nStr, (uint32_t) s_videoCount);
         msg[0] = '\0';
         strcat(msg, nStr);
-        strcat(msg, " V\xCD" "DEOS STR");
+        strcat(msg, ppText(PP_TXT_STRVIDEOS));
         ppToast(msg);
     } else {
-        ppToast("SEM V\xCD" "DEOS STR");
+        ppToast(ppText(PP_TXT_NOSTR));
     }
     s_vis.bgDirty = true;
 }
@@ -5450,7 +5597,7 @@ static void ppPopulateBrowserFromFileManager(uint16_t rawCount) {
         /* Slot 0 on root: jump straight back to SD:/PicoPlayer/ Music */
         PpTrackMeta *m = &s_catalog[out];
         memset(m, 0, sizeof(*m));
-        strcpy(m->title, "SD:/PICOPLAYER/ M\xDA" "SICA");
+        strcpy(m->title, ppText(PP_TXT_MUSICDIR));
         m->format   = PP_FMT_MP3;
         m->trackNum = (uint8_t) (out + 1);
         s_browserRawIdx[out] = 0xFFFFu;
@@ -5459,7 +5606,7 @@ static void ppPopulateBrowserFromFileManager(uint16_t rawCount) {
     } else {
         PpTrackMeta *m = &s_catalog[out];
         memset(m, 0, sizeof(*m));
-        strcpy(m->title, ".. (VOLTAR)");
+        strcpy(m->title, ppText(PP_TXT_UP));
         m->format   = PP_FMT_DIR;
         m->trackNum = (uint8_t) (out + 1);
         s_browserRawIdx[out] = 0xFFFFu;
@@ -5560,9 +5707,9 @@ static void ppOpenMediaBrowser(void) {
     s_pp.keypad      = false;
     ppPopulateBrowserFromFileManager(cnt);
     if (s_browserNoSd) {
-        ppToast("NENHUM CART\xC3O SD.");
+        ppToast(ppText(PP_TXT_NOSD));
     } else {
-        ppToast("ESCOLHA O JOGO");
+        ppToast(ppText(PP_TXT_PICK));
     }
     s_vis.bgDirty = true;
 }
@@ -5776,7 +5923,7 @@ void picoplayer_enter(void) {
                     strncpy(s_gameTitle, volId, sizeof(s_gameTitle) - 1u);
                     s_gameTitle[sizeof(s_gameTitle) - 1u] = '\0';
                 } else {
-                    strcpy(s_gameTitle, "DISC VIDEO");
+                    strcpy(s_gameTitle, ppText(PP_TXT_DISCVIDEO));
                 }
                 ppPopulateVideoCatalog();
                 ppMdecInit();
@@ -6006,8 +6153,8 @@ bool picoplayer_update_and_draw(DMAChain *chain, const TextureInfo *font,
             } else {
                 pu20DrawSplat(chain, 480, 410, 214, 58, 0);
             }
-            pu20DrawFont(chain, 1, 480 - pu20FontWidth(1, "SAIR") / 2, 401,
-                         "SAIR", exitCol);
+            pu20DrawFont(chain, 1, 480 - pu20FontWidth(1, ppText(PP_TXT_EXIT)) / 2, 401,
+                         ppText(PP_TXT_EXIT), exitCol);
         }
         return false;
     }

@@ -98,7 +98,7 @@ typedef struct {
     const char *footIdleFmt;
 } CdBenchStrings;
 
-static const CdBenchStrings s_cbUi[6] = {
+static const CdBenchStrings s_cbUi[PM_LANG_COUNT] = {
     /* 0: PT-BR */
     {
         "Mem\xf3""ria insuficiente (heap)", "ISO: %u set.", "Pronto",
@@ -188,6 +188,21 @@ static const CdBenchStrings s_cbUi[6] = {
         "Rif. OK: 1x ~150 (>=140) | 2x ~300 (>=280) KB/s",
         "Seek: <=350 ms (ODE ~210-280 ms) | Errori: 0",
         "Test... %u%%", "%c Avvia     \x90 Modo   %c Indietro"
+    },
+    /* 6: NL */
+    {
+        "Te weinig geheugen", "ISO: %u sect.", "Gereed",
+        "Modus", "Volledig (1x+2x+zoek)", "Snel (2x+zoek)",
+        "Lezen 1x: %3u KB/s (%u%%)", "Lezen 1x: --", "Lezen 2x: %3u KB/s (%u%%)",
+        "Kort (16\x86\x87""48): %u.%u ms (%u.%u/%u.%u)",
+        "ISO (16\x86\x87""eind): %u.%u ms (%u.%u/%u.%u)",
+        "Buffer: 2 KB (continu)",
+        "Controle: OK (%u/%u)", "FOUTEN: %u/%u",
+        "Status: leesfout", "Status: OK",
+        "Let op: te langzaam", "Klaar voor de test",
+        "Ref.: 1x ~150 (>=140) | 2x ~300 (>=280) KB/s",
+        "Zoeken: <=350 ms (ODE ~210-280 ms) | Fouten: 0",
+        "Bezig... %u%%", "%c Start     \x90 Modus   %c Terug"
     }
 };
 

@@ -1,3 +1,5 @@
+**Português (BR)** · [English](en/PicoManager.md) · [Nederlands](nl/PicoManager.md)
+
 # PicoManager — Gerenciador Desktop para Cartão SD
 
 [← Voltar ao Índice da Wiki](README.md) | [PicoPlayer](PicoPlayer.md) | [README principal](../README.md)
@@ -41,7 +43,7 @@ Baixe o executável pronto para o seu sistema na aba [**Releases**](https://gith
 ### 3. Aba **Configurações (`config.ini`) & Wallpaper**
 - Edita visualmente as cores do tema do **PicoMenu** (`background`, `frame`, `filelist`, `cursor`, `text`), além de sincronizar as chaves `theme`, `opt_overclock`, `opt_edc`, `opt_bootsector`, `save_target`, `rev` e `crc32` bit-a-bit com o **PicoMenu 2.8** (mantendo compatibilidade total com `config.ini` antigos).
 - Na versão **`2.6.1`**, adiciona o seletor visual de **Eventos Sazonais (`snow=0|1|2`: Desligado / Natal / Ano Novo)**, preserva `latest=` (ex.: `latest=2.9`) fora do corpo canônico do CRC32, ignora a pasta `/Dumps/` nos scanners de jogos e imagens, e corrige a gravação de `Onde salvar`, layout de botões `Ocidente`/`Ásia` e sincronia do seletor de Tema.
-- Seleciona o **idioma** do menu (incluindo **Português do Brasil — `lang = 8`**), layout da lista (`Estilo 0` com capa ou `Estilo 1` tela cheia), tempo do **Protetor de Tela (`screensaver`)** e remapeamento dos botões `Abrir`/`Voltar`.
+- Permite escolher o idioma do aplicativo (português, inglês ou neerlandês) e o **idioma** do menu (incluindo português do Brasil, `lang = 8`, inglês, `lang = 0`, e neerlandês, `lang = 11`), layout da lista (`Estilo 0` com capa ou `Estilo 1` tela cheia), tempo do **Protetor de Tela (`screensaver`)** e remapeamento dos botões `Abrir`/`Voltar`.
 - Converte qualquer imagem para **`SD:/background.raw`** (`320×240` 8bpp, `77.312 B`) e ativa `wallpaper = 1` com um clique.
 
 ### 4. Utilitário **Formatar SD** (`MBR + 4 MiB + exFAT / FAT32`)

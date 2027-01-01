@@ -1,3 +1,5 @@
+**Português (BR)** · [English](../en/hardware/DOC_A_ARQUITETURA_GERAL.md) · [Nederlands](../nl/hardware/DOC_A_ARQUITETURA_GERAL.md)
+
 # Documento A — Arquitetura Geral do Sony PlayStation 1 (PS1 / PSone) e Matriz de Revisões
 
 > **Convenção de Confiabilidade Epistêmica:**  

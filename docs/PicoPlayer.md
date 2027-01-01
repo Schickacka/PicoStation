@@ -1,3 +1,5 @@
+**Português (BR)** · [English](en/PicoPlayer.md) · [Nederlands](nl/PicoPlayer.md)
+
 # PicoPlayer & SoundScope — Player de Áudio e Vídeo (FMV/MDEC) para PlayStation 1
 
 [← Voltar ao Índice da Wiki](README.md) | [PicoMenu](PicoMenu.md) | [PicoManager →](PicoManager.md)

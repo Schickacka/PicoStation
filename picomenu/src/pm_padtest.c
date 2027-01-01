@@ -246,7 +246,7 @@ typedef struct {
     const char *holdExit;
 } PadTestStrings;
 
-static const PadTestStrings s_ptUi[6] = {
+static const PadTestStrings s_ptUi[PM_LANG_COUNT] = {
     /* 0: PT-BR */
     {
         "CONTROLES", "Desconectado", "Sem controle", "Esq", "Dir",
@@ -300,6 +300,15 @@ static const PadTestStrings s_ptUi[6] = {
         "Libero | Porta %d | Pic:%s  Grd:%u",
         "Reset", "%c Attiva", "%c Indietro",
         "\x8d+\x8e Motori/Azioni", "\x8d+\x8e Motori", "Tieni \x8c+\x96 Esci"
+    },
+    /* 6: NL */
+    {
+        "BEDIENING", "Losgekoppeld", "Geen controller", "L", "R",
+        "Links", "Rechts", "Analoog", "Analoog", "Poort %d",
+        "Klein", "Kl.", "Groot", "Gr.",
+        "Vrij | Poort %d | Klein:%s  Groot:%u",
+        "Reset", "%c Wissel", "%c Terug",
+        "\x8d+\x8e Motoren/acties", "\x8d+\x8e Motoren", "Houd \x8c+\x96 vast: uit"
     }
 };
 
@@ -367,7 +376,7 @@ static void drawControllerDiagram(DMAChain *chain, const TextureInfo *font,
     } else {
         ptBevelButton(chain, 122, 38, 76, 14, false, false);
     }
-    const char *modeLbl = analog ? ptLang()->analog : "Digital";
+    const char *modeLbl = analog ? ptLang()->analog : (pmLangCurrent() == PM_LANG_NL ? "Digitaal" : "Digital");
     int mw = pmMeasureString(modeLbl);
     ptText(chain, font, 122 + (76 - mw) / 2, 39, modeLbl, 196, analog);
 
@@ -386,9 +395,9 @@ static void drawControllerDiagram(DMAChain *chain, const TextureInfo *font,
 
 static const char *devTypeLabel(uint8_t devType, uint8_t idByte, char *buf, size_t sz) {
     switch (devType) {
-        case 0x1: return "Mouse 0x12";
+        case 0x1: return (pmLangCurrent() == PM_LANG_NL ? "Muis 0x12" : "Mouse 0x12");
         case 0x2: return "NeGcon 0x23";
-        case 0x4: return "Digital 0x41";
+        case 0x4: return (pmLangCurrent() == PM_LANG_NL ? "Digitaal 0x41" : "Digital 0x41");
         case 0x5: return "DualAnalog 0x53";
         case 0x7: return "DualShock 0x73";
         default:
@@ -469,6 +478,9 @@ static void drawBody(DMAChain *chain, const TextureInfo *font,
 
 static void drawActionPanel(DMAChain *chain, const TextureInfo *font,
                             bool connected) {
+    const char *motorState = pmLangCurrent() == PM_LANG_NL
+        ? (s_motorSmall[s_activePort] ? "AAN" : "UIT")
+        : (s_motorSmall[s_activePort] ? "ON" : "OFF");
     const PadTestStrings *ui = ptLang();
     ptPanel(chain, 8, 168, 304, 30, s_panelFocus);
 
@@ -476,7 +488,7 @@ static void drawActionPanel(DMAChain *chain, const TextureInfo *font,
         char buf[80];
         snprintf(buf, sizeof(buf), ui->freeFmt,
                  s_activePort + 1,
-                 s_motorSmall[s_activePort] ? "ON" : "OFF",
+                 motorState,
                  (unsigned)s_motorLarge[s_activePort]);
         int tw = pmMeasureString(buf);
         int tx = 8 + (304 - tw) / 2;
@@ -488,8 +500,8 @@ static void drawActionPanel(DMAChain *chain, const TextureInfo *font,
     char items[5][20];
     bool analog = connected && isAnalogDev(s_cur.devType);
     snprintf(items[0], sizeof(items[0]), ui->portFmt, s_activePort + 1);
-    snprintf(items[1], sizeof(items[1]), "%s", analog ? ui->analog : "Digital");
-    snprintf(items[2], sizeof(items[2]), "%s:%s", ui->smallLbl, s_motorSmall[s_activePort] ? "ON" : "OFF");
+    snprintf(items[1], sizeof(items[1]), "%s", analog ? ui->analog : (pmLangCurrent() == PM_LANG_NL ? "Digitaal" : "Digital"));
+    snprintf(items[2], sizeof(items[2]), "%s:%s", ui->smallLbl, motorState);
     snprintf(items[3], sizeof(items[3]), "%s:%u", ui->largeLbl, (unsigned)s_motorLarge[s_activePort]);
     snprintf(items[4], sizeof(items[4]), "%s", ui->reset);
 
@@ -502,8 +514,8 @@ static void drawActionPanel(DMAChain *chain, const TextureInfo *font,
     int gap = 2;
     if (totalW + 8 > 300) {
         snprintf(items[0], sizeof(items[0]), "P%d", s_activePort + 1);
-        snprintf(items[1], sizeof(items[1]), "%s", analog ? ui->analogShort : "Digital");
-        snprintf(items[2], sizeof(items[2]), "%s:%s", ui->smallShort, s_motorSmall[s_activePort] ? "ON" : "OFF");
+        snprintf(items[1], sizeof(items[1]), "%s", analog ? ui->analogShort : (pmLangCurrent() == PM_LANG_NL ? "Digitaal" : "Digital"));
+        snprintf(items[2], sizeof(items[2]), "%s:%s", ui->smallShort, motorState);
         snprintf(items[3], sizeof(items[3]), "%s:%u", ui->largeShort, (unsigned)s_motorLarge[s_activePort]);
         totalW = 0;
         for (int i = 0; i < 5; i++) {
